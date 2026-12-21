@@ -55,8 +55,9 @@ jobs:
           test -n "$jar" || { echo "KickAss.jar not found"; exit 1; }
           echo "KICKASS_JAR=$jar" >> "$GITHUB_ENV"
 
-      - name: Install black (for the lint test)
-        run: pip install black
+      - name: Install test dependencies
+        run: pip install black pysayme -r requirements-fixtures.txt
+      - run: pysayme check --behaviour tools/fixtures.py tools/fetch_static.py tests/test_fixtures.py --dist pyfixturecache
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4

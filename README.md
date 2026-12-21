@@ -33,6 +33,11 @@ Required for `make verify`: `docker`; `java` + Kick Assembler
 
 ## Tests
 
+Use Python 3.12+ for tests and local fixture tools. Set `FIXTURECACHE_DIR`
+to share verified objects and `FIXTURECACHE_OFFLINE=1` to disable HTTP.
+The Docker build uses a BuildKit cache for the archive and its members.
+
+    python3 -m pip install -r requirements-fixtures.txt
     python3 -m unittest discover tests
 
 CI (`.github/workflows/tests.yml`) runs two jobs per push: `unittest`

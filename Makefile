@@ -11,8 +11,8 @@
 #                         5 JSON files into build/ghidra-fresh/ for diffing
 #                         against the committed copies (see tests/).
 #   make sweep          — reproduce trace/entrypoints.json by driving defMON
-#                         in headlessvice via defmon-driver. SLOW (1-3 hours);
-#                         requires pip install defmon-driver vice-driver and
+#                         in headlessvice via defmon-driver. Requires
+#                         pip install -r requirements-probes.txt and
 #                         a docker daemon with headlessvice access. Never
 #                         invoked by CI.
 #   make unreachable-triage — bucket the unreachable code-starts in
@@ -63,7 +63,7 @@ GHIDRA_FRESH := $(BUILD_DIR)/ghidra-fresh
 
 all: $(OUT)
 
-$(STATIC_BIN): Dockerfile tools/fetch_static.py tools/d64.py
+$(STATIC_BIN): Dockerfile tools/fetch_static.py tools/d64.py tools/fixtures.py requirements-fixtures.txt
 	$(DOCKER) build --target export --output artefacts .
 
 fetch-static: $(STATIC_BIN)

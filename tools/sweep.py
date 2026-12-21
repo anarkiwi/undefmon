@@ -8,15 +8,7 @@ then measures coverage over ``Defmon.all_documented_actions()`` plus
 the documented disk actions. Per-action ``executed_pcs`` sets are
 merged into the schema_version=1 layout the emitter consumes.
 
-Each tune runs 5-30 minutes depending on the action set; the full
-9-tune sweep takes 1-3 hours. Far too slow for PR CI — invoke
-manually when ``trace/entrypoints.json`` needs to be rebuilt against a
-new defMON release, a new action list, or a behaviour change in
-defmon-driver.
-
-Required pip packages (NOT installed by default; install on demand):
-    pip install -r requirements-probes.txt   # pins defmon-driver==0.2.0
-                                             # and vice-driver==0.2.0
+Install probe dependencies with ``pip install -r requirements-probes.txt``.
 
 Required runtime: a docker daemon with access to the
 ``anarkiwi/headlessvice`` container image. The headlessvice wiring
@@ -25,10 +17,6 @@ Required runtime: a docker daemon with access to the
 name in ``defmon_driver._smoke_support``.
 
 Required input: ``defmon-withtunes.d64`` (the tunes-included variant).
-``tools/fetch_static.py`` already downloads the upstream .zip; the
-withtunes .d64 sits next to defmon-20201008.d64 inside that archive
-and is extracted on demand by this script if missing.
-
 Run:
     python3 -m tools.sweep
         # extracts artefacts/defmon-withtunes.d64 if missing,
@@ -45,10 +33,10 @@ import json
 import logging
 import sys
 import time
-import urllib.request
-import zipfile
 from collections import Counter
 from pathlib import Path
+
+from tools.fixtures import ensure_disk
 
 log = logging.getLogger("sweep")
 
@@ -58,26 +46,11 @@ DEFAULT_OUT = REPO_ROOT / "trace" / "entrypoints.json"
 DEFAULT_PORT = 6502
 SETTLE = 0.4
 
-UPSTREAM_ZIP_URL = (
-    "https://defmon.vandervecken.com/lib/exe/fetch.php"
-    "?media=download:defmon-20201008.zip"
-)
-WITHTUNES_NAME = "defmon-withtunes.d64"
-
 
 def ensure_withtunes(d64_path: Path) -> None:
-    """Download + extract defmon-withtunes.d64 from upstream if missing."""
-    if d64_path.is_file():
-        return
-    d64_path.parent.mkdir(parents=True, exist_ok=True)
-    zip_path = d64_path.parent / "defmon-20201008.zip"
-    if not zip_path.is_file():
-        log.info("downloading %s", UPSTREAM_ZIP_URL)
-        with urllib.request.urlopen(UPSTREAM_ZIP_URL) as resp:
-            zip_path.write_bytes(resp.read())
-    with zipfile.ZipFile(zip_path) as zf:
-        d64_path.write_bytes(zf.read(WITHTUNES_NAME))
-    log.info("extracted %s (%d bytes)", d64_path, d64_path.stat().st_size)
+    """Respect custom disk paths while resolving missing disks from the release."""
+    if not d64_path.is_file():
+        ensure_disk(d64_path, "defmon-withtunes.d64")
 
 
 def _per_action(cov, name, fn):
