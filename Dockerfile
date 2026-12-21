@@ -24,17 +24,15 @@ RUN curl -fsSL https://bitbucket.org/magli143/exomizer/get/3.1.2.tar.gz \
     && mv magli143-exomizer-* exomizer \
     && make -s -C exomizer/src
 
-FROM debian:bookworm-slim AS fetcher
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
-        ca-certificates python3 \
-    && rm -rf /var/lib/apt/lists/*
+FROM python:3.12-slim-bookworm AS fetcher
+COPY requirements-fixtures.txt /tmp/
+RUN pip install --no-cache-dir -r /tmp/requirements-fixtures.txt
 COPY --from=exomizer-build /opt/exomizer/src/exomizer /usr/local/bin/exomizer
 WORKDIR /work
 COPY tools/__init__.py tools/__init__.py
 COPY tools/d64.py tools/d64.py
-COPY tools/fetch_static.py tools/fetch_static.py
-RUN python3 -m tools.fetch_static \
+COPY tools/fetch_static.py tools/fixtures.py tools/
+RUN --mount=type=cache,target=/work/.fixturecache python3 -m tools.fetch_static \
     && test -f artefacts/defmon-static.bin
 
 FROM scratch AS export

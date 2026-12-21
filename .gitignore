@@ -14,3 +14,7 @@ build/
 artefacts/defmon-static.bin
 artefacts/defmon-withtunes.d64
 artefacts/defmon-20201008.zip
+
+/.fixturecache/
+/artefacts/defmon-20201008.d64
+/artefacts/defmon-*.prg
