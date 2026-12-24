@@ -18,7 +18,7 @@ LOAD_ADDR = 0x0800
 END_ADDR_EXCL = 0xE787
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument(
         "--static",
@@ -38,7 +38,7 @@ def main() -> int:
     )
     ap.add_argument("--start", type=lambda s: int(s, 0), default=LOAD_ADDR)
     ap.add_argument("--end", type=lambda s: int(s, 0), default=END_ADDR_EXCL)
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     expected = Path(args.static).read_bytes()[args.start : args.end]
     rebuilt = Path(args.reassembled).read_bytes()

@@ -8,7 +8,7 @@ implicit extent of some [function] or [region] entry in
 The complementary code-side gate ("every JSR/JMP-abs target in
 defmon.asm resolves to a [function] or [region]") landed in pass-8
 (commit 8bcd672). Pass-9 adds the data-side gate so the "every byte
-documented" goal is enforced by CI, not just AGENTS narrative.
+documented" goal is enforced by CI.
 
 Coverage model
 ==============
@@ -43,11 +43,8 @@ from pathlib import Path
 from tools.re.emit_defmon_source import (
     LOAD_ADDR,
     END_ADDR_EXCL,
-    SEED_LANDMARKS,
-    classify,
-    expand_code_starts,
     load_annotations,
-    load_code_starts,
+    load_image,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -104,11 +101,7 @@ def profile(
     dominated by zero-filled buffers (pattern RAM, sidTAB, tail padding)
     that are named at their boundaries; this separates those from bytes
     that actually lack an explanation."""
-    mem = bin_path.read_bytes()
-    seeds = load_code_starts(entrypoints_path)
-    seeds.update(SEED_LANDMARKS.keys())
-    expanded = expand_code_starts(mem, seeds, start, end_excl)
-    instr_at, consumed = classify(mem, expanded, start, end_excl)
+    mem, instr_at, consumed = load_image(bin_path, entrypoints_path)
     code_bytes = set(instr_at.keys()) | consumed
     ann = load_annotations(annotations_path)
     annotated = {a for a in ann if start <= a < end_excl}
@@ -164,12 +157,7 @@ def check(
     start: int = LOAD_ADDR,
     end_excl: int = END_ADDR_EXCL,
 ) -> int:
-    mem = bin_path.read_bytes()
-
-    seeds = load_code_starts(entrypoints_path)
-    seeds.update(SEED_LANDMARKS.keys())
-    expanded = expand_code_starts(mem, seeds, start, end_excl)
-    instr_at, consumed = classify(mem, expanded, start, end_excl)
+    mem, instr_at, consumed = load_image(bin_path, entrypoints_path)
 
     code_bytes = set(instr_at.keys()) | consumed
 

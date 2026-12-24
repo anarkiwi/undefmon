@@ -9,26 +9,20 @@ The graph distinguishes two kinds of inbound edges to any address:
   - ``apparent_in_from_data``
                  — source PC is a byte inside a data span that *happens*
                    to decode as an opcode whose operand resolves to the
-                   target. These are the "xref ghosts" that previously
-                   leaked into prose as "the single reference at X is
-                   screen-RAM data ... Dead path." The graph computes
-                   them once so the prose layer doesn't have to.
+                   target, such as screen data that reads as a jump.
 
 A node with ``code_in == [] and apparent_in_from_data != []`` is
 unreachable through code edges but xref-visible — i.e. the canonical
 "Unreachable: only inbound reference is a data byte inside <name>."
-case. Step 3 will use that predicate to derive the comment block at
-emit time so the hand-written prose can go.
+case, which the emitter renders.
 
 Reachability seeds default to every address with a ``[function]`` entry
 in ``annotations.toml`` plus the hardware vectors at ``$FFFA`` / ``$FFFE``
 and the soft-IRQ/NMI vector writers at ``$0314`` / ``$0318``. A code-start
 is ``reachable`` iff a path of code edges from any seed reaches it.
 
-This module deliberately does NOT touch SMC patch sites, computed JMPs,
-or jump tables beyond what flows out of the standard expansion in
-``emit_defmon_source.expand_code_starts``. Step 4 will fold those in via
-structured ``smc_patches`` / ``jump_table`` annotation hints.
+Patched operands, computed JMPs and jump tables contribute no edges of their
+own; see ``tools/re/smc.py`` for the patched instructions.
 """
 
 from __future__ import annotations
@@ -38,18 +32,17 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from cloudchaymber import isa
+
 from tools.re.dasm6502 import OPS
+from tools.re.decoder import ENDS_FLOW
 from tools.re.emit_defmon_source import (
-    EQUATE_LABELS,
     END_ADDR_EXCL,
-    HW_LABELS,
     LOAD_ADDR,
-    SEED_LANDMARKS,
-    classify,
-    expand_code_starts,
     extract_annotation_labels,
+    image_labels,
     load_annotations,
-    load_code_starts,
+    load_image,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -57,7 +50,7 @@ ENTRYPOINTS = REPO_ROOT / "trace" / "entrypoints.json"
 ANNOTATIONS = REPO_ROOT / "tools" / "re" / "annotations.toml"
 STATIC_BIN = REPO_ROOT / "artefacts" / "defmon-static.bin"
 
-_ADDR_MODES_RESOLVING_TO_TARGET = {"abs", "abx", "aby", "ind", "rel"}
+_ADDR_MODES_RESOLVING_TO_TARGET = {"abs", "absx", "absy", "ind", "rel"}
 
 
 def _operand_target(mem: bytes, pc: int, mode: str, n: int) -> int | None:
@@ -66,7 +59,7 @@ def _operand_target(mem: bytes, pc: int, mode: str, n: int) -> int | None:
     Returns None for addressing modes that don't encode a 16-bit target
     (imm, zp, zpx, zpy, izx, izy, imp, acc).
     """
-    if mode in ("abs", "abx", "aby", "ind"):
+    if mode in ("abs", "absx", "absy", "ind"):
         if n != 3:
             return None
         return mem[pc + 1] | (mem[pc + 2] << 8)
@@ -86,9 +79,15 @@ _CONTROL_OPS = {
     0x4C,  # JMP abs
     0x6C,  # JMP ind  (target unknown statically)
     # Branches:
-    0x10, 0x30, 0x50, 0x70, 0x90, 0xB0, 0xD0, 0xF0,
+    0x10,
+    0x30,
+    0x50,
+    0x70,
+    0x90,
+    0xB0,
+    0xD0,
+    0xF0,
 }
-_FALLS_THROUGH = lambda op: op not in {0x60, 0x40, 0x4C, 0x6C, 0x00}
 
 
 @dataclass
@@ -161,7 +160,7 @@ def build(
     """Build the static call graph.
 
     ``code_starts`` is the set of accepted instruction PCs (from
-    ``classify()``). ``consumed`` is the set of operand bytes occupied
+    ``load_image()``). ``consumed`` is the set of operand bytes occupied
     by those instructions. Everything else in [start, end_excl) is
     considered a data byte.
     """
@@ -182,7 +181,7 @@ def build(
         if mode not in _ADDR_MODES_RESOLVING_TO_TARGET:
             continue
         tgt = _operand_target(mem, pc, mode, n)
-        if tgt is None or not (start <= tgt < end_excl):
+        if tgt is None or not start <= tgt < end_excl:
             continue
         graph.code_in.setdefault(tgt, []).append(pc)
         graph.code_out.setdefault(pc, []).append(tgt)
@@ -203,14 +202,15 @@ def build(
         nxt = pc + n
         if nxt >= end_excl:
             continue
-        if not _FALLS_THROUGH(op):
+        if not op not in ENDS_FLOW:
             continue
         if nxt in graph.code_starts:
             graph.fall_through_in[nxt] = pc
 
-    # Pass 2: apparent edges from bytes that aren't code.
+    # Pass 2: apparent edges from bytes that aren't code but read as a
+    # documented instruction.
     for pc in range(start, end_excl):
-        if pc in code_addrs:
+        if pc in code_addrs or mem[pc] in isa.ILLEGAL_OPCODES:
             continue
         op = mem[pc]
         info = OPS.get(op)
@@ -222,7 +222,7 @@ def build(
         if mode not in _ADDR_MODES_RESOLVING_TO_TARGET:
             continue
         tgt = _operand_target(mem, pc, mode, n)
-        if tgt is None or not (start <= tgt < end_excl):
+        if tgt is None or not start <= tgt < end_excl:
             continue
         graph.apparent_in_from_data.setdefault(tgt, []).append(pc)
 
@@ -230,13 +230,15 @@ def build(
     if seeds is None:
         seeds = set()
     graph.seeds = {s for s in seeds if start <= s < end_excl}
-    graph.reachable = _walk_reachable(mem, graph.code_starts, graph.seeds,
-                                      start, end_excl)
+    graph.reachable = _walk_reachable(
+        mem, graph.code_starts, graph.seeds, start, end_excl
+    )
     return graph
 
 
-def _walk_reachable(mem: bytes, code_starts: set[int], seeds: set[int],
-                    start: int, end_excl: int) -> set[int]:
+def _walk_reachable(
+    mem: bytes, code_starts: set[int], seeds: set[int], start: int, end_excl: int
+) -> set[int]:
     """Forward closure along JSR/JMP-abs/branch/fall-through edges."""
     reachable: set[int] = set()
     frontier = list(seeds & code_starts)
@@ -253,7 +255,7 @@ def _walk_reachable(mem: bytes, code_starts: set[int], seeds: set[int],
         if pc + n > end_excl:
             continue
         # fall-through
-        if _FALLS_THROUGH(op) and (pc + n) in code_starts:
+        if op not in ENDS_FLOW and (pc + n) in code_starts:
             frontier.append(pc + n)
         # control transfer
         if op in _CONTROL_OPS:
@@ -283,32 +285,20 @@ def default_seeds(annotations: dict[int, dict]) -> set[int]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--bin", type=Path, default=STATIC_BIN)
     ap.add_argument("--entrypoints", type=Path, default=ENTRYPOINTS)
     ap.add_argument("--annotations", type=Path, default=ANNOTATIONS)
-    ap.add_argument("--out", type=Path,
-                    default=REPO_ROOT / "build" / "callgraph.json")
+    ap.add_argument("--out", type=Path, default=REPO_ROOT / "build" / "callgraph.json")
     args = ap.parse_args(argv)
 
-    mem = args.bin.read_bytes()
-    if len(mem) != 0x10000:
-        raise SystemExit(f"expected 64K image, got {len(mem)} bytes")
-
-    raw_seeds = load_code_starts(args.entrypoints)
-    raw_seeds.update(SEED_LANDMARKS.keys())
-    expanded = expand_code_starts(mem, raw_seeds, LOAD_ADDR, END_ADDR_EXCL)
-    instr_at, consumed = classify(mem, expanded, LOAD_ADDR, END_ADDR_EXCL)
+    mem, instr_at, consumed = load_image(args.bin, args.entrypoints)
     code_starts = set(instr_at.keys())
 
     annotations = load_annotations(args.annotations)
-    labels: dict[int, str] = dict(SEED_LANDMARKS)
-    labels.update(EQUATE_LABELS)
-    for addr, name in HW_LABELS.items():
-        labels.setdefault(addr, name)
-    for addr, name in extract_annotation_labels(annotations).items():
-        labels.setdefault(addr, name)
+    labels = extract_annotation_labels(annotations) | image_labels()
     rs_seeds = default_seeds(annotations)
 
     graph = build(mem, code_starts, consumed, seeds=rs_seeds)
@@ -319,21 +309,23 @@ def main(argv: list[str] | None = None) -> int:
     n_code_in = sum(len(v) for v in graph.code_in.values())
     n_app_in = sum(len(v) for v in graph.apparent_in_from_data.values())
     n_dead_app = sum(
-        1 for tgt in graph.code_starts
+        1
+        for tgt in graph.code_starts
         if not graph.code_in.get(tgt) and graph.apparent_in_from_data.get(tgt)
     )
     n_unreachable = len(graph.code_starts - graph.reachable)
     n_fall_through = len(graph.fall_through_in)
     n_recoverable = sum(
-        1 for tgt in graph.fall_through_in
-        if not graph.code_in.get(tgt)
+        1 for tgt in graph.fall_through_in if not graph.code_in.get(tgt)
     )
     print(f"callgraph: wrote {args.out}")
     print(f"  code-starts         = {len(graph.code_starts)}")
     print(f"  real code edges     = {n_code_in}")
     print(f"  apparent edges      = {n_app_in}  (from data bytes)")
-    print(f"  fall-through edges  = {n_fall_through}  "
-          f"({n_recoverable} otherwise have no code_in)")
+    print(
+        f"  fall-through edges  = {n_fall_through}  "
+        f"({n_recoverable} otherwise have no code_in)"
+    )
     print(f"  code-starts with ONLY apparent inbounds = {n_dead_app}")
     print(f"  unreachable from {len(graph.seeds)} seeds = {n_unreachable}")
     return 0

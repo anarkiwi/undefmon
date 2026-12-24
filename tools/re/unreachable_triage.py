@@ -33,25 +33,26 @@ or explaining a root reclaims its whole subtree, so the roots are the
 highest-leverage triage targets.
 
 Read-only. Consumes the committed ``build/callgraph.json`` plus
-``annotations.toml`` (for region/function context) and the committed
-``artefacts/ghidra/smc_dispatch.json`` (for SMC targets). Exits 0 always —
+``annotations.toml`` (for region/function context and patched calls). Exits 0 always —
 this is a report, not a gate.
 """
 
 from __future__ import annotations
 
 import argparse
+import bisect
 import json
 import sys
+import tomllib
 from collections import deque
+from collections import Counter
 from pathlib import Path
 
-from tools.re.emit_defmon_source import HW_LABELS, load_annotations
+from tools.re.emit_defmon_source import load_annotations
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CALLGRAPH = REPO_ROOT / "build" / "callgraph.json"
 ANNOTATIONS = REPO_ROOT / "tools" / "re" / "annotations.toml"
-SMC_DISPATCH = REPO_ROOT / "artefacts" / "ghidra" / "smc_dispatch.json"
 
 # RAM-under-I/O / register-aliased band. Code that lives here executes only
 # while the matching I/O range is banked out, and the bytes double as
@@ -73,26 +74,22 @@ def _hex(pc: int) -> str:
     return f"${pc:04X}"
 
 
-def _parse(addr: str) -> int:
+def parse_address(addr: str) -> int:
     # Some callgraph fields carry a trailing label, e.g.
     # "$14EB groove_song_position" or "$0826 post_load_init_decoder".
     return int(addr.split()[0].lstrip("$"), 16)
 
 
 def _smc_targets(path: Path) -> set[int]:
-    """Catalogued SMC-dispatch host PCs (the JSR/JMP whose target is
-    patched) — their fall-through successors are commonly unreachable."""
-    if not path.is_file():
-        return set()
-    raw = json.loads(path.read_text())
-    return {_parse(k) for k in raw}
+    """The catalogued ``JSR``/``JMP`` whose target is patched; their fall-through
+    successors are commonly unreachable."""
+    raw = tomllib.loads(path.read_text("utf-8"))
+    return {parse_address(key) for key in raw.get("smc_dispatch", {})}
 
 
 def _enclosing_region(pc: int, region_starts: list[int], ann: dict[int, dict]) -> str:
     """Name of the [region]/[function] whose start is the greatest address
     <= pc, or '' if none precedes it."""
-    import bisect  # noqa: PLC0415
-
     i = bisect.bisect_right(region_starts, pc) - 1
     if i < 0:
         return ""
@@ -103,19 +100,19 @@ def _enclosing_region(pc: int, region_starts: list[int], ann: dict[int, dict]) -
 def classify(cg: dict, ann: dict[int, dict], smc: set[int]) -> dict:
     code_in = cg["code_in"]
     data_in = cg["apparent_in_from_data"]
-    unreachable = {_parse(a) for a in cg["unreachable_code_starts"]}
+    unreachable = {parse_address(a) for a in cg["unreachable_code_starts"]}
     all_starts_reachable = set()  # reachable = every code-start not unreachable
     # `code_in`/`fall_through_in` keys are code-starts; the reachable set is
     # their union minus the unreachable list.
     for key in (*code_in, *cg["fall_through_in"]):
-        all_starts_reachable.add(_parse(key))
+        all_starts_reachable.add(parse_address(key))
     all_starts_reachable -= unreachable
 
     def sources(pc: int) -> list[int]:
         entry = code_in.get(_hex(pc))
         if not entry:
             return []
-        return [_parse(s) for s in entry.get("sources", [])]
+        return [parse_address(s) for s in entry.get("sources", [])]
 
     bucket: dict[int, str] = {}
     for pc in unreachable:
@@ -201,8 +198,6 @@ def report(cg: dict, ann: dict[int, dict], smc: set[int], sample: int = 12) -> i
     # Which regions harbour the most unreachable starts? A region with many
     # is almost certainly data the decoder is mis-seeding as code — the
     # highest-value place to tighten a data declaration.
-    from collections import Counter  # noqa: PLC0415
-
     region_hits: Counter[str] = Counter()
     for pc in bucket:
         reg = _enclosing_region(pc, res["region_starts"], ann)
@@ -231,7 +226,6 @@ def main(argv: list[str] | None = None) -> int:
         help="path to build/callgraph.json (run `make callgraph`)",
     )
     ap.add_argument("--annotations", default=str(ANNOTATIONS))
-    ap.add_argument("--smc-dispatch", default=str(SMC_DISPATCH))
     ap.add_argument(
         "--sample", type=int, default=12, help="rows to show per bucket / root list"
     )
@@ -241,9 +235,9 @@ def main(argv: list[str] | None = None) -> int:
     if not cg_path.is_file():
         print(f"{cg_path} not found — run `make callgraph` first.", file=sys.stderr)
         return 2
-    cg = json.loads(cg_path.read_text())
+    cg = json.loads(cg_path.read_text("utf-8"))
     ann = load_annotations(Path(args.annotations))
-    smc = _smc_targets(Path(args.smc_dispatch))
+    smc = _smc_targets(Path(args.annotations))
     return report(cg, ann, smc, sample=args.sample)
 
 

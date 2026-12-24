@@ -1,16 +1,14 @@
 """Emit a Kick Assembler source file for the defMON static image.
 
 Strategy:
-  - Code-start oracle = PCs from `trace/entrypoints.json` (every PC the CPU
-    actually executed across the 9-tune × 14-phase sweep).
-  - From each code start, decode one instruction; mark its operand bytes
-    as consumed.
+  - `tools/re/decoder.py` finds the instructions from the curated entry points
+    and the addresses in `trace/entrypoints.json`.
   - Emit disassembled instruction lines. defMON's undocumented opcodes
     (LAX/SAX/AXS/ALR/ARR and the duplicate-encoding ANC $2B / SBC $EB,
     emitted as `anc2`/`sbc2`) all assemble natively in Kick Assembler.
   - For any byte not an instruction start and not consumed as an operand,
     emit `.byte`.
-  - The round-trip check (`tools/re/roundtrip_check.py`) — assemble with
+  - The round-trip check (`tools/roundtrip_check.py`) — assemble with
     Kick Assembler and compare bytes — is the authoritative pass/fail.
 
 The instruction lines are built assembler-neutrally (6502 operand syntax
@@ -29,17 +27,21 @@ from __future__ import annotations
 
 import argparse
 import bisect
-import json
+import functools
 import re
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
 
+from tools.re import branches, decoder, smc
+from tools.re.decoder import END_ADDR_EXCL, LOAD_ADDR
 from tools.re.dasm6502 import (
+    fixed_operand,
+    operand_bytes,
     KICKASS_DUP_MNEMONICS,
-    OPS,
     emit_instruction,
 )
+from tools.re.memory import load_labels, load_segments
 
 # ── Kick Assembler output filter ────────────────────────────────────────
 # The emitter builds source lines with assembler-neutral 6502 operand
@@ -57,6 +59,7 @@ _ENC_TO_KICKASS = {
     "none": "ascii",
 }
 
+_WORD_RE = re.compile(r"\w+")
 _RE_ORIGIN = re.compile(r"^(\s*)\*\s*=\s*(\$[0-9A-Fa-f]+)\s*$")
 _RE_BLOCK = re.compile(r"^(\s*)([A-Za-z_]\w*)\s+\.block\s*$")
 _RE_BEND = re.compile(r"^(\s*)\.bend\s*$")
@@ -182,153 +185,26 @@ def _emit_struct_instance(fh, element: dict, inst_name: str, inst_addr: int) -> 
     fh.write(".bend\n")
 
 
-# ── Branch condition rendering ──────────────────────────────────────────
-# Whether a given instruction is a conditional branch — used both at
-# emit time (to decide whether to look for a cmp_facts entry) and
-# inside the rendering helpers below.
-
-_BRANCH_FLAG = {
-    "beq": "Z",
-    "bne": "Z",
-    "bmi": "N",
-    "bpl": "N",
-    "bcs": "C",
-    "bcc": "C",
-    "bvs": "V",
-    "bvc": "V",
-}
-
-
-# ── Fact-driven condition rendering ────────────────────────────────────
-# `render_condition_from_fact` consumes a record from `build/cmp_facts.json`
-# (produced by `tools/re/cmp_facts.py`) and returns a human-readable
-# condition string. The fact already encodes the CFG-walked source
-# (variable / indirect-pointer / immediate / caller-supplied) plus any
-# transform chain, so this function is a pure formatter — no walker.
-#
-# Returning None tells the caller "skip the comment entirely" (lhs was
-# unknown or multi_source).
-
-_CMP_PREDICATE = {
-    "BEQ": "{lhs} was {rhs}?",
-    "BNE": "{lhs} was not {rhs}?",
-    "BCC": "{lhs} was below {rhs}?",
-    "BCS": "{lhs} was {rhs} or above?",
-    "BMI": "{lhs} − {rhs} had bit 7 set?",
-    "BPL": "{lhs} − {rhs} had bit 7 clear?",
-}
-
-# Past-tense readable prose. The 6502 BMI/BPL test bit 7 of the result
-# of the most recent flag-setting op, which on an 8-bit value IS the
-# sign bit — "had bit 7 set?" reads more directly than "was negative?"
-# (the value might be a bitmask, not a number). EOL comments are the
-# only place these phrases appear; branch operands themselves render
-# as the canonical target label (or `<region> + $offset` fallback) so
-# the reader sees WHERE control goes in the operand and WHY in the
-# comment.
-_ZERO_PREDICATE = {
-    "BEQ": "{expr} was zero?",
-    "BNE": "{expr} was non-zero?",
-    "BMI": "{expr} had bit 7 set?",
-    "BPL": "{expr} had bit 7 clear?",
-    # acc-mode shift then BCC/BCS — carry holds the shifted-out bit.
-    "BCS": "{expr} shifted-out bit was 1?",
-    "BCC": "{expr} shifted-out bit was 0?",
-}
-
-_BIT_PREDICATE = {
-    "BEQ": "A & {expr} was zero?",
-    "BNE": "A & {expr} was non-zero?",
-    "BMI": "{expr} had bit 7 set?",
-    "BPL": "{expr} had bit 7 clear?",
-    "BVS": "{expr} had bit 6 set?",
-    "BVC": "{expr} had bit 6 clear?",
-}
-
-# Branch right after a JSR: the flag tested is the one the callee left on
-# return (nothing between the call and the branch touched it). Reads as the
-# subroutine's flag-return convention (carry = ok/error, zero = found, etc.).
-_JSR_FLAG_PREDICATE = {
-    "BCS": "{fn} returned carry set?",
-    "BCC": "{fn} returned carry clear?",
-    "BEQ": "{fn} returned zero?",
-    "BNE": "{fn} returned non-zero?",
-    "BMI": "{fn} result had bit 7 set?",
-    "BPL": "{fn} result had bit 7 clear?",
-    "BVS": "{fn} returned overflow set?",
-    "BVC": "{fn} returned overflow clear?",
-}
-
-_SETTER_INFIX = {"AND": "&", "ORA": "|", "EOR": "^", "ADC": "+", "SBC": "−"}
-
-_TRANSFORM_WRAPPERS = {
-    "AND": lambda e, t: f"({e} & {t['imm']})",
-    "ORA": lambda e, t: f"({e} | {t['imm']})",
-    "EOR": lambda e, t: f"({e} ^ {t['imm']})",
-    "INX": lambda e, _t: f"({e} + 1)",
-    "INY": lambda e, _t: f"({e} + 1)",
-    "DEX": lambda e, _t: f"({e} − 1)",
-    "DEY": lambda e, _t: f"({e} − 1)",
-    "ASL": lambda e, _t: f"({e} << 1)",
-    "LSR": lambda e, _t: f"({e} >> 1)",
-    "ROL": lambda e, _t: f"rol({e})",
-    "ROR": lambda e, _t: f"ror({e})",
-    # Register-transfer transforms are identity for the value being
-    # tracked — going backwards through TXA tells us A came from X,
-    # but the VALUE wasn't changed. No visible wrapping.
-    "TXA": lambda e, _t: e,
-    "TYA": lambda e, _t: e,
-    "TAX": lambda e, _t: e,
-    "TAY": lambda e, _t: e,
-}
-
-_POST_OP_WRAPPERS = {
-    "INC": lambda e: f"({e} + 1)",
-    "DEC": lambda e: f"({e} − 1)",
-    "ASL": lambda e: f"({e} << 1)",
-    "LSR": lambda e: f"({e} >> 1)",
-    "ROL": lambda e: f"rol({e})",
-    "ROR": lambda e: f"ror({e})",
-}
-
-
-def _parse_hex_addr(text: str) -> int | None:
-    try:
-        return int(text.lstrip("$"), 16)
-    except (ValueError, AttributeError):
-        return None
-
-
-# Inverse pairs of transform ops. When two of these appear adjacent in
-# the transform chain, both cancel and can be dropped — the CFG walker
-# emits them when an inner-loop body decrements then increments (or
-# vice versa) the index register used to read a byte, but for the
-# purposes of the value tested by the branch the round-trip is a no-op.
-# Reported by the 2026-05-17 awful-label survey: 43 of 113 long labels
-# are `_minus_1_plus_1` instances of this exact pattern.
-_INVERSE_OP_PAIRS = frozenset(
+# All 2-byte imm-mode 6502 mnemonics. The emit loop uses this to gate
+# the "SMC operand" EOL comment: any imm whose operand byte at pc+1
+# has an exact label gets `← <slot_name>` appended (the operand is
+# patched at runtime by an SMC writer elsewhere in the image, so the
+# static `#$XX` value is only the initial state).
+_IMM_2BYTE_OPS = frozenset(
     {
-        ("DEX", "INX"),
-        ("INX", "DEX"),
-        ("DEY", "INY"),
-        ("INY", "DEY"),
+        "lda",
+        "ldx",
+        "ldy",
+        "cmp",
+        "cpx",
+        "cpy",
+        "adc",
+        "sbc",
+        "and",
+        "ora",
+        "eor",
     }
 )
-
-
-def _fold_transform_chain(transform: list[dict]) -> list[dict]:
-    """Cancel adjacent inverse-pair ops in a transform list. Iterates
-    until no more cancellations apply. Operates on a copy; input is
-    untouched."""
-    out = list(transform)
-    while True:
-        for i in range(len(out) - 1):
-            pair = (out[i].get("op", ""), out[i + 1].get("op", ""))
-            if pair in _INVERSE_OP_PAIRS:
-                del out[i : i + 2]
-                break
-        else:
-            return out
 
 
 def _name_for_address(
@@ -356,487 +232,7 @@ def _name_for_address(
     return f"${addr:04X}"
 
 
-def _render_lhs_expr(
-    lhs: dict,
-    labels: dict[int, str],
-    block_pcs_sorted: list[int] | None = None,
-    block_name_by_pc: dict[int, str] | None = None,
-    apply_transforms: bool = True,
-) -> str | None:
-    """Render the lhs side of a fact-derived condition.
-
-    Returns the expression (with any transform chain + setter post-op
-    already wrapped around the source), or None for unknown / unrenderable
-    lhs kinds.
-
-    Set ``apply_transforms=False`` to get JUST the source rendering
-    (variable name + optional index), without the +1/-1/shift wrappers.
-    Used by idiom-template renderers that want to describe the whole
-    transform chain semantically rather than one op at a time.
-    """
-    kind = lhs.get("kind")
-    if kind == "var":
-        addr = _parse_hex_addr(lhs.get("var_addr", ""))
-        if addr is None:
-            return None
-        expr = _name_for_address(addr, labels, block_pcs_sorted, block_name_by_pc)
-        if lhs.get("index"):
-            expr = f"{expr},{lhs['index']}"
-    elif kind == "var_indirect":
-        addr = _parse_hex_addr(lhs.get("ptr_addr", ""))
-        if addr is None:
-            return None
-        ptr_name = _name_for_address(addr, labels, block_pcs_sorted, block_name_by_pc)
-        expr = f"({ptr_name}),{lhs.get('index', 'Y')}"
-    elif kind == "imm":
-        # Constant lhs — usually SMC patch slots (`lda #$FF` before
-        # the operand byte gets overwritten). The static value isn't
-        # informative as a condition; render but the caller's label
-        # de-bouncer will likely reject this via `_COND_BARE_HEX_RE`.
-        expr = lhs.get("value", "?")
-    elif kind == "from_caller":
-        # Register parameter from caller. Bare register letter is the
-        # honest rendering — we don't know what the caller loaded.
-        expr = lhs.get("reg", "?")
-    elif kind == "computed_reg":
-        # Register holds a value computed in-function by an ALU op
-        # (ADC/SBC/ORA/EOR/AND) we can't name. The register letter is
-        # the honest lhs — the condition still surfaces the comparison
-        # (e.g. `A < #$XX?`) even though the operand isn't a variable.
-        expr = lhs.get("reg", "?")
-    elif kind == "jsr_return":
-        # Register as the callee left it: render `<callee>->reg`. If the
-        # target has no label it resolves to bare hex and the condition
-        # de-bouncer drops it, so unnamed callees stay uncommented.
-        addr = _parse_hex_addr(lhs.get("target", ""))
-        if addr is None:
-            return None
-        fn = _name_for_address(addr, labels, block_pcs_sorted, block_name_by_pc)
-        expr = f"{fn}->{lhs.get('reg', 'A')}"
-    else:
-        return None
-
-    if not apply_transforms:
-        return expr
-
-    for t in _fold_transform_chain(lhs.get("transform") or []):
-        wrap = _TRANSFORM_WRAPPERS.get(t.get("op", ""))
-        if wrap is None:
-            return None  # unrecognised transform — bail safely
-        expr = wrap(expr, t)
-
-    post = lhs.get("post_op")
-    if post is not None:
-        wrap_post = _POST_OP_WRAPPERS.get(post)
-        if wrap_post is not None:
-            expr = wrap_post(expr)
-    return expr
-
-
-_STEP_UP_OPS = frozenset({"INX", "INY", "INC"})
-_STEP_DOWN_OPS = frozenset({"DEX", "DEY", "DEC"})
-
-# All 2-byte imm-mode 6502 mnemonics. The emit loop uses this to gate
-# the "SMC operand" EOL comment: any imm whose operand byte at pc+1
-# has an exact label gets `← <slot_name>` appended (the operand is
-# patched at runtime by an SMC writer elsewhere in the image, so the
-# static `#$XX` value is only the initial state).
-_IMM_2BYTE_OPS = frozenset(
-    {
-        "lda",
-        "ldx",
-        "ldy",
-        "cmp",
-        "cpx",
-        "cpy",
-        "adc",
-        "sbc",
-        "and",
-        "ora",
-        "eor",
-    }
-)
-
-
-def _detect_step_idiom(
-    lhs: dict, branch: str, rhs: dict
-) -> tuple[int, str, str] | None:
-    """Recognise the `(INX/INY/INC)×N + BPL/BMI on lhs-zero` pattern
-    (and its symmetric DEX/DEY/DEC sibling) as a single compound idiom.
-
-    Returns ``(step_count, direction_word, predicate_word)`` when the
-    pattern matches:
-      * ``direction_word`` is ``"step"`` for incremental, ``"back"``
-        for decremental.
-      * ``predicate_word`` is ``"pos"`` (BPL) or ``"neg"`` (BMI).
-    Returns ``None`` when the chain has any non-increment op, mixes
-    directions, or the branch/rhs don't match the idiom shape.
-
-    The chain is folded before counting so that ``[INX, DEX, INX]``
-    collapses to ``[INX]`` (1 step up) rather than failing the
-    uniformity guard.
-    """
-    if branch not in ("BPL", "BMI"):
-        return None
-    if rhs.get("kind") != "zero":
-        return None
-    transforms = _fold_transform_chain(lhs.get("transform") or [])
-    ops: list[str] = [t.get("op", "") for t in transforms]
-    post = lhs.get("post_op")
-    if post:
-        ops.append(post)
-    if not ops:
-        return None
-    if all(o in _STEP_UP_OPS for o in ops):
-        return (
-            len(ops),
-            "stepped",
-            "had bit 7 clear?" if branch == "BPL" else "had bit 7 set?",
-        )
-    if all(o in _STEP_DOWN_OPS for o in ops):
-        return (
-            len(ops),
-            "walked back",
-            "had bit 7 clear?" if branch == "BPL" else "had bit 7 set?",
-        )
-    return None
-
-
-_STEP_IDIOM_SEMANTICS: dict[tuple[str, str], str] = {
-    ("BPL", "pos"): 'BPL "pos" (high bit clear, ≈ "value < $80")',
-    ("BMI", "neg"): 'BMI "neg" (high bit set, ≈ "value ≥ $80")',
-}
-
-
-def _emit_step_idiom_comment(
-    fact: dict,
-    labels: dict[int, str],
-    block_pcs_sorted: list[int] | None,
-    block_name_by_pc: dict[int, str] | None,
-    step_info: tuple[int, str, str],
-) -> str:
-    """Multi-line pre-instruction comment that lays out the step-idiom
-    structure vertically — source, advance count + ops, branch test —
-    so the reader sees the compound shape side-by-side rather than
-    parsing the slug. See the architecture-overview "BRANCH-CONDITION
-    CONVENTIONS" section for the full template explanation.
-    """
-    count, direction, _predicate = step_info
-    lhs = fact.get("lhs") or {}
-    branch = fact.get("branch", "")
-    rhs = fact.get("rhs") or {}
-    source = (
-        _render_lhs_expr(
-            lhs, labels, block_pcs_sorted, block_name_by_pc, apply_transforms=False
-        )
-        or "?"
-    )
-    # Cite the raw $XXXX only when the rendered source isn't already
-    # one (i.e. when we used the block_name+offset path or a label) —
-    # avoids redundant "(= $891A)" after `${891A}` already showed.
-    addr = (
-        _parse_hex_addr(lhs.get("var_addr") or lhs.get("ptr_addr", ""))
-        if lhs.get("kind") in ("var", "var_indirect")
-        else None
-    )
-    addr_suffix = ""
-    if addr is not None and f"${addr:04X}" not in source:
-        addr_suffix = f"  (= ${addr:04X})"
-    ops_text = "INX/INY/INC" if direction == "step" else "DEX/DEY/DEC"
-    direction_verb = "advanced" if direction == "step" else "decremented"
-    setter = fact.get("flag_setter") or {}
-    last_step_pc = _parse_hex_addr(setter.get("pc") or "")
-    last_step_text = (
-        f"; final step @ ${last_step_pc:04X}" if last_step_pc is not None else ""
-    )
-    predicate_key = (branch, _predicate)
-    semantic = _STEP_IDIOM_SEMANTICS.get(predicate_key, f'{branch} "{_predicate}"')
-    rhs_note = ""
-    if rhs.get("kind") != "zero":
-        rhs_note = f" (rhs={rhs.get('kind')})"
-    return (
-        f";   step-idiom: source = {source}{addr_suffix}\n"
-        f";               {direction_verb} {count}× via {ops_text}"
-        f"     {last_step_text}\n"
-        f";               test     = {semantic}{rhs_note}\n"
-    )
-
-
-def _render_rhs_text(
-    rhs: dict,
-    lhs: dict,
-    value_names_per_var: dict[int, dict[int, str]],
-    labels: dict[int, str],
-    block_pcs_sorted: list[int] | None = None,
-    block_name_by_pc: dict[int, str] | None = None,
-) -> str | None:
-    """Render the rhs of a fact-derived condition. Looks up the
-    immediate against the lhs variable's `value_names` so a literal
-    `$01` becomes `UI_MODE_SEQED` when comparing `ui_mode`."""
-    kind = rhs.get("kind")
-    if kind == "imm":
-        value = _parse_hex_addr(rhs.get("value", ""))
-        if value is not None and lhs.get("kind") == "var" and not lhs.get("transform"):
-            lhs_addr = _parse_hex_addr(lhs.get("var_addr", ""))
-            if lhs_addr is not None:
-                names = value_names_per_var.get(lhs_addr, {})
-                if value in names:
-                    return names[value]
-        return rhs.get("value", "?")
-    if kind == "var":
-        addr = _parse_hex_addr(rhs.get("var_addr", ""))
-        if addr is None:
-            return rhs.get("var_addr", "?")
-        expr = _name_for_address(addr, labels, block_pcs_sorted, block_name_by_pc)
-        if rhs.get("index"):
-            expr = f"{expr},{rhs['index']}"
-        return expr
-    return None
-
-
-# Setter-centric semantic templates. For arithmetic/bitwise flag-setters
-# whose operand is a named variable, the BRANCH is best described as
-# something happening to THAT operand, not as a math expression rooted
-# at the (often constant or accumulator-derived) lhs. Otherwise the
-# walker emits chains like `((($01 + 1) + 1) + 1) + v0_freq_lookup_smc`
-# where the only thing the reader needs to recognise is the trailing
-# `v0_freq_lookup_smc`. The templates below collapse that to the
-# semantic event the carry/zero bit actually witnesses.
-_SEMANTIC_BY_SETTER: dict[tuple[str, str], str] = {
-    ("ADC", "BCC"): "{var} no carry",
-    ("ADC", "BCS"): "{var} carry",
-    ("SBC", "BCC"): "{var} borrow",
-    ("SBC", "BCS"): "{var} no borrow",
-    ("AND", "BEQ"): "A & {var} == 0",
-    ("AND", "BNE"): "A & {var} ≠ 0",
-    ("EOR", "BEQ"): "A == {var}",
-    ("EOR", "BNE"): "A ≠ {var}",
-}
-
-
-def _render_setter_centric_condition(
-    branch: str,
-    setter: dict,
-    labels: dict[int, str],
-) -> str | None:
-    """When the flag-setter is one of the templates in
-    `_SEMANTIC_BY_SETTER` AND its operand resolves to a named address,
-    render the test using the operand as the semantic anchor. Returns
-    None for unsupported (setter.mnem, branch) pairs or for setters
-    whose operand is unnamed — the caller then falls back to the
-    lhs-rooted rendering."""
-    mnem = setter.get("mnem")
-    if not isinstance(mnem, str):
-        return None
-    template = _SEMANTIC_BY_SETTER.get((mnem, branch))
-    if template is None:
-        return None
-    addr_text = setter.get("addr")
-    if not isinstance(addr_text, str):
-        return None
-    addr = _parse_hex_addr(addr_text)
-    if addr is None:
-        return None
-    var = labels.get(addr)
-    if var is None:
-        return None
-    return template.format(var=var)
-
-
-def _render_setter_operand(
-    setter: dict, labels: dict[int, str], imm_subs: dict[int, str] | None = None
-) -> str | None:
-    """For register-consuming arithmetic/bitwise setters
-    (AND/ORA/EOR/ADC/SBC), render the setter's own operand so the
-    condition can read `(lhs OP setter_operand) <pred>`.
-
-    ``imm_subs`` (optional) maps setter PCs whose IMM operand has been
-    given a symbolic name (via `[imm."$XXXX"]` or value_names CFG
-    inference) to that name. When present, the condition reads with
-    the symbolic name instead of the raw hex byte."""
-    if "imm" in setter:
-        pc_text = setter.get("pc")
-        if isinstance(pc_text, str) and imm_subs:
-            pc = _parse_hex_addr(pc_text)
-            if pc is not None and pc in imm_subs:
-                return imm_subs[pc]
-        return setter["imm"]
-    addr_text = setter.get("addr")
-    if addr_text is None:
-        return None
-    addr = _parse_hex_addr(addr_text)
-    if addr is None:
-        return addr_text
-    return labels.get(addr, addr_text)
-
-
-def render_condition_from_fact(
-    fact: dict | None,
-    labels: dict[int, str],
-    value_names_per_var: dict[int, dict[int, str]] | None = None,
-    imm_subs: dict[int, str] | None = None,
-    block_pcs_sorted: list[int] | None = None,
-    block_name_by_pc: dict[int, str] | None = None,
-    reg_inputs_per_fn: dict[int, dict[str, int]] | None = None,
-) -> str | None:
-    """Pure formatter: take a cmp_facts record + label/value-name
-    tables, return the condition string for the branch.
-
-    Returns None when no informative rendering is possible (unknown
-    lhs, multi_source, unrecognised transform op). Callers should
-    skip emitting a postfix comment in that case.
-
-    When ``block_pcs_sorted`` + ``block_name_by_pc`` are supplied,
-    var/var_indirect addresses without a direct label fall back to
-    ``<containing_block_name>_$<offset>`` rather than raw ``$XXXX``.
-    Tells the reader WHERE in the program the SMC slot lives.
-    """
-    if not fact:
-        return None
-    branch_raw = fact.get("branch")
-    if not isinstance(branch_raw, str):
-        return None
-    branch: str = branch_raw
-    lhs = fact.get("lhs") or {}
-    rhs = fact.get("rhs") or {}
-    setter = fact.get("flag_setter") or {}
-    value_names_per_var = value_names_per_var or {}
-
-    if lhs.get("kind") in ("unknown", "multi_source", None):
-        return None
-
-    # Flag left by a called subroutine: render the callee's flag-return
-    # convention. Drop when the callee has no label (bare-hex name).
-    if lhs.get("kind") == "jsr_flag":
-        addr = _parse_hex_addr(lhs.get("target", ""))
-        if addr is None:
-            return None
-        fn = _name_for_address(addr, labels, block_pcs_sorted, block_name_by_pc)
-        if fn.startswith("$"):
-            return None
-        tmpl = _JSR_FLAG_PREDICATE.get(branch)
-        return tmpl.format(fn=fn) if tmpl else None
-
-    # SMC-immediate pivot: when lhs reduces to a literal constant
-    # (e.g. `lda #$00`), the test is not really against the constant
-    # — it's against the LDA's operand byte, which in defMON is
-    # almost always self-modified at runtime (the busy-wait barrier
-    # at editor_frame_barrier is the canonical example). Rewrite lhs
-    # to a synthetic var pointing at the operand-byte address so the
-    # predicate reads as "<region + $offset> was zero?" instead of
-    # the meaningless "$00 was zero?".
-    if (
-        lhs.get("kind") == "imm"
-        and setter.get("mnem") in ("LDA", "LDX", "LDY")
-        and setter.get("imm") is not None
-    ):
-        setter_pc = _parse_hex_addr(setter.get("pc", ""))
-        if setter_pc is not None:
-            lhs = {"kind": "var", "var_addr": f"${setter_pc + 1:04X}"}
-
-    # from_caller pivot: when lhs is a bare register that came from
-    # the JSR caller (cmp_facts couldn't trace it across the call),
-    # and the containing function block declares register_inputs
-    # binding that register to an enum-var, rewrite lhs to point at
-    # that var. Lets `cpy #KEY_LEFTARROW` followed by `bne` render as
-    # `kbd_decoded_key was not KEY_LEFTARROW?` instead of
-    # `Y was not $1F?` — the rhs gets value_names substitution and
-    # the lhs reads as the source variable rather than the register.
-    if lhs.get("kind") == "from_caller" and reg_inputs_per_fn is not None:
-        reg_key = (lhs.get("reg") or "").lower()
-        block = fact.get("containing_block") or {}
-        block_pc = _parse_hex_addr(block.get("pc", ""))
-        if block_pc is not None and reg_key in ("a", "x", "y"):
-            seeds = reg_inputs_per_fn.get(block_pc, {})
-            var_addr = seeds.get(reg_key)
-            if var_addr is not None:
-                lhs = {"kind": "var", "var_addr": f"${var_addr:04X}"}
-
-    # Step-idiom: collapse a uniform +1 or -1 chain + BPL/BMI on
-    # lhs-zero into a single semantic phrase. Fires only when the chain
-    # is exclusively INX/INY/INC (up) or exclusively DEX/DEY/DEC (down)
-    # — heterogeneous chains keep the literal +1/-1 transcription.
-    step_info = _detect_step_idiom(lhs, branch, rhs)
-    if step_info is not None:
-        count, direction, predicate = step_info
-        source_expr = _render_lhs_expr(
-            lhs, labels, block_pcs_sorted, block_name_by_pc, apply_transforms=False
-        )
-        if source_expr is not None:
-            return f"{source_expr} {direction} {count} and {predicate}"
-
-    expr = _render_lhs_expr(lhs, labels, block_pcs_sorted, block_name_by_pc)
-    if expr is None:
-        return None
-
-    # Register-consuming arithmetic / bitwise setter: the tested value
-    # is (lhs OP setter_operand). Wrap before the predicate selection.
-    s_mnem_raw = setter.get("mnem")
-    s_mnem: str | None = s_mnem_raw if isinstance(s_mnem_raw, str) else None
-    if s_mnem is not None and s_mnem in _SETTER_INFIX:
-        s_op = _render_setter_operand(setter, labels, imm_subs)
-        if s_op is not None:
-            expr = f"({expr} {_SETTER_INFIX[s_mnem]} {s_op})"
-
-    # BIT mem followed by branch: distinct predicate set (bit 6/7 of
-    # the operand, or A & operand for Z).
-    if s_mnem == "BIT":
-        template = _BIT_PREDICATE.get(branch)
-        if template is None:
-            return None
-        return template.format(expr=expr)
-
-    # CMP/CPX/CPY → compare against rhs
-    if rhs.get("kind") in ("imm", "var") and s_mnem in ("CMP", "CPX", "CPY"):
-        rhs_text = _render_rhs_text(
-            rhs, lhs, value_names_per_var, labels, block_pcs_sorted, block_name_by_pc
-        )
-        if rhs_text is None:
-            return None
-        template = _CMP_PREDICATE.get(branch)
-        if template is None:
-            return None
-        return template.format(lhs=expr, rhs=rhs_text)
-
-    # Setter-centric semantic rename: for arithmetic/bitwise flag-setters
-    # whose operand is a named variable, describe the test in terms of
-    # that variable (the carry/zero bit's actual semantic anchor)
-    # instead of unspooling the lhs transform chain. Falls through to
-    # the lhs-rooted zero-predicate path when no template matches or
-    # the operand isn't named.
-    semantic = _render_setter_centric_condition(branch, setter, labels)
-    if semantic is not None:
-        return semantic
-
-    # Otherwise zero / bit 7 test on the (possibly transformed) lhs.
-    # When the lhs is an untransformed enum-bound variable and the enum
-    # names $00 (e.g. STEREO_OFF, PLAYBACK_OFF), substitute the named
-    # constant into the BEQ/BNE templates so the comment reads
-    # `stereo_enable was STEREO_OFF?` instead of `stereo_enable was zero?`.
-    # The bit-7 (BMI/BPL) and shifted-out (BCS/BCC) variants stay as-is
-    # — those test single bits, not value equality.
-    if branch in ("BEQ", "BNE") and lhs.get("kind") == "var":
-        lhs_addr = _parse_hex_addr(lhs.get("var_addr", ""))
-        if lhs_addr is not None:
-            zero_name = (value_names_per_var.get(lhs_addr, {}) or {}).get(0)
-            if (
-                zero_name is not None
-                and not lhs.get("transform")
-                and not lhs.get("post_op")
-            ):
-                phrase = (
-                    f"{expr} was {zero_name}?"
-                    if branch == "BEQ"
-                    else f"{expr} was not {zero_name}?"
-                )
-                return phrase
-    template = _ZERO_PREDICATE.get(branch)
-    if template is None:
-        return None
-    return template.format(expr=expr)
-
-
-def _build_block_pc_index(
+def build_block_pc_index(
     annotations: dict[int, dict],
     instr_at: dict[int, tuple[str, str, int]],
 ) -> tuple[list[int], dict[int, str]]:
@@ -861,122 +257,6 @@ def _nearest_block_pc(pc: int, sorted_block_pcs: list[int]) -> int | None:
     if idx < 0:
         return None
     return sorted_block_pcs[idx]
-
-
-_SWITCH_MIN_CASES = 3
-
-
-def detect_switch_dispatchers(
-    cmp_facts: dict[int, dict],
-    labels: dict[int, str],
-    value_names_per_var: dict[int, dict[int, str]] | None = None,
-) -> dict[int, dict]:
-    """Find CMP/branch cascades that act as switch statements.
-
-    A switch is N≥3 consecutive cmp_facts entries (in PC order) where:
-      * all branches are the SAME flavour (all BEQ or all BNE)
-      * all share the same lhs (var_addr, no transform chain)
-      * all have rhs.kind == "imm" with DISTINCT values
-
-    Returns {first_cmp_pc: {var_name, var_addr, branch, cases:[…]}}.
-    The first_cmp_pc is the setter PC of the first branch in the group
-    (the `CMP #x1` instruction) — that's where the emitter renders the
-    switch-block comment.
-
-    Mixed BEQ/BNE cascades are skipped (rare and harder to model). Pure
-    BNE cascades fall-through on match (the BEQ flavour is the opposite).
-    """
-    value_names_per_var = value_names_per_var or {}
-    facts_in_order = sorted(cmp_facts.items())
-    out: dict[int, dict] = {}
-    n = len(facts_in_order)
-    i = 0
-    while i < n:
-        # Start a candidate group at i.
-        pc_i, f_i = facts_in_order[i]
-        lhs_i = f_i.get("lhs") or {}
-        rhs_i = f_i.get("rhs") or {}
-        branch_i = f_i.get("branch", "")
-        if (
-            branch_i not in ("BEQ", "BNE")
-            or lhs_i.get("kind") != "var"
-            or lhs_i.get("transform")
-            or rhs_i.get("kind") != "imm"
-        ):
-            i += 1
-            continue
-        var_addr = _parse_hex_addr(lhs_i.get("var_addr", ""))
-        if var_addr is None:
-            i += 1
-            continue
-        # Greedily extend.
-        cases: list[dict] = []
-        seen_values: set[int] = set()
-        j = i
-        while j < n:
-            pc_j, f_j = facts_in_order[j]
-            lhs_j = f_j.get("lhs") or {}
-            rhs_j = f_j.get("rhs") or {}
-            br_j = f_j.get("branch", "")
-            if (
-                br_j != branch_i
-                or lhs_j.get("kind") != "var"
-                or lhs_j.get("transform")
-                or _parse_hex_addr(lhs_j.get("var_addr", "")) != var_addr
-                or rhs_j.get("kind") != "imm"
-            ):
-                break
-            val = _parse_hex_addr(rhs_j.get("value", ""))
-            if val is None or val in seen_values:
-                break
-            taken = _parse_hex_addr(f_j.get("taken_target", ""))
-            fall = _parse_hex_addr(f_j.get("fall_through", ""))
-            # Case dispatch semantics differ by cascade flavour:
-            #   BEQ cascade: case match TAKES the branch → handler is `taken`.
-            #   BNE cascade: case match FALLS THROUGH    → handler is `fall`.
-            handler_pc = taken if branch_i == "BEQ" else fall
-            cases.append(
-                {
-                    "value": val,
-                    "branch_pc": pc_j,
-                    "handler_pc": handler_pc,
-                    "handler_label": (
-                        labels.get(handler_pc) if handler_pc is not None else None
-                    ),
-                }
-            )
-            seen_values.add(val)
-            j += 1
-        if len(cases) >= _SWITCH_MIN_CASES:
-            first_setter = f_i.get("flag_setter", {}).get("pc")
-            first_setter_pc = _parse_hex_addr(first_setter or "")
-            var_name = labels.get(var_addr, f"${var_addr:04X}")
-            value_names = value_names_per_var.get(var_addr, {})
-            for c in cases:
-                c["value_name"] = value_names.get(c["value"])
-            # `default` arm: for BNE cascade, the path when no case matches
-            # is the last branch's taken target. For BEQ, it's the last
-            # branch's fall-through.
-            last_pc, last_f = facts_in_order[j - 1]
-            default_pc = _parse_hex_addr(
-                last_f.get("taken_target", "")
-                if branch_i == "BNE"
-                else last_f.get("fall_through", "")
-            )
-            default_label = labels.get(default_pc) if default_pc is not None else None
-            anchor_pc = first_setter_pc if first_setter_pc is not None else pc_i
-            out[anchor_pc] = {
-                "var_addr": var_addr,
-                "var_name": var_name,
-                "branch": branch_i,
-                "cases": cases,
-                "default_pc": default_pc,
-                "default_label": default_label,
-            }
-            i = j
-        else:
-            i += 1
-    return out
 
 
 # ── Enum-list rendering ─────────────────────────────────────────────────
@@ -1107,7 +387,7 @@ def _format_notes_with_enums(notes: str) -> list[str]:
         paragraphs.append(cur)
 
     out: list[str] = []
-    for i, para in enumerate(paragraphs):
+    for para in paragraphs:
         if not para:
             if out and out[-1] != "":
                 out.append("")
@@ -1131,10 +411,7 @@ def _format_notes_with_enums(notes: str) -> list[str]:
 NEVER_EMIT_FIELDS = frozenset({"evidence", "internal_notes", "inline_comments"})
 
 
-LOAD_ADDR = 0x0800
-END_ADDR_EXCL = 0xE787  # last body byte is $E786
-
-# Hand-curated seed code-starts from AGENTS.md's RE notes. These are
+# Hand-curated seed code-starts. These are
 # guaranteed-to-execute entry points whose cpuhistory PCs the player-IRQ
 # ring-buffer churn typically drops between drains. Each is verified
 # present in the static disassembly maps (Editor input / Other-mode
@@ -1249,16 +526,14 @@ SEED_LANDMARKS = {
     0xBD5D: "sidTAB_ctrl_slash_arm",
     0xBD6A: "mode_disk_set",  # sole LDA #$20; STA $7167
     # Post-LOAD decoder (RAM-under-I/O at $D6xx/$D7xx; banked-in by
-    # $0A78 setting $01=#$35). Static-disasm coverage missed these
-    # without seeds — trace_runner never drives a real LOAD.
-    # Verified via harness/probe_decoder_catch.py 2026-05-12.
+    # $0A78 setting $01=#$35).
     0xD6B8: "decoder_emit_byte_inc",  # STA ($FD),Y + INC $FD + count
     0xD6C9: "decoder_block_helper",  # 2× JSR $D74C wrappers
     0xD709: "decoder_loop_entry",  # LDX #$00 / loop top (probe-confirmed)
     0xD712: "decoder_fill_jump",  # JMP $D732 (fall-into fill-loop)
     0xD732: "decoder_emit_byte_dec",  # downward-fill writer
     0xD74C: "decoder_src_decr",  # decrement source pointer ($02/$03) by 1
-    # Save-encoder chain (per AGENTS Step 4). Not in entrypoints.json
+    # Save-encoder chain. Not in entrypoints.json
     # because the trace_runner moved the save earlier in the sweep
     # (gotcha #9 fix) — these get executed only when a real defMON SAVE
     # runs. SEEDed here so the emitter disassembles them; annotations
@@ -1291,7 +566,7 @@ SEED_LANDMARKS = {
     0xD02C: "load_decoder_setup_chain",  # JSR D0CC/D1E4/D3DF/D51E/D365
     0xD28C: "load_decoder_continuation_d28c",  # past the $D289 infinite loop
     0xD30F: "load_decoder_pat_base_walk",  # walk $1A00/$1A80 → ($FD/$FE)
-    # ── Super-cmd parser ($8641 state machine, pinned 2026-05-16 sub-F RE).
+    # ── Super-cmd parser ($8641 state machine).
     # Prefix phase: CTRL+letter sets $71C0 (super_cmd_flags) to a bitmask.
     # Digit phase: $868B reads $71C0 and dispatches to lo/hi-nibble arms.
     # Names use SCREEN-CODE letter (the actual decoded key per $0F90 LUT),
@@ -1313,7 +588,7 @@ SEED_LANDMARKS = {
     0x8751: "super_cmd_q_lo_nibble",  # $71C0==$40: Q 1st digit
     0x876E: "super_cmd_q_hi_nibble",  # $71C0==$80: Q 2nd digit
     0x878B: "super_cmd_z_arm",  # $71C0==$08: Z (single-digit)
-    # ── $82xx CBM+F-key dispatch arms (pinned 2026-05-16 sub-F deep-RE).
+    # ── $82xx CBM+F-key dispatch arms.
     # Reached from $80C4 global_pre_dispatch → $8234 modifier cascade.
     # CMP arms below all JMP to per-action handlers in $0Dxx.
     0x8282: "cbm_only_modifier_arm",  # CPX #$20 entry
@@ -1338,7 +613,7 @@ SEED_LANDMARKS = {
     0x0DD6: "speedadj_subframe_up",  # CBM+F5: $715C += 1 (clamp 8)
     0x0DE3: "speedadj_subframe_down",  # CBM+SHIFT+F5: $715C -= 1 (clamp 1)
     0x0DED: "speedadj_status_repaint",  # shared tail of $0DD6/$0DE3
-    # ── IEC encoder/save band ($7F0x, pinned 2026-05-16 Step B RE).
+    # ── IEC encoder/save band ($7F0x).
     # Custom bit-bang IEC primitives — NOT KERNAL.
     0x7F02: "iec_tx_byte",  # send 1 byte with ATN handshake
     0x7F4E: "iec_clk_pulse",  # pulse CLK line (sync from player)
@@ -1352,15 +627,12 @@ SEED_LANDMARKS = {
     0x83D5: "statusline_print_hex_byte",  # X = byte → two hex digits
     0x83E2: "statusline_print_zstring",  # X/Y = pointer to zstring
     0x83F9: "statusline_scroll_left",  # scroll status line left
-    # ── Kbd-scan code-start label (LUT — non-executable, but the
-    # bytes at $0F90 onward aren't BRK opcodes so safe to seed).
-    0x0F90: "kbd_scancode_lut",  # 64-byte scancode→screen-code
 }
 
 # Equate-only labels — emitted as `name = $XXXX` equates but NOT added
 # to the code-start seed set. Used for state vars whose byte values
 # happen to be $00 (BRK opcode) and would otherwise be classified as
-# code-starts by expand_code_starts, breaking the data-coverage gate.
+# code, breaking the data-coverage gate.
 # The emitter merges these into the `labels` dict for operand-resolution
 # (so `LDA $71C2` emits as `lda super_arg_slot_r`) without affecting
 # instruction classification.
@@ -1695,7 +967,7 @@ EQUATE_LABELS = {
     # ── High-frequency unlabeled variable slots (≥4 refs in defmon.asm).
     # Editor / runtime state.
     0x08AB: "editor_busy_wait_counter",  # self-mod immediate at editor_frame_barrier+1
-    0x08DA: "editor_other_delta",  # per-frame delta accumulator, parallel to editor_row_delta/_col_delta
+    0x08DA: "editor_other_delta",  # per-frame delta accumulator
     0x0912: "editor_aux_counter",  # editor super-cmd page-commit aux counter
     0x716A: "cursor_redraw_flag",  # set to $04 by cursor_redraw_request to request a paint
     0x716B: "border_color_state_a",  # written by border_set_a
@@ -2055,6 +1327,7 @@ EQUATE_LABELS = {
     # ── Kbd matrix mirror (8 bytes at $0E39-$0E40).
     0x0E39: "kbd_matrix_mirror",
     0x0E40: "kbd_matrix_mirror_end",
+    0x0F90: "kbd_scancode_lut",  # 64-byte scancode→screen-code
     # ── Voice-selector LUT band ($71D5/$71D8/$71DB/$71DE/$71E1, stride 3).
     0x71D5: "voice_selector_lut_v0",
     0x71D8: "voice_selector_lut_v1",
@@ -2079,119 +1352,13 @@ EQUATE_LABELS = {
     0x149C: "ps_sweep_add_path_smc",
 }
 
-# Opcodes that don't fall through to PC + n.
-_FLOW_TERMINATORS = {
-    0x60,  # RTS
-    0x40,  # RTI
-    0x4C,  # JMP abs
-    0x6C,  # JMP ind
-    0x00,  # BRK
-}
-# Opcodes where the operand encodes a statically-resolvable target.
-_TAKES_ABS_TARGET = {0x20, 0x4C}  # JSR, JMP abs
-_BRANCH_OPCODES = {0x10, 0x30, 0x50, 0x70, 0x90, 0xB0, 0xD0, 0xF0}
 
-
-def load_code_starts(entrypoints_path: Path) -> set[int]:
-    data = json.loads(entrypoints_path.read_text())
-    pcs = set()
-    for entry in data.get("pcs", []):
-        pc_field = entry["pc"] if isinstance(entry, dict) else entry
-        pcs.add(int(pc_field, 16))
-    return pcs
-
-
-def expand_code_starts(
-    mem: bytes, seeds: set[int], start: int, end_excl: int
-) -> set[int]:
-    """Fixed-point expand seed code PCs via linear fallthrough + abs targets.
-
-    For every accepted code PC, add:
-      - PC + n if the instruction doesn't terminate flow,
-      - the abs/rel branch target for JSR / JMP abs / Bxx instructions.
-
-    Indirect JMP ($6C) and self-modifying JSR (`$844C` etc.) are not
-    followed — their targets only show up via direct execution.
-    """
-    code = set(pc for pc in seeds if start <= pc < end_excl)
-    pending = set(code)
-    while pending:
-        nxt: set[int] = set()
-        for pc in pending:
-            if pc < start or pc >= end_excl:
-                continue
-            op = mem[pc]
-            info = OPS.get(op)
-            if info is None:
-                continue
-            n = info[2]
-            if pc + n > end_excl:
-                continue
-            # fallthrough
-            if op not in _FLOW_TERMINATORS:
-                nxt.add(pc + n)
-            # abs target
-            if op in _TAKES_ABS_TARGET and n == 3:
-                tgt = mem[pc + 1] | (mem[pc + 2] << 8)
-                if start <= tgt < end_excl:
-                    nxt.add(tgt)
-            # branch target
-            if op in _BRANCH_OPCODES and n == 2:
-                off = mem[pc + 1]
-                if off >= 0x80:
-                    off -= 256
-                tgt = (pc + 2 + off) & 0xFFFF
-                if start <= tgt < end_excl:
-                    nxt.add(tgt)
-        nxt -= code
-        code.update(nxt)
-        pending = nxt
-    return code
-
-
-def classify(
-    mem: bytes, code_starts: set[int], start: int, end_excl: int
-) -> tuple[dict[int, tuple[str, str, int]], set[int]]:
-    """Walk the image and decide which addresses are instruction starts.
-
-    Returns (instr_at, consumed) where:
-      - instr_at[pc] = (mnemonic, mode, n_bytes) for accepted instruction starts
-      - consumed = set of addresses occupied by operand bytes of accepted
-        instructions (callers must not emit data for these).
-
-    A code-start candidate is rejected when:
-      - opcode byte isn't in the NMOS table (BRK and undocumented opcodes
-        are valid in OPS but defMON code rarely starts on them — we keep
-        them as instructions unless they conflict),
-      - the instruction would run past `end_excl`,
-      - an earlier accepted instruction's operand range already claims one
-        of this instruction's bytes.
-    """
-    instr_at: dict[int, tuple[str, str, int]] = {}
-    consumed: set[int] = set()
-    for pc in sorted(code_starts):
-        if pc < start or pc >= end_excl:
-            continue
-        op = mem[pc]
-        info = OPS.get(op)
-        if info is None:
-            continue
-        n = info[2]
-        if pc + n > end_excl:
-            continue
-        operand_bytes = range(pc + 1, pc + n)
-        if pc in consumed or any(b in consumed for b in operand_bytes):
-            # this PC overlaps a previously-accepted operand: don't classify
-            # it as an instruction start (the previous decode wins, and the
-            # round-trip will reveal if that's wrong).
-            continue
-        if pc + 1 < end_excl and (pc + 1) in instr_at:
-            # next byte was already accepted as an instruction; skip to
-            # avoid consuming it.
-            continue
-        instr_at[pc] = info
-        consumed.update(operand_bytes)
-    return instr_at, consumed
+@functools.cache
+def load_image(static_bin: Path, trace: Path) -> decoder.Image:
+    """The static image decoded from the curated entry points and ``trace``."""
+    mem = static_bin.read_bytes()
+    executed = decoder.load_executed(trace) if trace.is_file() else frozenset()
+    return decoder.decode(mem, SEED_LANDMARKS, executed)
 
 
 # ── ASCII diagram renderer (shared infra) ────────────────────────────
@@ -2421,7 +1588,7 @@ def _render_memory_map_grid(
     lines: list[str] = []
     bar_w = 8
     range_start = rows[0][0] if rows else 0
-    lines.append(f"   addr   bar       size     band")
+    lines.append("   addr   bar       size     band")
     lines.append(f"   -----  {'-' * bar_w}  -------  {'-' * 48}")
     last_end = range_start
     for start, end, label, kind in rows:
@@ -2432,8 +1599,8 @@ def _render_memory_map_grid(
             )
         size = end - start
         glyph = KIND_GLYPH.get(kind, " ")
-        bar = glyph * bar_w
-        lines.append(f"   ${start:04X}  {bar}  {_fmt_map_size(size)}  {label}")
+        glyphs = glyph * bar_w
+        lines.append(f"   ${start:04X}  {glyphs}  {_fmt_map_size(size)}  {label}")
         last_end = end
     if last_end < total_end:
         gap = total_end - last_end
@@ -2646,7 +1813,7 @@ def _emit_memory_map(
 
     The map is data-driven, not hand-maintained: every band is sourced
     from one of (a) HW_ANCHOR_REGIONS — the system memory layout below
-    $0800 and the I/O overlay at $D000-$DFFF; (b) Ghidra data segments
+    $0800 and the I/O overlay at $D000-$DFFF; (b) data segments
     — the typed song-data tables (pat_base, pattern_bank, sidtab_data,
     arrangers, etc.); (c) gaps between data segments inside the static
     image — labelled with the first [function]/[region] annotation in
@@ -2672,7 +1839,7 @@ def _emit_memory_map(
     ]
 
     # ── bands inside the static image ───────────────────────────────────
-    # Strategy: every Ghidra data segment is a fixed boundary. Gaps
+    # Strategy: every data segment is a fixed boundary. Gaps
     # between consecutive segments (still inside [base, end_excl)) get
     # labelled "code" with the first [function]/[region] annotation in
     # that range as a hint. hw_anchors are NOT used here — they describe
@@ -2982,27 +2149,22 @@ def _emit_architecture_overview(fh) -> None:
 ; canonical target label (or the `<region> + $offset` fallback when
 ; the target lands mid-region) and the EOL comment is past-tense
 ; readable prose describing what condition brought control here. The
-; prose is auto-derived from cmp_facts — a CFG-walked dataflow
-; summary of each branch's lhs/rhs and the most recent flag-setting
-; op. Example shapes:
+; prose comes from the data flow behind the flag each branch tests.
+; Example shapes:
 ;
 ;     bne  main_loop_close    ; ui_mode was not UI_MODE_SEQED?
 ;     beq  l_2                ; kbd_decoded_key was $6F?
-;     bpl  l_1                ; $05 walked back 1 and had bit 7 clear?
+;     bpl  l_1                ; (X − 1) had bit 7 clear?
+;     bcc  l_3                ; zp_ptr1_lo + $07 did not carry?
 ;
-; The "walked back N" / "stepped N" form collapses a uniform chain of
-; INX/INY/INC (stepped) or DEX/DEY/DEC (walked back) atoms before a
-; BPL/BMI on lhs-zero. Heterogeneous chains keep the literal
-; `((src + 1) − 1) + 1 …` transcription.
+; A register letter stands for a value the loop around the branch steps,
+; or one the caller passes in. "always taken" and "never taken" mark a
+; test of constants no store changes.
 ;
 ; When the source variable has no symbolic name but falls inside a
-; [function]-annotated block, the slug renders as
+; [function]-annotated block, it renders as
 ; `<block_name>_$<offset_hex>` instead of raw `$XXXX`, telling the
 ; reader WHERE in the program the SMC slot lives.
-;
-; Per-instance pre-comments above each step-idiom branch lay these
-; pieces out vertically so the reader can see the source / step count
-; / branch test side-by-side without parsing the slug.
 ;
 ; ──────────────────────────────────────────────────────────────────────
 """
@@ -3011,11 +2173,10 @@ def _emit_architecture_overview(fh) -> None:
 
 # Virtual struct segments — describe layouts where the bytes live
 # INSIDE disassembled instructions (operand bytes of self-modifying
-# loads in the player IRQ). Ghidra can't `createData` over them
-# without clashing with the code, so they're not in `ghidra_import.py`
-# DATA_SEGMENTS. The operand resolver still gets to render addresses
-# in these ranges via `<seg> + <element_idx>*<E>_size + <E>_<field>`
-# expressions, and the STRUCT EQUATES block names the field offsets.
+# loads in the player IRQ), so they are not in memory.toml. The operand
+# resolver still gets to render addresses in these ranges via
+# `<seg> + <element_idx>*<E>_size + <E>_<field>` expressions, and the
+# STRUCT EQUATES block names the field offsets.
 #
 # Voice record map (per-voice $31-byte stride; V0/V1/V2 at $1019/$104A/
 # $107B). Offsets named here are the patched immediate-operand bytes
@@ -3139,8 +2300,7 @@ def emit_source(
     imm_subs: dict[int, str] | None = None,
     value_names_per_var: dict[int, dict[int, str]] | None = None,
     branch_operand_override: dict[int, str] | None = None,
-    cmp_facts: dict[int, dict] | None = None,
-    branch_condition_overrides: dict[int, str] | None = None,
+    branch_text: dict[int, str] | None = None,
     named_constants: dict[str, int] | None = None,
     smc_dispatch: dict[int, dict] | None = None,
     smc_branch: dict[int, dict] | None = None,
@@ -3155,8 +2315,8 @@ def emit_source(
     code-start positions and for operand resolution inside
     ``emit_instruction``.
 
-    ``segments`` is an optional list of Ghidra data-segment dicts
-    (see ``load_ghidra_segments``). When the emitter crosses a
+    ``segments`` is an optional list of data-segment dicts
+    (see ``memory.load_segments``). When the emitter crosses a
     segment boundary we emit a header comment ("; ─── segment name ───")
     so the resulting source has clear chapter markers between the
     untyped code/data regions and the named tables (sidTAB, arrangers,
@@ -3188,8 +2348,7 @@ def emit_source(
     imm_subs = imm_subs or {}
     value_names_per_var = value_names_per_var or {}
     branch_operand_override = branch_operand_override or {}
-    cmp_facts = cmp_facts or {}
-    branch_condition_overrides = branch_condition_overrides or {}
+    branch_text = branch_text or {}
     named_constants = named_constants or {}
     smc_dispatch = smc_dispatch or {}
     smc_branch = smc_branch or {}
@@ -3214,7 +2373,7 @@ def emit_source(
             smc_write_targets.add(mem[_pc + 1] | (mem[_pc + 2] << 8))
 
     def _emit_switch_header(pc: int) -> str:
-        """Render a Ghidra-style switch comment block above the first
+        """Render a switch comment block above the first
         CMP of a detected dispatcher cascade. Each case shows the value
         (symbolic via value_names when available) and the handler PC —
         the address execution reaches when that case matches, regardless
@@ -3222,21 +2381,25 @@ def emit_source(
         entry = switch_dispatchers.get(pc)
         if not entry:
             return ""
-        var_name = entry["var_name"]
-        cases = entry["cases"]
-        lines = [f"; ─── switch ({var_name}) — {len(cases)} cases ───\n"]
-        for c in cases:
-            val_s = c.get("value_name") or f"${c['value']:02X}"
-            tgt = c.get("handler_label") or (
-                f"${c['handler_pc']:04X}" if c.get("handler_pc") is not None else "?"
-            )
-            lines.append(f";     case {val_s:<22} → {tgt}\n")
-        default_label = entry.get("default_label")
-        default_pc = entry.get("default_pc")
-        if default_label or default_pc is not None:
-            default_text = default_label or f"${default_pc:04X}"
-            lines.append(f";     default                   → {default_text}\n")
+        variable, cases = entry["var_addr"], entry["cases"]
+        names = value_names_per_var.get(variable, {})
+        name = labels.get(variable, f"${variable:04X}")
+        lines = [f"; ─── switch ({name}) — {len(cases)} cases ───\n"]
+        arms = [
+            (f"case {names.get(c['value'], f'${c['value']:02X}'):<22}", c["handler_pc"])
+            for c in cases
+        ]
+        for arm, target in [*arms, (f"{'default':<27}", entry["default_pc"])]:
+            lines.append(f";     {arm} → {labels.get(target, f'${target:04X}')}\n")
         return "".join(lines)
+
+    def _patched_at(entry: dict) -> str:
+        sources = ", ".join(f"${p:04X}" for p in entry.get("patch_sources") or [])
+        return f";   Patched at: {sources or '(unknown)'}\n"
+
+    def _description_lines(entry: dict) -> list[str]:
+        text = (entry.get("description") or "").strip()
+        return [f";   {line}\n" for line in text.split("\n")] if text else []
 
     def _emit_smc_opcode_header(pc: int) -> str:
         """Render a comment above an SMC-patched opcode-flip site.
@@ -3251,14 +2414,12 @@ def emit_source(
         entry = smc_opcode.get(pc)
         if not entry:
             return ""
-        sources = entry.get("patch_sources") or []
         cur = entry.get("current_mnem") or "?"
         candidates = entry.get("candidate_opcodes") or []
         inconclusive = entry.get("inconclusive", False)
-        ps_text = ", ".join(f"${p:04X}" for p in sources) or "(unknown)"
         lines = [
-            f"; ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────\n",
-            f";   Patched at: {ps_text}\n",
+            "; ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────\n",
+            _patched_at(entry),
         ]
         if candidates:
             cand_text = " / ".join(candidates)
@@ -3277,11 +2438,7 @@ def emit_source(
             for t in targets:
                 ctx = f"  [{t['context']}]" if t.get("context") else ""
                 lines.append(f";     ${t['addr']:04X}  {t.get('name', ''):<28}{ctx}\n")
-        desc = (entry.get("description") or "").strip()
-        if desc:
-            for line in desc.split("\n"):
-                lines.append(f";   {line}\n")
-        return "".join(lines)
+        return "".join(lines + _description_lines(entry))
 
     def _emit_smc_branch_header(pc: int) -> str:
         """Render a short comment line above a SMC-patched branch.
@@ -3295,17 +2452,11 @@ def emit_source(
         entry = smc_branch.get(pc)
         if not entry:
             return ""
-        sources = entry.get("patch_sources") or []
-        ps_text = ", ".join(f"${p:04X}" for p in sources) or "(unknown)"
         lines = [
-            f"; ──── SMC-patched branch — static target is the unpatched default ────\n",
-            f";   Patched at: {ps_text}\n",
+            "; ──── SMC-patched branch — static target is the unpatched default ────\n",
+            _patched_at(entry),
         ]
-        desc = (entry.get("description") or "").strip()
-        if desc:
-            for line in desc.split("\n"):
-                lines.append(f";   {line}\n")
-        return "".join(lines)
+        return "".join(lines + _description_lines(entry))
 
     def _emit_smc_dispatch_header(pc: int) -> str:
         """Render a comment block above a SMC-patched JSR or JMP site.
@@ -3319,9 +2470,7 @@ def emit_source(
         if not entry:
             return ""
         targets = entry.get("targets") or []
-        patch_sources = entry.get("patch_sources") or []
         desc = (entry.get("description") or "").strip()
-        ps_text = ", ".join(f"${p:04X}" for p in patch_sources) or "(unknown)"
         host_mnem, _, _ = instr_at.get(pc, ("?", "", 0))
         host_label = host_mnem.upper() if host_mnem else "dispatch"
         if targets:
@@ -3331,7 +2480,7 @@ def emit_source(
             )
         else:
             header = f"; ──── SMC-patched {host_label} " "(targets uncatalogued) ────\n"
-        lines = [header, f";   Patched at: {ps_text}\n"]
+        lines = [header, _patched_at(entry)]
         if desc:
             # Word-wrap roughly to 76 cols for readability.
             words = desc.split()
@@ -3358,9 +2507,8 @@ def emit_source(
                     lines.append(f";     ${addr:04X}  {name:<32}{ctx_text}\n")
         return "".join(lines)
 
-    # Struct-typed segments (subset of `segments` that carry a Ghidra-
-    # exported struct layout) plus VIRTUAL_STRUCT_SEGMENTS (struct
-    # layouts that overlay code regions and so aren't Ghidra-applied).
+    # Struct-typed segments (the `segments` with a struct layout) plus
+    # VIRTUAL_STRUCT_SEGMENTS (struct layouts that overlay code).
     # Threaded into emit_instruction so ABS/ABX/ABY/IND operands
     # that fall inside such a segment but have no explicit label render
     # as `<seg> + <expr>` instead of bare hex. Hand-curated labels in
@@ -3483,7 +2631,7 @@ def emit_source(
         """
         if graph is None:
             return []
-        if not (base <= addr < end_excl):
+        if not base <= addr < end_excl:
             return []
         code_in = graph.code_in.get(addr, [])
         if code_in:
@@ -3536,7 +2684,7 @@ def emit_source(
             return ""
         if ann and isinstance(ann.get("callers"), str) and ann["callers"]:
             return ""
-        if not (base <= addr < end_excl):
+        if not base <= addr < end_excl:
             return ""
         srcs = sorted(set(graph.code_in.get(addr, [])))
         if not srcs:
@@ -3634,7 +2782,7 @@ def emit_source(
     # instruction line, so they don't need a separate equate. Data-
     # segment labels (pat_base_lo @ $1A00), ZP state vars (kbd_modifiers
     # @ $0E41, cbm_drive_num @ $00BA), and out-of-range references
-    # (e.g. $D000 VIC-II SFRs if Ghidra has them) all need an equate
+    # (e.g. $D000 VIC-II SFRs) all need an equate
     # so the assembler can resolve operand references like `sta sid_chip_view`.
     #
     # Addresses claimed by .virtual/.dstruct emission (struct instances)
@@ -3749,8 +2897,8 @@ def emit_source(
     # bytes of self-modifying loads/stores. Operand resolver renders refs
     # as `<instance>.<field>` (see render_struct_offset).
     if instance_segments:
-        bar = "; " + "─" * 70 + "\n"
-        fh.write(bar)
+        divider = "; " + "─" * 70 + "\n"
+        fh.write(divider)
         fh.write("; VIRTUAL STRUCT INSTANCES — typed overlays for SMC-operand bands.\n")
         fh.write(";   Per-instance `*=$addr virtual` + brace-scoped label blocks.\n")
         fh.write(";   The virtual segment discards output so the bytes at these\n")
@@ -3763,7 +2911,7 @@ def emit_source(
             ";   The dotted field labels (e.g. `voice_record_v0.freq_lo`) resolve\n"
         )
         fh.write(";   at assemble time.\n")
-        fh.write(bar)
+        fh.write(divider)
         emitted_struct_defs: set[str] = set()
         for seg in instance_segments:
             struct = seg.get("struct") or {}
@@ -3802,14 +2950,14 @@ def emit_source(
         fh.write("\n")
 
     if flat_segments:
-        bar = "; " + "─" * 70 + "\n"
-        fh.write(bar)
+        divider = "; " + "─" * 70 + "\n"
+        fh.write(divider)
         fh.write("; STRUCT EQUATES — element/container sizes + field offsets for\n")
-        fh.write(";   typed data segments (see Ghidra segments.json). Used by the\n")
+        fh.write(";   typed data segments (see tools/re/memory.toml). Used by the\n")
         fh.write(";   operand resolver to render addresses inside these segments as\n")
         fh.write(";   `<segment> + <container_idx>*<C>_size + <element_idx>*<E>_size\n")
         fh.write(";   + <E>_<field>` expressions; the equates below close those.\n")
-        fh.write(bar)
+        fh.write(divider)
         emitted_struct_names: set[str] = set()
         for seg in flat_segments:
             struct = seg.get("struct") or {}
@@ -3869,23 +3017,23 @@ def emit_source(
         fh.write("\n")
 
     if named_constants:
-        bar = "; " + "─" * 70 + "\n"
-        fh.write(bar)
+        divider = "; " + "─" * 70 + "\n"
+        fh.write(divider)
         fh.write("; NAMED CONSTANTS — IMM operand values given symbolic names\n")
         fh.write(';   via `[imm."$XXXX"]` entries in annotations.toml. The\n')
         fh.write(";   instruction at the cited PC renders `#<NAME>` instead\n")
         fh.write(";   of the bare hex; the equates below close those refs.\n")
-        fh.write(bar)
+        fh.write(divider)
         for name in sorted(named_constants):
             fh.write(f"{name:<40} = ${named_constants[name]:04X}\n")
         fh.write("\n")
 
     if equate_labels:
-        bar = "; " + "─" * 70 + "\n"
-        fh.write(bar)
+        divider = "; " + "─" * 70 + "\n"
+        fh.write(divider)
         fh.write("; EQUATES — non-code labels (state vars, data segments, etc.).\n")
         fh.write(";   Labels at code-start addresses are emitted inline below.\n")
-        fh.write(bar)
+        fh.write(divider)
         current_band = -1
         # Dedup enum-constant equates across regions: when two state
         # variables share a value_names enum (e.g. ui_mode at $7167 and
@@ -4028,7 +3176,7 @@ def emit_source(
     # the assembler treats bare ``_XXXX`` as a label local to the previous
     # global label, so cross-scope branches would fail to resolve;
     # block-relative names are global-form by construction.
-    block_pcs_sorted, block_name_by_pc = _build_block_pc_index(annotations, instr_at)
+    block_pcs_sorted, block_name_by_pc = build_block_pc_index(annotations, instr_at)
     block_counters: dict[int, int] = {}
     for tgt in sorted(branch_targets):
         if not (base <= tgt < end_excl and tgt in instr_at and tgt not in labels):
@@ -4044,8 +3192,7 @@ def emit_source(
     # Each [function]-annotated code-start gets a `funcname .block` /
     # `.bend` envelope. The block name doubles as the entry label (zero
     # bytes added). Cross-block label references are rewritten to
-    # `<funcname>.<label>` dot-notation by `_rebuild_effective_labels`
-    # whenever current_block_entry changes. Function-entry labels are
+    # `<funcname>.<label>` dot-notation by `_enter_block`. Function-entry labels are
     # globally accessible as the .block name, so they stay bare.
     function_blocks: dict[int, tuple[int, str]] = {}
     _fn_entries: list[int] = sorted(
@@ -4100,35 +3247,31 @@ def emit_source(
             _suffix = _name[len(_prefix) + 1 :]
             inblock_name[_addr] = "l_" + _suffix if _suffix[0].isdigit() else _suffix
 
+    # A label is defined inside its block's source, so it is `name` there and
+    # `block.name` everywhere else.
+    local_names: dict[int, dict[int, str]] = {}
+    qualified = dict(labels)
+    for _addr, _name in labels.items():
+        _tb = label_block.get(_addr)
+        if _tb is not None:
+            _local = inblock_name.get(_addr, _name)
+            local_names.setdefault(_tb, {})[_addr] = _local
+            qualified[_addr] = f"{function_blocks[_tb][1]}.{_local}"
+
     current_block_entry: int | None = None
-    effective_labels: dict[int, str] = dict(labels)
+    effective_labels: dict[int, str] = dict(qualified)
 
-    def _rebuild_effective_labels() -> None:
-        nonlocal effective_labels
-        new: dict[int, str] = {}
-        for addr, name in labels.items():
-            tb = label_block.get(addr)
-            # `local` is the in-block name — the stripped form when the
-            # label had a redundant `funcname_` prefix, else the full
-            # name (HW-register aliases, hand-curated labels without the
-            # prefix, etc.). Either way the label IS defined inside the
-            # .block source line at this PC, so cross-block refs use
-            # `funcname.local`.
-            local = inblock_name.get(addr, name)
-            if tb is None:
-                new[addr] = name
-            elif tb == current_block_entry:
-                new[addr] = local
-            else:
-                new[addr] = f"{function_blocks[tb][1]}.{local}"
-        effective_labels = new
-
-    _rebuild_effective_labels()
+    def _enter_block(entry: int | None) -> None:
+        nonlocal current_block_entry
+        for addr in local_names.get(current_block_entry, ()):
+            effective_labels[addr] = qualified[addr]
+        effective_labels.update(local_names.get(entry, {}))
+        current_block_entry = entry
 
     def emit_segment_header(seg: dict) -> None:
-        bar = "; " + "─" * 70 + "\n"
+        divider = "; " + "─" * 70 + "\n"
         fh.write("\n")
-        fh.write(bar)
+        fh.write(divider)
         size = seg["end_excl"] - seg["start"]
         fh.write(
             f"; SEGMENT  {seg['name']}  "
@@ -4138,7 +3281,7 @@ def emit_source(
         if seg.get("comment"):
             for line in seg["comment"].split("\n"):
                 fh.write(f";   {line}\n")
-        fh.write(bar)
+        fh.write(divider)
 
     def emit_segment_footer(seg: dict) -> None:
         fh.write(f"; ─── end segment {seg['name']} ───\n")
@@ -4196,23 +3339,6 @@ def emit_source(
                 else:
                     break
         return bullets
-
-    def _walk_linear_block(start_pc: int, max_instrs: int = 32) -> list[int]:
-        """Return consecutive instruction PCs from start_pc up to (and
-        including) the first RTS/RTI/JMP/BRK, capped at max_instrs.
-        """
-        pcs: list[int] = []
-        pc = start_pc
-        while pc in instr_at and len(pcs) < max_instrs:
-            pcs.append(pc)
-            _, _, n = instr_at[pc]
-            op = mem[pc]
-            if op in (0x60, 0x40, 0x4C, 0x6C, 0x00):  # RTS RTI JMP BRK
-                break
-            pc += n
-            if pc >= end_excl:
-                break
-        return pcs
 
     # (regex, mnemonic set). Each rule matches the *first clause* of a
     # bullet. Compound bullets ("clear-carry / A += step_cursor / →skip")
@@ -4331,22 +3457,18 @@ def emit_source(
                 return p
         return bullet
 
+    # Longest name first; names under four characters (A, X, Y) say too little.
+    by_length = sorted(labels.values(), key=len, reverse=True)
+    label_rank = {n: i for i, n in reversed([*enumerate(by_length)]) if len(n) >= 4}
+
     def _bullet_first_label_token(bullet: str) -> str | None:
         """Return the first known label name appearing in the bullet."""
-        # Iterate over labels by descending length so longer names match
-        # first ("page_offset" wins over its prefix substring inside a
-        # larger compound, etc.).
-        for cand in sorted(labels.values(), key=len, reverse=True):
-            if len(cand) < 4:
-                continue  # too short to discriminate (Y, X, A noise)
-            if re.search(rf"\b{re.escape(cand)}\b", bullet):
-                return cand
-        return None
+        words = [w for w in _WORD_RE.findall(bullet) if w in label_rank]
+        return min(words, key=label_rank.__getitem__, default=None)
 
     def _operand_text(pc: int) -> str:
         _, mode, n = instr_at[pc]
-        p1 = mem[pc + 1] if n >= 2 else 0
-        p2 = mem[pc + 2] if n >= 3 else 0
+        p1, p2 = operand_bytes(mem, pc, n)
         return emit_instruction(
             mode,
             p1,
@@ -4393,7 +3515,7 @@ def emit_source(
         tok = _bullet_first_label_token(first) or _bullet_first_label_token(bullet)
         if tok:
             op_text = _operand_text(pc)
-            if re.search(rf"\b{re.escape(tok)}\b", op_text):
+            if tok in _WORD_RE.findall(op_text):
                 return True
         return False
 
@@ -4449,7 +3571,7 @@ def emit_source(
             bullets = _parse_sequence_block(notes)
             if len(bullets) < 2:
                 continue
-            pcs = _walk_linear_block(addr)
+            pcs = decoder.straight_line(mem, instr_at, addr, 32)
             if len(pcs) < len(bullets):
                 continue
             result = _align_bullets(bullets, pcs)
@@ -4563,19 +3685,19 @@ def emit_source(
         # two-instruction landing pad reads as filler.
         has_hand_prose = bool(role or notes or _constraints_lines(ann))
         if not has_hand_prose:
-            body = _walk_linear_block(addr, max_instrs=4)
+            body = decoder.straight_line(mem, instr_at, addr, 4)
             if len(body) <= 3:
                 return
 
-        bar = "; " + "─" * 70 + "\n"
+        divider = "; " + "─" * 70 + "\n"
         fh.write("\n")
-        fh.write(bar)
+        fh.write(divider)
         head = f"; ${addr:04X}"
         lbl = labels.get(addr)
         if lbl:
             head += f"  {lbl}"
         fh.write(head + "\n")
-        fh.write(bar)
+        fh.write(divider)
         if role:
             fh.write(f"; {role}\n")
         # Structured fields, column-aligned. The `callers` slot has a
@@ -4633,9 +3755,7 @@ def emit_source(
                 else:
                     fh.write(f";   {label}:{pad} {val}\n")
         # Graph-derived reachability block — only emitted when code_in
-        # is empty (dead via data byte / true orphan). The graph is
-        # authoritative; this replaces the hand-written
-        # "Unreachable: …" notes that step-1/2 chased with regex.
+        # is empty (dead via data byte / true orphan).
         reach_lines = _graph_dead_lines(addr)
         if reach_lines:
             fh.write(";\n")
@@ -4793,7 +3913,7 @@ def emit_source(
                 fh.write(f"        ; ${pc:04X}\n")
                 fh.write(f"        .rept {reps}\n")
                 fh.write(f'        .text "{esc}"\n')
-                fh.write(f"        .endrept\n")
+                fh.write("        .endrept\n")
             pc += len(encoded) * reps
             pending_start = pc
             if pc in seg_ends:
@@ -4813,7 +3933,7 @@ def emit_source(
                     else:
                         fh.write(f'        .rept {r["reps"]}\n')
                         fh.write(f"        .byte {bytes_text}\n")
-                        fh.write(f"        .endrept\n")
+                        fh.write("        .endrept\n")
             pc += _byte_runs_encoded_length(runs)
             pending_start = pc
             if pc in seg_ends:
@@ -4828,8 +3948,7 @@ def emit_source(
                 and pc >= function_blocks[current_block_entry][0]
             ):
                 fh.write(".bend\n")
-                current_block_entry = None
-                _rebuild_effective_labels()
+                _enter_block(None)
             # Annotation block-comment goes ABOVE the label line so
             # readers see the function header before the entry instruction.
             if pc in annotations:
@@ -4840,8 +3959,7 @@ def emit_source(
             if pc in function_entries_set:
                 _block_name = function_blocks[pc][1]
                 fh.write(f"{_block_name} .block\n")
-                current_block_entry = pc
-                _rebuild_effective_labels()
+                _enter_block(pc)
             if pc in seq_inline_comments:
                 fh.write(f";     {seq_inline_comments[pc]}\n")
             # When this PC is a branch target the inbound flag state is
@@ -4853,8 +3971,7 @@ def emit_source(
                 prev_imm = {"a": None, "x": None, "y": None}
             mnem, mode, n = instr_at[pc]
             mnem_lower = mnem.lower()
-            p1 = mem[pc + 1] if n >= 2 else 0
-            p2 = mem[pc + 2] if n >= 3 else 0
+            p1, p2 = operand_bytes(mem, pc, n)
             # Switch dispatcher: when this PC is the first CMP of a
             # detected cascade, emit the case table above it so readers
             # see the dispatch shape before scrolling the individual
@@ -4882,34 +3999,10 @@ def emit_source(
             # SMC-branch header: when this PC is a known SMC-patched
             # conditional branch, warn that the static target is the
             # unpatched default — actual landing chosen at runtime.
-            if mnem_lower in _BRANCH_FLAG and pc in smc_branch:
+            if pc in smc_branch:
                 header = _emit_smc_branch_header(pc)
                 if header:
                     fh.write(header)
-            # Step-idiom pre-comment: when the cmp_facts entry for this
-            # branch matches the (INX/INY/INC × N + BPL/BMI on lhs-zero)
-            # compound pattern, lay out the structure vertically so the
-            # reader sees source / step count / branch test at a glance
-            # rather than having to parse the slug.
-            if mnem_lower in _BRANCH_FLAG and pc in cmp_facts:
-                fact = cmp_facts[pc]
-                lhs_for_idiom = fact.get("lhs") or {}
-                step_info = _detect_step_idiom(
-                    lhs_for_idiom, fact.get("branch", ""), fact.get("rhs") or {}
-                )
-                # Only emit the visual-structure block when the source
-                # is a real variable. For `imm`/`from_caller` sources
-                # the slug is already short (`$05 back 1 pos`) and the
-                # multi-line comment adds noise without insight.
-                if step_info is not None and lhs_for_idiom.get("kind") in (
-                    "var",
-                    "var_indirect",
-                ):
-                    fh.write(
-                        _emit_step_idiom_comment(
-                            fact, labels, block_pcs_sorted, block_name_by_pc, step_info
-                        )
-                    )
             operand = emit_instruction(
                 mode,
                 p1,
@@ -4949,24 +4042,7 @@ def emit_source(
             emit_mnem = KICKASS_DUP_MNEMONICS.get(mem[pc], mnem_lower)
             line = f"{lbl_prefix:<26} {emit_mnem:<4} {operand:<28}"
 
-            # Branch-condition comment is now driven by the cmp_facts
-            # table (precomputed CFG dataflow, see tools/re/cmp_facts.py).
-            # When the fact is missing (cmp_facts.json not built) or
-            # the lhs is unknown / multi_source, we emit no postfix
-            # comment — silence is better than a misleading guess.
-            cond_text = None
-            if pc in branch_condition_overrides:
-                cond_text = branch_condition_overrides[pc]
-            elif mnem_lower in _BRANCH_FLAG and pc in cmp_facts:
-                cond_text = render_condition_from_fact(
-                    cmp_facts[pc],
-                    labels,
-                    value_names_per_var,
-                    imm_subs,
-                    block_pcs_sorted=block_pcs_sorted,
-                    block_name_by_pc=block_name_by_pc,
-                    reg_inputs_per_fn=register_inputs,
-                )
+            cond_text = branch_text.get(pc)
 
             # Hardware-register decode: when this is a STA/STX/STY into
             # a register listed in HW_IMM_DECODERS and the immediately
@@ -4977,7 +4053,7 @@ def emit_source(
             # instruction that would have invalidated the register's
             # contents — see prev_imm bookkeeping below.
             hw_text = None
-            if mnem_lower in ("sta", "stx", "sty") and mode in ("abs", "abx", "aby"):
+            if mnem_lower in ("sta", "stx", "sty") and mode in ("abs", "absx", "absy"):
                 tgt = p1 | (p2 << 8)
                 reg = mnem_lower[-1]  # 'a', 'x', or 'y'
                 imm = prev_imm.get(reg)
@@ -5061,7 +4137,6 @@ def emit_source(
     # Close the final function block if still open at end of code.
     if current_block_entry is not None:
         fh.write(".bend\n")
-        current_block_entry = None
     return instr_count, data_count
 
 
@@ -5097,6 +4172,14 @@ def _encode_text(s: str, encoding: str) -> bytes:
     raise ValueError(f"unknown encoding: {encoding!r}")
 
 
+def _load_table(annotations_path: Path, table: str) -> dict[int, dict]:
+    """``{address: body}`` of one ``[table."$XXXX"]`` table; empty without a file."""
+    if not annotations_path.is_file():
+        return {}
+    raw = tomllib.loads(annotations_path.read_text("utf-8"))
+    return {int(key.lstrip("$"), 16): body for key, body in raw.get(table, {}).items()}
+
+
 def load_text_segments(annotations_path: Path) -> dict[int, dict]:
     """Load address → text-segment dict from the ``[text]`` table.
 
@@ -5111,19 +4194,8 @@ def load_text_segments(annotations_path: Path) -> dict[int, dict]:
     at the declared address before emitting. Returns ``{}`` if the file
     is missing or the section absent.
     """
-    if not annotations_path.is_file():
-        return {}
-    raw = tomllib.loads(annotations_path.read_text())
     out: dict[int, dict] = {}
-    for addr_text, spec in raw.get("text", {}).items():
-        if not (isinstance(addr_text, str) and addr_text.startswith("$")):
-            continue
-        try:
-            addr = int(addr_text.lstrip("$"), 16)
-        except ValueError:
-            continue
-        if not isinstance(spec, dict):
-            continue
+    for addr, spec in _load_table(annotations_path, "text").items():
         encoding = spec.get("encoding", "none")
         string = spec.get("string", "")
         reps = int(spec.get("reps", 1))
@@ -5143,7 +4215,7 @@ def _parse_byte_literal(s: str | int) -> int:
         v = int(s.lstrip("$"), 16)
     else:
         raise ValueError(f"byte literal must be str or int: {s!r}")
-    if not (0 <= v <= 0xFF):
+    if not 0 <= v <= 0xFF:
         raise ValueError(f"byte literal out of range: {v}")
     return v
 
@@ -5186,7 +4258,7 @@ def load_value_names(annotations: dict[int, dict]) -> dict[int, dict[int, str]]:
                     f"value_names[${addr:04X}][{vt}]: {name!r} is not a "
                     f"valid assembler identifier"
                 )
-            if not (0 <= v <= 0xFF):
+            if not 0 <= v <= 0xFF:
                 continue
             mapped[v] = name
         if mapped:
@@ -5246,7 +4318,7 @@ def build_imm_substitutions(
     instr_at: dict,
     value_names: dict[int, dict[int, str]],
     register_inputs: dict[int, dict[str, int]] | None = None,
-    cmp_facts: dict[int, dict] | None = None,
+    compared: dict[int, tuple[int, int]] | None = None,
 ) -> dict[int, str]:
     """Walk instructions in PC order, track A/X/Y provenance, and
     return {pc_of_imm_instr: symbolic_name} for every immediate whose
@@ -5269,16 +4341,9 @@ def build_imm_substitutions(
     Y still bound to kbd_decoded_key, but the walker can't see that
     without the explicit hint.
 
-    ``cmp_facts`` — optional ``{branch_pc: fact}`` from
-    `tools/re/cmp_facts.py`. After the linear walker pass, a second
-    pass consults cmp_facts for any ``cmp/cpx/cpy #imm`` site whose
-    flag-setter PC the walker missed: cmp_facts' own data-flow
-    analysis covers cascade-arm cases where the walker's PC-order
-    state was clobbered by an unrelated LDY/LDX immediate in a prior
-    arm's writer-dispatch tail (e.g. the seqLIST_handler arms after
-    $E5xx where each arm sets up LDX/LDY for field_writer_dispatcher
-    then jmp's away — the next arm's CPY is at a branch-target PC
-    the walker can't reach with the correct register provenance).
+    ``compared`` — ``{setter_pc: (variable, value)}`` of the comparisons
+    behind the conditional branches. Names the immediates the linear walk
+    loses track of, such as the later arms of a cascade.
 
     Branches, jumps, and any reg-mutating instruction (and/ora/eor,
     inx/iny, transfers, …) clear the corresponding register state, so
@@ -5307,13 +4372,6 @@ def build_imm_substitutions(
     # `register_inputs` at the target function so the seed restores it.
     BRANCH_OPS = {"jsr", "rts", "rti"}
 
-    def _operand_addr(mode: str, p1: int, p2: int) -> int | None:
-        if mode == "abs":
-            return p1 | (p2 << 8)
-        if mode == "zp":
-            return p1
-        return None
-
     for pc in pcs_sorted:
         # Function-entry seed: if this PC is the start of a function
         # whose annotation declared register_inputs, override whatever
@@ -5334,8 +4392,7 @@ def build_imm_substitutions(
 
         mnem, mode, n = instr_at[pc]
         op = mnem.lower()
-        p1 = mem[pc + 1] if n >= 2 else 0
-        p2 = mem[pc + 2] if n >= 3 else 0
+        p1, p2 = operand_bytes(mem, pc, n)
 
         if mode == "imm":
             if op == "lda":
@@ -5360,7 +4417,7 @@ def build_imm_substitutions(
                 continue
             continue
 
-        addr = _operand_addr(mode, p1, p2) if mode in ("abs", "zp") else None
+        addr = fixed_operand(mode, p1, p2)
         if mode in ("abs", "zp") and addr is not None:
             if op == "sta" and A is not None and A[0] == "imm":
                 if addr in value_names and A[1] in value_names[addr]:
@@ -5410,58 +4467,11 @@ def build_imm_substitutions(
             # across branches.)
             A = X = Y = None
 
-    # Supplement pass: consult cmp_facts for any cmp/cpx/cpy #imm the
-    # linear walker missed. cmp_facts has proper data-flow resolution
-    # (lhs.kind="var" with var_addr, plus from_caller resolution via
-    # the containing block's register_inputs), so it covers cascade
-    # arms where a prior arm's LDY/LDX immediate killed the walker's
-    # bound-var provenance before the next arm's CPY at a branch
-    # target PC.
-    if cmp_facts:
-        for _branch_pc, fact in cmp_facts.items():
-            setter = fact.get("flag_setter") or {}
-            if setter.get("mode") != "imm":
-                continue
-            setter_pc_text = setter.get("pc") or ""
-            try:
-                setter_pc = int(setter_pc_text.lstrip("$"), 16)
-            except (AttributeError, ValueError):
-                continue
-            if setter_pc in subs:
-                continue  # walker already substituted
-            rhs = fact.get("rhs") or {}
-            if rhs.get("kind") != "imm":
-                continue
-            rhs_text = rhs.get("value") or ""
-            try:
-                rhs_val = int(rhs_text.lstrip("$"), 16)
-            except (AttributeError, ValueError):
-                continue
-            # Resolve lhs to an enum-bound variable: direct var, or
-            # from_caller via the containing function's register_inputs.
-            lhs = fact.get("lhs") or {}
-            var_addr: int | None = None
-            if lhs.get("kind") == "var":
-                try:
-                    var_addr = int((lhs.get("var_addr") or "").lstrip("$"), 16)
-                except (AttributeError, ValueError):
-                    var_addr = None
-            elif lhs.get("kind") == "from_caller":
-                reg_key = (lhs.get("reg") or "").lower()
-                block_pc_text = (fact.get("containing_block") or {}).get("pc") or ""
-                try:
-                    block_pc = int(block_pc_text.lstrip("$"), 16)
-                except (AttributeError, ValueError):
-                    block_pc = None
-                if block_pc is not None and reg_key in ("a", "x", "y"):
-                    seeds = register_inputs.get(block_pc) or {}
-                    var_addr = seeds.get(reg_key)
-            if var_addr is None:
-                continue
-            names = value_names.get(var_addr)
-            if not names or rhs_val not in names:
-                continue
-            subs[setter_pc] = names[rhs_val]
+    # The comparisons the linear walk cannot follow across a branch.
+    for setter, (variable, value) in (compared or {}).items():
+        name = value_names.get(variable, {}).get(value)
+        if name and instr_at[setter][1] == "imm":
+            subs.setdefault(setter, name)
 
     return subs
 
@@ -5484,19 +4494,8 @@ def load_byte_runs(annotations_path: Path) -> dict[int, list[dict]]:
           ...
         ]
     """
-    if not annotations_path.is_file():
-        return {}
-    raw = tomllib.loads(annotations_path.read_text())
     out: dict[int, list[dict]] = {}
-    for addr_text, spec in raw.get("byte_runs", {}).items():
-        if not (isinstance(addr_text, str) and addr_text.startswith("$")):
-            continue
-        try:
-            addr = int(addr_text.lstrip("$"), 16)
-        except ValueError:
-            continue
-        if not isinstance(spec, dict):
-            continue
+    for addr, spec in _load_table(annotations_path, "byte_runs").items():
         runs_in = spec.get("runs", [])
         if not isinstance(runs_in, list) or not runs_in:
             continue
@@ -5544,38 +4543,6 @@ def _byte_runs_encoded(runs: list[dict]) -> bytes:
         else:
             out.extend(bytes(r["bytes"]) * r["reps"])
     return bytes(out)
-
-
-def load_ghidra_labels(symbols_path: Path) -> dict[int, str]:
-    """Load USER_DEFINED labels from a Ghidra symbols.json export.
-
-    Returns {addr: name}. Includes data-segment names (e.g.
-    pat_base_lo @ $1A00) and state-var names (e.g. cbm_drive_num @
-    $00BA) so operand resolution in emit_instruction renders
-    them by name everywhere they're referenced.
-
-    Skips DEFAULT (Ghidra-auto DAT_xxxx / FUN_xxxx) and IMPORTED
-    entries; we only want the labels the importer or the analyst has
-    actually committed to."""
-    data = json.loads(symbols_path.read_text())
-    out: dict[int, str] = {}
-    for sym in data.get("symbols", []):
-        if sym.get("source") != "USER_DEFINED":
-            continue
-        addr_text = sym["addr"]
-        if addr_text.startswith("$"):
-            addr_text = addr_text[1:]
-        try:
-            addr = int(addr_text, 16)
-        except ValueError:
-            continue
-        # If a symbol has multiple aliases (Ghidra exports
-        # "DAT_009e+1" entries for offsets inside a labelled run),
-        # prefer the primary entry — but also fall through so the
-        # first USER_DEFINED at an address wins.
-        if addr not in out:
-            out[addr] = sym["name"]
-    return out
 
 
 def load_annotations(annotations_path: Path) -> dict[int, dict]:
@@ -5628,26 +4595,15 @@ def load_imm_overrides(annotations_path: Path) -> dict[int, str]:
     `#$XX` operand with `#DECODER_THRESHOLD`. Multiple PCs may share a
     name iff their IMM bytes match (the resolver enforces this).
     """
-    if not annotations_path.is_file():
-        return {}
-    raw = tomllib.loads(annotations_path.read_text())
-    section = raw.get("imm", {})
     out: dict[int, str] = {}
-    for addr_text, body in section.items():
-        if isinstance(addr_text, str) and addr_text.startswith("$"):
-            addr_text = addr_text[1:]
-        try:
-            addr = int(addr_text, 16)
-        except (ValueError, TypeError):
-            continue
-        if not isinstance(body, dict):
-            continue
+    for addr, body in _load_table(annotations_path, "imm").items():
         name = body.get("name")
         if not (isinstance(name, str) and name):
             continue
         if not _IDENT_RE.match(name):
             raise SystemExit(
-                f"imm[${addr:04X}].name: {name!r} is not a valid " f"assembler identifier"
+                f"imm[${addr:04X}].name: {name!r} is not a valid "
+                f"assembler identifier"
             )
         out[addr] = name
     return out
@@ -5703,33 +4659,13 @@ def load_branch_overrides(annotations_path: Path) -> dict[int, str]:
         condition = "decoder dest_lo step did not wrap"  # EOL comment
 
     A manual ``condition`` string overrides the auto-derived comment
-    that ``render_condition_from_fact`` would produce for the branch
-    at that PC. Used when cmp_facts can't reach an informative
-    rendering or when the author wants a domain-specific phrasing.
-
-    The legacy ``alias`` field that used to generate ``on_<slug>``
-    target labels has been removed — branch operands now resolve
-    through the standard ``lbl()`` chain (named label or
-    ``<region> + $offset`` fallback). Any leftover ``alias = ...``
-    line in the TOML is ignored silently; the schema doc above is the
-    canonical reference.
+    for the branch at that PC, where a domain-specific phrasing reads
+    better.
 
     Returns ``{branch_pc: condition_string}``.
     """
-    if not annotations_path.is_file():
-        return {}
-    raw = tomllib.loads(annotations_path.read_text())
-    section = raw.get("branch", {})
     conditions: dict[int, str] = {}
-    for addr_text, body in section.items():
-        if isinstance(addr_text, str) and addr_text.startswith("$"):
-            addr_text = addr_text[1:]
-        try:
-            addr = int(addr_text, 16)
-        except (ValueError, TypeError):
-            continue
-        if not isinstance(body, dict):
-            continue
+    for addr, body in _load_table(annotations_path, "branch").items():
         condition = body.get("condition")
         if isinstance(condition, str) and condition:
             conditions[addr] = condition
@@ -5753,202 +4689,16 @@ def extract_annotation_labels(annotations: dict[int, dict]) -> dict[int, str]:
 
 def load_refuted_addresses(annotations_path: Path) -> set[int]:
     """Addresses with a `[refuted."$XXXX"]` entry. Excluded from labels."""
-    if not annotations_path.is_file():
-        return set()
-    raw = tomllib.loads(annotations_path.read_text())
-    out: set[int] = set()
-    for addr_text in raw.get("refuted", {}):
-        if isinstance(addr_text, str) and addr_text.startswith("$"):
-            try:
-                out.add(int(addr_text[1:], 16))
-            except ValueError:
-                continue
-    return out
+    return set(_load_table(annotations_path, "refuted"))
 
 
-def load_cmp_facts(facts_path: Path) -> dict[int, dict]:
-    """Load comparison-site facts (from `tools/re/cmp_facts.py`) keyed
-    by integer branch PC.
-
-    Each fact tells the emitter what a conditional branch is actually
-    comparing — variable + transform chain on the lhs, immediate or
-    variable on the rhs, plus the containing function block. Used to
-    derive both the per-branch condition comment and the `on_<cond>`
-    alias equates without re-running the PC-window walker at emit time.
-
-    Returns {} if the file doesn't exist (cmp_facts is optional;
-    without it the emitter falls back to bare disassembly labels).
-    """
-    if not facts_path.is_file():
-        return {}
-    data = json.loads(facts_path.read_text())
-    out: dict[int, dict] = {}
-    for k, v in data.get("facts", {}).items():
-        if not (isinstance(k, str) and k.startswith("$")):
-            continue
-        try:
-            pc = int(k.lstrip("$"), 16)
-        except ValueError:
-            continue
-        out[pc] = v
-    return out
+def image_labels() -> dict[int, str]:
+    """``{address: name}`` from the curated tables: code entry points and state
+    variables first, then segments, then hardware registers and KERNAL calls."""
+    return HW_LABELS | EQUATE_LABELS | SEED_LANDMARKS | load_labels()
 
 
-def load_smc_opcode_catalogue(path: Path) -> dict[int, dict]:
-    """Load SMC-opcode-flip catalogue (`smc_opcode.json`).
-
-    Returns {host_pc: {description, patch_sources, current_mnem,
-    candidate_opcodes, inconclusive}}. Curated `candidate_opcodes` wins
-    over auto-discovered ones; if both are empty the entry is rendered
-    with an "inconclusive" marker.
-
-    Discovered (un-annotated) hosts that ARE hardware registers
-    (`HW_LABELS`) are dropped: a store to a VIC/SID register address is
-    an I/O write, but those addresses also alias RAM-under-I/O code, so
-    Ghidra records the I/O store as a write-ref to a code byte and
-    `_discover_smc_opcode_sites` reports a bogus opcode-flip whose
-    "candidate" is the traced register *data* value (e.g. $00 -> BRK).
-    The genuine SMC at those addresses is the per-voice operand/dispatch
-    patch, catalogued separately as `smc_dispatch`. An explicit
-    `[smc_opcode."$Dxxx"]` annotation overrides this and renders."""
-    if not path.is_file():
-        return {}
-    raw = json.loads(path.read_text())
-    out: dict[int, dict] = {}
-    for key, body in raw.items():
-        if not isinstance(body, dict):
-            continue
-        try:
-            pc = int(key.lstrip("$"), 16)
-        except (AttributeError, ValueError):
-            continue
-        if pc in HW_LABELS and not body.get("annotated"):
-            continue
-        sources = set(body.get("patch_sources_annotated") or [])
-        sources.update(body.get("patch_sources_discovered") or [])
-        # Curated candidates take precedence; fall back to discovered.
-        candidates = list(body.get("candidate_opcodes_annotated") or [])
-        if not candidates:
-            candidates = list(body.get("candidate_opcodes_discovered") or [])
-        targets: list[dict] = []
-        for t in body.get("targets") or []:
-            addr = t.get("addr")
-            if isinstance(addr, str):
-                try:
-                    addr = int(addr.lstrip("$"), 16)
-                except ValueError:
-                    continue
-            if isinstance(addr, int):
-                targets.append(
-                    {
-                        "addr": addr,
-                        "name": t.get("name", ""),
-                        "context": t.get("context", ""),
-                    }
-                )
-        out[pc] = {
-            "description": body.get("description", ""),
-            "patch_sources": sorted(sources),
-            "current_mnem": body.get("current_mnem", ""),
-            "candidate_opcodes": candidates,
-            "targets": targets,
-            "inconclusive": bool(body.get("inconclusive")),
-        }
-    return out
-
-
-def load_smc_branch_catalogue(path: Path) -> dict[int, dict]:
-    """Load SMC-branch catalogue (`smc_branch.json`).
-
-    Returns {branch_pc: {description, patch_sources}}. The emitter
-    renders a short comment above each branch noting that its offset
-    byte is patched at runtime.
-
-    As in `load_smc_opcode_catalogue`, discovered (un-annotated) hosts
-    that are hardware registers (`HW_LABELS`) are dropped — the "branch
-    offset patch" is really a VIC/SID register store aliasing the
-    RAM-under-I/O code byte. An explicit annotation overrides.
-    """
-    if not path.is_file():
-        return {}
-    raw = json.loads(path.read_text())
-    out: dict[int, dict] = {}
-    for key, body in raw.items():
-        if not isinstance(body, dict):
-            continue
-        try:
-            pc = int(key.lstrip("$"), 16)
-        except (AttributeError, ValueError):
-            continue
-        if pc in HW_LABELS and not body.get("annotated"):
-            continue
-        sources = set(body.get("patch_sources_annotated") or [])
-        sources.update(body.get("patch_sources_discovered") or [])
-        out[pc] = {
-            "description": body.get("description", ""),
-            "patch_sources": sorted(sources),
-        }
-    return out
-
-
-def load_smc_dispatch_catalogue(path: Path) -> dict[int, dict]:
-    """Load SMC-JSR catalogue produced by ghidra_import (`smc_dispatch.json`).
-
-    Returns {jsr_pc: {description, patch_sources (merged annotated +
-    discovered), targets, annotated, discovered}}. The emitter renders
-    a comment block above each JSR PC in this dict.
-    """
-    if not path.is_file():
-        return {}
-    raw = json.loads(path.read_text())
-    out: dict[int, dict] = {}
-    for key, body in raw.items():
-        if not isinstance(body, dict):
-            continue
-        try:
-            pc = int(key.lstrip("$"), 16)
-        except (AttributeError, ValueError):
-            continue
-        sources = set(body.get("patch_sources_annotated") or [])
-        sources.update(body.get("patch_sources_discovered") or [])
-        out[pc] = {
-            "description": body.get("description", ""),
-            "patch_sources": sorted(sources),
-            "targets": body.get("targets") or [],
-            "annotated": bool(body.get("annotated")),
-            "discovered": bool(body.get("discovered")),
-        }
-    return out
-
-
-def load_ghidra_segments(segments_path: Path) -> list[dict]:
-    """Load data segments from segments.json. Returned dicts have
-    integer ``start``/``end_excl`` plus the upstream ``name``,
-    ``element_size`` and ``comment`` fields. The optional ``struct``
-    field (added by `ghidra_import.py` for segments with a typed
-    layout — see PATTERN_STEP_FIELDS) is preserved as-is so the
-    emitter's operand resolver can render struct-field expressions
-    for intra-segment addresses. Sorted by start."""
-    data = json.loads(segments_path.read_text())
-    out: list[dict] = []
-    for seg in data.get("segments", []):
-        start_text = seg["start"].lstrip("$")
-        end_text = seg["end_excl"].lstrip("$")
-        row = {
-            "start": int(start_text, 16),
-            "end_excl": int(end_text, 16),
-            "name": seg.get("name", ""),
-            "element_size": seg.get("element_size", 1),
-            "comment": seg.get("comment", ""),
-        }
-        if "struct" in seg:
-            row["struct"] = seg["struct"]
-        out.append(row)
-    out.sort(key=lambda s: s["start"])
-    return out
-
-
-def main() -> None:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument(
         "--bin", default="artefacts/defmon-static.bin", help="flat 64K static image"
@@ -5982,75 +4732,27 @@ def main() -> None:
         "address column always appears.",
     )
     ap.add_argument(
-        "--ghidra",
-        default="artefacts/ghidra",
-        help="directory holding Ghidra symbols.json + "
-        "segments.json (pass-2 inputs); pass an "
-        "empty string to disable",
-    )
-    ap.add_argument(
         "--annotations",
         default="tools/re/annotations.toml",
         help="TOML file with [function.$XXXX] / [region.$XXXX] "
         "blocks (centralised RE knowledge); pass an empty "
         "string to disable",
     )
-    args = ap.parse_args()
-
-    mem = Path(args.bin).read_bytes()
-    if len(mem) < args.end:
-        raise SystemExit(f"input too short: {len(mem)} < {args.end}")
+    args = ap.parse_args(argv)
 
     if args.bytes_only:
-        code_starts: set[int] = set()
-        expanded = code_starts
+        mem, instr_at, consumed = Path(args.bin).read_bytes(), {}, set()
     else:
-        code_starts = load_code_starts(Path(args.entrypoints))
-        code_starts.update(SEED_LANDMARKS.keys())
-        expanded = expand_code_starts(mem, code_starts, args.start, args.end)
+        mem, instr_at, consumed = load_image(Path(args.bin), Path(args.entrypoints))
 
-    instr_at, consumed = classify(mem, expanded, args.start, args.end)
-
-    # Pass-2 inputs: merge Ghidra-exported labels and segments.
-    ghidra_label_count = 0
     segments: list[dict] = []
-    labels = dict(SEED_LANDMARKS) if not args.bytes_only else {}
-    # EQUATE_LABELS are non-code-start state vars (typically $00/BRK
-    # bytes) — emitted as equates but not added to the code-start seed
-    # set. See definition above.
+    labels: dict[int, str] = {}
+    patched = smc.Catalogue({}, {}, {})
     if not args.bytes_only:
-        labels.update(EQUATE_LABELS)
-        # Standard C64 hardware register + KERNAL labels (outside the
-        # defMON image). Lower precedence than internal labels — only
-        # fill addresses no SEED_LANDMARKS / EQUATE_LABELS already names.
-        for addr, name in HW_LABELS.items():
-            labels.setdefault(addr, name)
-    if args.ghidra and not args.bytes_only:
-        ghidra_dir = Path(args.ghidra)
-        sym_path = ghidra_dir / "symbols.json"
-        seg_path = ghidra_dir / "segments.json"
-        if sym_path.is_file():
-            extra = load_ghidra_labels(sym_path)
-            # Ghidra USER_DEFINED labels are the source of truth; they
-            # came from ghidra_import.py which seeded them from
-            # SEED_LANDMARKS + STATE_LABELS. Override entries from the
-            # in-file dict.
-            labels.update(extra)
-            ghidra_label_count = len(extra)
-        if seg_path.is_file():
-            segments = load_ghidra_segments(seg_path)
-    # SMC-JSR catalogue: emitted by ghidra_import.py from annotations
-    # plus auto-discovery (see `_export_smc_dispatch` in that file).
-    smc_dispatch_map: dict[int, dict] = {}
-    smc_branch_map: dict[int, dict] = {}
-    smc_opcode_map: dict[int, dict] = {}
-    if args.ghidra:
-        smc_path = Path(args.ghidra) / "smc_dispatch.json"
-        smc_dispatch_map = load_smc_dispatch_catalogue(smc_path)
-        smcb_path = Path(args.ghidra) / "smc_branch.json"
-        smc_branch_map = load_smc_branch_catalogue(smcb_path)
-        smco_path = Path(args.ghidra) / "smc_opcode.json"
-        smc_opcode_map = load_smc_opcode_catalogue(smco_path)
+        segments = load_segments()
+        labels = image_labels()
+        annotations_path = Path(args.annotations) if args.annotations else None
+        patched = smc.catalogue(mem, instr_at, annotations_path)
 
     annotations: dict[int, dict] = {}
     text_segments_map: dict[int, dict] = {}
@@ -6065,29 +4767,22 @@ def main() -> None:
         branch_condition_overrides = load_branch_overrides(Path(args.annotations))
         # Auto-derive {addr: name} from annotation summaries that lead
         # with the `name — description` convention. Lower precedence
-        # than SEED_LANDMARKS / EQUATE_LABELS / Ghidra (already in
+        # than SEED_LANDMARKS / EQUATE_LABELS / memory.toml (already in
         # `labels`); only fill addresses that don't have a label yet.
         for addr, name in extract_annotation_labels(annotations).items():
             labels.setdefault(addr, name)
 
     # Static call graph — the emitter consults it to derive the
     # "code edges / apparent (from data)" block for addresses with no
-    # real code-edge inbound. Replaces the hand-written "Unreachable: …"
-    # prose that step-1/2 chased with regex.
+    # real code-edge inbound.
     graph = None
     if not args.bytes_only:
+        # pylint: disable-next=import-outside-toplevel,cyclic-import
         from tools.re.callgraph import build as _build_callgraph
 
         graph = _build_callgraph(
             mem, set(instr_at.keys()), consumed, args.start, args.end
         )
-
-    # Comparison-site facts (CFG-walked lhs/rhs per conditional branch).
-    # Drives both the per-branch condition comment and the `on_<cond>`
-    # alias equates. Optional: emit_source falls back to bare disassembly
-    # when this file is missing.
-    cmp_facts_path = Path(__file__).resolve().parents[2] / "build" / "cmp_facts.json"
-    cmp_facts = load_cmp_facts(cmp_facts_path)
 
     # Per-function register-clobber facts — computed inline (like the
     # callgraph) rather than read from build/reg_effects.json, so the
@@ -6096,14 +4791,14 @@ def main() -> None:
     # clobbered:` line for certain functions with no hand annotation.
     reg_effects: dict[int, dict] = {}
     if not args.bytes_only and args.annotations:
-        from tools.re.reg_effects import analyze as _analyze_reg_effects
-        from tools.re.reg_effects import _function_entries, _smc_dispatch_targets
+        # pylint: disable-next=import-outside-toplevel,cyclic-import
+        from tools.re import reg_effects as effects
 
-        fn_entries = _function_entries(Path(args.annotations))
-        smc_targets = _smc_dispatch_targets(Path(args.annotations))
+        fn_entries = effects.function_entries(Path(args.annotations))
+        smc_targets = effects.smc_dispatch_targets(Path(args.annotations))
         reg_effects = {
             int(k.lstrip("$"), 16): v
-            for k, v in _analyze_reg_effects(
+            for k, v in effects.analyze(
                 mem, instr_at, fn_entries, args.start, args.end, smc=smc_targets
             ).items()
         }
@@ -6123,49 +4818,28 @@ def main() -> None:
 
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    with out_path.open("w") as fh:
+    with out_path.open("w", encoding="utf-8") as fh:
         register_inputs_map = load_register_inputs(annotations)
+        tested: dict[int, branches.Condition] = {}
+        if not args.bytes_only:
+            tested = branches.tests(
+                decoder.Image(mem, instr_at, consumed), patched.dispatch
+            )
+        blocks, block_names = build_block_pc_index(annotations, instr_at)
+        prose = branches.Prose(
+            lambda addr: _name_for_address(addr, labels, blocks, block_names),
+            value_names_per_var,
+            lambda pc: register_inputs_map.get(_nearest_block_pc(pc, blocks), {}),
+        )
+        compared = {
+            test.setter: known
+            for pc, test in tested.items()
+            if test.setter is not None and (known := prose.constant(test, pc))
+        }
         imm_subs_map = build_imm_substitutions(
-            mem, instr_at, value_names_per_var, register_inputs_map, cmp_facts=cmp_facts
+            mem, instr_at, value_names_per_var, register_inputs_map, compared
         )
         imm_subs_map.update(imm_overrides_map)
-        # Branch operands take their semantic name from alias equates
-        # (`on_<cond> = $XXXX`). The landing keeps its block-relative
-        # anchor (assigned inside emit_source) — see the comment near
-        # `_build_block_pc_index` for rationale.
-        if graph is not None and cmp_facts:
-            _branch_targets = set(graph.code_in.keys())
-            # Use the same label set that emit_source will see, so the
-            # alias-dedup logic stays consistent.
-            _labels_view = dict(labels)
-            block_pcs_sorted, block_name_by_pc = _build_block_pc_index(
-                annotations, instr_at
-            )
-            block_counters: dict[int, int] = {}
-            for tgt in sorted(_branch_targets):
-                if tgt in instr_at and tgt not in _labels_view:
-                    block_pc = _nearest_block_pc(tgt, block_pcs_sorted)
-                    if block_pc is not None and tgt != block_pc:
-                        block_counters[block_pc] = block_counters.get(block_pc, 0) + 1
-                        _labels_view[tgt] = (
-                            f"{block_name_by_pc[block_pc]}"
-                            f"_{block_counters[block_pc]}"
-                        )
-                    else:
-                        _labels_view[tgt] = f"L_{tgt:04X}"
-        # Branch operands resolve through the standard lbl() chain
-        # (exact label → struct-segment → anchor → name_spans →
-        # `region + $offset` fallback → bare hex). The predicate that
-        # brought control to a given branch lives in the EOL comment,
-        # not in the operand — see `render_condition_from_fact`.
-        # Detect switch dispatchers (CMP/branch cascades on the same
-        # variable). Pure documentation — adds a Ghidra-style case
-        # table comment above the first CMP of each detected group.
-        switch_dispatchers = (
-            detect_switch_dispatchers(cmp_facts, labels, value_names_per_var)
-            if cmp_facts
-            else {}
-        )
         ka_fh = _KickAssWriter(fh)
         ic, dc = emit_source(
             mem,
@@ -6183,13 +4857,17 @@ def main() -> None:
             byte_runs=byte_runs_map,
             imm_subs=imm_subs_map,
             value_names_per_var=value_names_per_var,
-            cmp_facts=cmp_facts,
-            branch_condition_overrides=branch_condition_overrides,
+            branch_text={
+                **{pc: prose.test(test, pc) for pc, test in tested.items()},
+                **branch_condition_overrides,
+            },
             named_constants=named_constants,
-            smc_dispatch=smc_dispatch_map,
-            smc_branch=smc_branch_map,
-            smc_opcode=smc_opcode_map,
-            switch_dispatchers=switch_dispatchers,
+            smc_dispatch=patched.dispatch,
+            smc_branch=patched.branch,
+            smc_opcode=patched.opcode,
+            switch_dispatchers=branches.cascades(
+                tested, prose, decoder.Image(mem, instr_at, consumed)
+            ),
             register_inputs=register_inputs_map,
             reg_effects=reg_effects,
         )
@@ -6199,16 +4877,8 @@ def main() -> None:
     print(f"wrote {out_path}  ({total} bytes  ${args.start:04X}-${args.end - 1:04X})")
     print(f"  instructions = {ic}  ({ic / max(1, total) * 100:.1f}% of starts)")
     print(f"  data bytes   = {dc}  ({dc / max(1, total) * 100:.1f}%)")
-    print(f"  seed code-starts (entrypoints.json) = {len(code_starts)}")
-    print(f"  expanded code-starts (+fallthrough +abs targets) = {len(expanded)}")
-    rejected = len(expanded) - ic
-    if rejected:
-        print(f"  rejected code-starts (overlap/oob/unknown opcode) = {rejected}")
-    if ghidra_label_count or segments:
-        print(f"  ghidra labels merged = {ghidra_label_count}")
-        print(
-            f"  ghidra data segments = {len(segments)} " f"(annotated as block headers)"
-        )
+    if segments:
+        print(f"  data segments = {len(segments)} (annotated as block headers)")
     if annotations:
         n_func = sum(1 for addr in annotations if addr in instr_at)
         n_region = len(annotations) - n_func
@@ -6216,7 +4886,8 @@ def main() -> None:
             f"  annotations merged   = {len(annotations)} "
             f"({n_func} function, {n_region} region)"
         )
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
