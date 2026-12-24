@@ -43,62 +43,33 @@ known ends the walk (its callee effects aren't followed) and a callee
 that isn't itself a named ``[function]`` contributes only what the walk
 reaches inline — both can only UNDER-report, never falsely add, so the
 output is a safe lower bound for those edges. Output mirrors
-``callgraph.json`` / ``cmp_facts.json``: a build artifact the emitter
+``callgraph.json``: a build artifact the emitter
 renders, lint can cross-check, and `--report` prints for humans.
 """
 
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import sys
+import tomllib
+from collections import Counter
 from pathlib import Path
+
+from cloudchaymber.flow.semantics import role
 
 from tools.re.emit_defmon_source import (
     END_ADDR_EXCL,
     LOAD_ADDR,
-    SEED_LANDMARKS,
-    classify,
-    expand_code_starts,
     load_annotations,
-    load_code_starts,
+    load_image,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 STATIC_BIN = REPO_ROOT / "artefacts" / "defmon-static.bin"
 ENTRYPOINTS = REPO_ROOT / "trace" / "entrypoints.json"
 ANNOTATIONS = REPO_ROOT / "tools" / "re" / "annotations.toml"
-
-# Which of A / X / Y each mnemonic writes. acc-mode shifts (ASL A etc.)
-# write A and are handled separately. Stores (STA/STX/STY/SAX), compares
-# (CMP/CPX/CPY/BIT) and memory inc/dec write memory or flags only, so they
-# are absent here.
-_WRITES: dict[str, frozenset[str]] = {
-    "LDA": frozenset("A"),
-    "TXA": frozenset("A"),
-    "TYA": frozenset("A"),
-    "PLA": frozenset("A"),
-    "AND": frozenset("A"),
-    "ORA": frozenset("A"),
-    "EOR": frozenset("A"),
-    "ADC": frozenset("A"),
-    "SBC": frozenset("A"),
-    "ALR": frozenset("A"),
-    "ARR": frozenset("A"),
-    "ANC": frozenset("A"),
-    "LDX": frozenset("X"),
-    "TAX": frozenset("X"),
-    "TSX": frozenset("X"),
-    "INX": frozenset("X"),
-    "DEX": frozenset("X"),
-    "AXS": frozenset("X"),
-    "LDY": frozenset("Y"),
-    "TAY": frozenset("Y"),
-    "INY": frozenset("Y"),
-    "DEY": frozenset("Y"),
-    "LAX": frozenset("AX"),
-}
-_SHIFTS = {"ASL", "LSR", "ROL", "ROR"}
 
 # Documented A/X/Y register effects of the standard C64 KERNAL jump-table
 # vectors, as (reads, writes). `reads` = the registers the routine consumes
@@ -137,57 +108,6 @@ _JSR = 0x20
 _JMP_ABS = 0x4C
 _JMP_IND = 0x6C
 _BRANCHES = {0x10, 0x30, 0x50, 0x70, 0x90, 0xB0, 0xD0, 0xF0}
-
-
-def _writes(mnem: str, mode: str) -> frozenset[str]:
-    if mode == "acc" and mnem in _SHIFTS:
-        return frozenset("A")
-    return _WRITES.get(mnem, frozenset())
-
-
-# Which of A / X / Y each mnemonic READS (before any write it also does).
-# Index registers used by the addressing mode are added separately.
-_READS: dict[str, frozenset[str]] = {
-    "STA": frozenset("A"),
-    "STX": frozenset("X"),
-    "STY": frozenset("Y"),
-    "SAX": frozenset("AX"),
-    "CMP": frozenset("A"),
-    "CPX": frozenset("X"),
-    "CPY": frozenset("Y"),
-    "AND": frozenset("A"),
-    "ORA": frozenset("A"),
-    "EOR": frozenset("A"),
-    "ADC": frozenset("A"),
-    "SBC": frozenset("A"),
-    "BIT": frozenset("A"),
-    "ANC": frozenset("A"),
-    "ALR": frozenset("A"),
-    "ARR": frozenset("A"),
-    "AXS": frozenset("AX"),
-    "TAX": frozenset("A"),
-    "TAY": frozenset("A"),
-    "TXA": frozenset("X"),
-    "TXS": frozenset("X"),
-    "TYA": frozenset("Y"),
-    "INX": frozenset("X"),
-    "DEX": frozenset("X"),
-    "INY": frozenset("Y"),
-    "DEY": frozenset("Y"),
-    "PHA": frozenset("A"),
-}
-# Addressing modes whose effective-address computation reads an index reg.
-_MODE_INDEX = {"abx": "X", "zpx": "X", "izx": "X", "aby": "Y", "zpy": "Y", "izy": "Y"}
-
-
-def _reads(mnem: str, mode: str) -> frozenset[str]:
-    base = set(_READS.get(mnem, ()))
-    if mode == "acc" and mnem in _SHIFTS:
-        base.add("A")
-    idx = _MODE_INDEX.get(mode)
-    if idx is not None:
-        base.add(idx)
-    return frozenset(base)
 
 
 _ALL = frozenset("AXY")
@@ -235,9 +155,10 @@ def _walk_subroutine(
         info = instr_at.get(pc)
         if info is None:
             continue
-        mnem, mode, n = info
-        reads = set(_reads(mnem, mode))
-        writes = set(_writes(mnem, mode))
+        n = info[2]
+        effect = role(mem[pc])
+        reads = set(effect.reads & _ALL)
+        writes = set(effect.writes & _ALL)
         calls: set[int] = set()
         succs: list[int] = []
         op = mem[pc]
@@ -415,7 +336,7 @@ def _defined_at_exit(
 
 
 def _liveness(
-    entry: int, nodes: dict, inputs: dict, clob: dict, unc: dict, demand_f: set[str]
+    nodes: dict, inputs: dict, clob: dict, unc: dict, demand_f: set[str]
 ) -> dict[int, set[str]]:
     """Backward liveness within one subroutine, given ``demand_f`` (the
     registers this subroutine's own callers want back). Returns, per call
@@ -427,25 +348,22 @@ def _liveness(
     live_out: dict[int, set[str]] = {pc: set() for pc in nodes}
 
     def use_def(nd: dict) -> tuple[set[str], set[str]]:
-        use = set(nd["reads"])
-        dfn = set(nd["writes"])
-        for c in nd["calls"]:
-            use |= inputs.get(c, set())
-            dfn |= _ALL if unc.get(c) else clob.get(c, set())
-        return use, dfn
+        use = nd["reads"].union(*(inputs.get(c, ()) for c in nd["calls"]))
+        return use, _node_writes(nd, clob, unc)
 
     is_exit = set(_exit_nodes(nodes))
+    # Descending address order visits most successors first.
+    order = [(pc, nodes[pc], *use_def(nodes[pc])) for pc in sorted(nodes, reverse=True)]
     changed = True
     while changed:
         changed = False
-        for pc, nd in nodes.items():
+        for pc, nd, use, dfn in order:
             if pc in is_exit:
                 lo = set(demand_f)
             else:
                 lo = set()
                 for s in nd["succs"]:
                     lo |= live_in[s]
-            use, dfn = use_def(nd)
             li = use | (lo - dfn)
             if lo != live_out[pc] or li != live_in[pc]:
                 live_out[pc], live_in[pc] = lo, li
@@ -565,15 +483,17 @@ def analyze(
     # Demand (interprocedural backward liveness): the registers some caller
     # reads after a call to F, before redefining them. Grows monotonically:
     # as a function's own demand rises, so does what it asks of its callees.
+    @functools.cache
+    def asked(e: int, wanted: frozenset[str]) -> dict[int, set[str]]:
+        return _liveness(nodes_of[e], inputs, clob, unc, wanted)
+
     demand = {e: set() for e in entries}
     changed = True
     while changed:
         changed = False
         acc = {e: set() for e in entries}
         for e in entries:
-            for c, regs in _liveness(
-                e, nodes_of[e], inputs, clob, unc, demand[e]
-            ).items():
+            for c, regs in asked(e, frozenset(demand[e])).items():
                 if c in acc:
                     acc[c] |= regs
         for e in entries:
@@ -602,9 +522,7 @@ def analyze(
     return out
 
 
-def _function_entries(ann_path: Path) -> frozenset[int]:
-    import tomllib  # noqa: PLC0415
-
+def function_entries(ann_path: Path) -> frozenset[int]:
     raw = tomllib.loads(ann_path.read_text())
     out: set[int] = set()
     for key in raw.get("function", {}):
@@ -615,13 +533,11 @@ def _function_entries(ann_path: Path) -> frozenset[int]:
     return frozenset(out)
 
 
-def _smc_dispatch_targets(ann_path: Path) -> dict[int, frozenset[int]]:
+def smc_dispatch_targets(ann_path: Path) -> dict[int, frozenset[int]]:
     """Map each ``[smc_dispatch]`` site address to its enumerated target
     entries. Sites with no recorded targets (e.g. the jsr_with_ram_helper
     trampoline, whose target the caller passes in at runtime) are omitted —
     they stay opaque and the function remains conservatively uncertain."""
-    import tomllib  # noqa: PLC0415
-
     raw = tomllib.loads(ann_path.read_text())
     out: dict[int, frozenset[int]] = {}
     for site, body in raw.get("smc_dispatch", {}).items():
@@ -632,14 +548,10 @@ def _smc_dispatch_targets(ann_path: Path) -> dict[int, frozenset[int]]:
     return out
 
 
-def _load(bin_path: Path, entry_path: Path, ann_path: Path):
-    mem = bin_path.read_bytes()
-    seeds = load_code_starts(entry_path)
-    seeds.update(SEED_LANDMARKS.keys())
-    expanded = expand_code_starts(mem, seeds, LOAD_ADDR, END_ADDR_EXCL)
-    instr_at, _ = classify(mem, expanded, LOAD_ADDR, END_ADDR_EXCL)
+def load(bin_path: Path, entry_path: Path, ann_path: Path):
+    mem, instr_at, _ = load_image(bin_path, entry_path)
     ann = load_annotations(ann_path)
-    fn_entries = _function_entries(ann_path)
+    fn_entries = function_entries(ann_path)
     return mem, instr_at, fn_entries, ann
 
 
@@ -656,15 +568,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = ap.parse_args(argv)
 
-    mem, instr_at, fn_entries, ann = _load(
+    mem, instr_at, fn_entries, ann = load(
         Path(args.bin), Path(args.entrypoints), Path(args.annotations)
     )
-    smc = _smc_dispatch_targets(Path(args.annotations))
+    smc = smc_dispatch_targets(Path(args.annotations))
     facts = analyze(mem, instr_at, fn_entries, smc=smc)
 
     if args.report:
-        from collections import Counter  # noqa: PLC0415
-
         print(f"functions analysed: {len(facts)}")
         for field in ("clobbers", "inputs", "outputs"):
             dist = Counter(v[field] or "(none)" for v in facts.values())
@@ -700,7 +610,7 @@ def main(argv: list[str] | None = None) -> int:
 
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(facts, indent=2) + "\n")
+    out.write_text(json.dumps(facts, indent=2) + "\n", encoding="utf-8")
     print(f"reg_effects: wrote {out} ({len(facts)} functions)")
     return 0
 

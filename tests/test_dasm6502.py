@@ -8,12 +8,12 @@ from tools.re.dasm6502 import OPS, disassemble, emit_instruction, fmt_operand
 class TestOpsTable(unittest.TestCase):
     def test_known_opcodes(self):
         cases = {
-            0x00: ("BRK", "imp", 1),
+            0x00: ("BRK", "impl", 1),
             0xA9: ("LDA", "imm", 2),
-            0xEA: ("NOP", "imp", 1),
+            0xEA: ("NOP", "impl", 1),
             0x4C: ("JMP", "abs", 3),
             0x6C: ("JMP", "ind", 3),
-            0x60: ("RTS", "imp", 1),
+            0x60: ("RTS", "impl", 1),
             0x20: ("JSR", "abs", 3),
             0xD0: ("BNE", "rel", 2),
             0xF0: ("BEQ", "rel", 2),
@@ -28,16 +28,16 @@ class TestOpsTable(unittest.TestCase):
 
     def test_modes_are_known(self):
         valid_modes = {
-            "imp",
+            "impl",
             "imm",
             "zp",
             "zpx",
             "zpy",
-            "izx",
-            "izy",
+            "indx",
+            "indy",
             "abs",
-            "abx",
-            "aby",
+            "absx",
+            "absy",
             "ind",
             "rel",
             "acc",
@@ -101,7 +101,7 @@ class TestEmitInstruction(unittest.TestCase):
         """A named colour-RAM row outside any RAM-banked range keeps its
         label even for a normal referrer (the override is range-scoped)."""
         out = emit_instruction(
-            "abx",
+            "absx",
             0x18,
             0xD9,
             0xAAFB,
@@ -113,7 +113,7 @@ class TestEmitInstruction(unittest.TestCase):
         self.assertEqual(out, "color_ram_row07,x")
 
     def test_implicit(self):
-        self.assertEqual(emit_instruction("imp", 0, 0, 0x0800), "")
+        self.assertEqual(emit_instruction("impl", 0, 0, 0x0800), "")
 
     def test_accumulator_is_bare(self):
         self.assertEqual(emit_instruction("acc", 0, 0, 0x0800), "")

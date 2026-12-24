@@ -1,21 +1,20 @@
 """Cross-check the auto-generated memory map in defmon.asm against ground
-truth (the static image + Ghidra segments): each band's size and
+truth (the static image + memory.toml segments): each band's size and
 zero-fill share are re-derived from the image and asserted against the
 rendered map, so a wrong-offset attribution bug or an out-of-date map
 both fail here (test_emit only catches byte-staleness of the whole file).
 """
 
-import json
 import re
 import unittest
 from pathlib import Path
 
 from tools.re.emit_defmon_source import _fmt_map_size, LOAD_ADDR, END_ADDR_EXCL
+from tools.re.memory import load_segments
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFMON_ASM = REPO_ROOT / "defmon.asm"
 STATIC_BIN = REPO_ROOT / "artefacts" / "defmon-static.bin"
-SEGMENTS = REPO_ROOT / "artefacts" / "ghidra" / "segments.json"
 
 IMAGE_END = 0x10000
 
@@ -59,9 +58,9 @@ class TestMemoryMap(unittest.TestCase):
         cls.rows = _parse_main_map(DEFMON_ASM.read_text())
         cls.mem = STATIC_BIN.read_bytes() if STATIC_BIN.is_file() else None
         cls.segs = {}
-        for s in json.loads(SEGMENTS.read_text())["segments"]:
-            start = max(int(s["start"].lstrip("$"), 16), LOAD_ADDR)
-            end = min(int(s["end_excl"].lstrip("$"), 16), END_ADDR_EXCL)
+        for s in load_segments():
+            start = max(s["start"], LOAD_ADDR)
+            end = min(s["end_excl"], END_ADDR_EXCL)
             cls.segs[start] = (end, s["name"])
         cls.data_rows = [r for r in cls.rows if r["kind"] == "data"]
 
@@ -73,7 +72,7 @@ class TestMemoryMap(unittest.TestCase):
         self.assertEqual(len(addrs), len(set(addrs)), "duplicate band start address")
 
     def test_data_bands_attributed_to_segments(self):
-        """Each data band's start + name match a Ghidra segment (marker
+        """Each data band's start + name match a memory.toml segment (marker
         stripped). Guards against a band attributed to the wrong region."""
         for r in self.data_rows:
             name = ZERO_RE.sub("", r["label"]).strip()

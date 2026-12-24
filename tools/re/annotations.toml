@@ -14,13 +14,10 @@
 #     variables_changed, values, notes               (all gated for prose)
 #     evidence, internal_notes                       (RE journal, ungated)
 #
-#   `signature` is pushed to Ghidra via ApplyFunctionSignatureCmd —
-#   decompile renders typed parameters (`byte palette_index` instead
-#   of `bVar1`). 6502 cspec maps arg1→A, arg2→X, arg3→Y, return→A.
-#   Functions taking inputs from memory globals: use `void fn(void)`
-#   and let Ghidra infer the global reads. Functions returning via X
-#   or Y can't be expressed in the default cspec — keep `void` and
-#   document the real return register in the `outputs:` prose field.
+#   `signature` maps arg1→A, arg2→X, arg3→Y, return→A. Functions taking
+#   inputs from memory globals use `void fn(void)`. Functions returning
+#   via X or Y keep `void` and document the real return register in the
+#   `outputs:` prose field.
 #
 #   [refuted."$XXXX"]
 #     former_name = "..."                        (NOT label-eligible)
@@ -35,10 +32,7 @@
 #     ]
 #
 #   The emitter renders a comment block above each JSR/JMP with the
-#   metadata. ghidra_import.py adds COMPUTED_CALL (JSR) or
-#   COMPUTED_JUMP (JMP) refs from `switch_pc` to each listed target;
-#   auto-discovery warns when a SMC dispatch site is present in the
-#   binary but has no annotation.
+#   metadata, merged with the stores tools/re/smc.py finds in the image.
 #
 #   [smc_branch."$XXXX"]   for self-modifying conditional branches
 #     description   = "<what the branch-offset patch does>"
@@ -1590,15 +1584,15 @@ data[$14F8:$1738] directly is correct.
 """
 
 [function."$14EE"]
-name     = "raster_sync_random"
-role     = "push flags/IRQ-off, busy-wait for raster line VIC_RASTER=$FC, then read SID#1 voice-3 oscillator output SID_OSC3 for entropy."
-notes    = "Reads bit 0 of the V3 oscillator entropy byte and uses it to randomly bias the cutoff-slide path. Bit 0 clear → filter_cutoff_slide_threshold_reload = $02 + filter_slide_output_opcode = $EA (NOP, output passes through). Bit 0 set → filter_cutoff_slide_threshold_reload = $00 + filter_slide_output_opcode = $0A (ASL A, doubles the cutoff-slide output). Called once from player_init_body; the patched bytes stay for the lifetime of the loaded tune. This is how defMON gets tune-startup-randomized swing without rerolling per frame."
-evidence = "Body matches the classic SID V3-osc-as-RNG idiom; raster wait at $D012 is the standard frame-sync. Bit-0 mapping verified by tracing the LSR/BCC carry semantics at $150A-$150B and confirming $10CE/$10D4 final values against /scratch/tmp/gw.dump frame 1 ($D416 = $02)."
+name     = "sid_model_detect"
+role     = "Tells a 6581 from an 8580 and scales the filter cutoff to suit it."
+notes    = "With interrupts off, waits for raster line VIC_RASTER=$FC, restarts the voice-3 accumulator at full speed as a sawtooth and reads SID_OSC3 a fixed number of cycles later; the two chips differ in bit 0. A 6581 reads 1: filter_cutoff_slide_threshold_reload = $00 + filter_slide_output_opcode = $0A (ASL A, doubles the cutoff-slide output). An 8580 reads 0: filter_cutoff_slide_threshold_reload = $02 + filter_slide_output_opcode = $EA (NOP, output passes through). Called once from player_init_body; the patched bytes stay for the lifetime of the loaded tune."
+evidence = "Run on vagrant-moses with each chip model from 16 different start cycles: $10D4 is always $0A on a 6581 and $EA on an 8580."
 
 [function."$1522"]
 name     = "player_init_body"
 role     = "A=tune index → current_arranger_row."
-notes    = "Clears all 24 SID #1 regs (SID_V1_FREQ_LO-SID_FILTER_RES) via the dey loop at player_init_body; zeros filter/slide globals filter_cutoff_acc_lo/filter_cutoff_slide_acc_hi/filter_cutoff_slide_accumulator/filter_cutoff_slide_acc_hi/filter_cutoff_slide_saturation_step/filter_resonance_routing/filter_volume_or_mode; JSRs raster_sync_random for raster sync + RNG. Then for each voice (X = $62, $31, $00) zeros per-voice runtime state (v0_sc1_row_idx/v0_sc2_row_idx sidcall row indices; pw_hi_patch_v0 SID-write patch slots; slide_mode_v0/ps_depth_v0 mode flags; current_note_v0 current note) and sets sidcall step counters v0_sc1_counter,X / v0_sc2_counter,X = SILENCE_FLAG_EOS so the cascade re-fetches a row on the first tick. Sets silence_or_endsong_flag = SILENCE_FLAG_QUIET (silence) so playback stays muted until the next pattern row promotes the voice."
+notes    = "Clears all 24 SID #1 regs (SID_V1_FREQ_LO-SID_FILTER_RES) via the dey loop at player_init_body; zeros filter/slide globals filter_cutoff_acc_lo/filter_cutoff_slide_acc_hi/filter_cutoff_slide_accumulator/filter_cutoff_slide_acc_hi/filter_cutoff_slide_saturation_step/filter_resonance_routing/filter_volume_or_mode; JSRs sid_model_detect for the filter scaling. Then for each voice (X = $62, $31, $00) zeros per-voice runtime state (v0_sc1_row_idx/v0_sc2_row_idx sidcall row indices; pw_hi_patch_v0 SID-write patch slots; slide_mode_v0/ps_depth_v0 mode flags; current_note_v0 current note) and sets sidcall step counters v0_sc1_counter,X / v0_sc2_counter,X = SILENCE_FLAG_EOS so the cascade re-fetches a row on the first tick. Sets silence_or_endsong_flag = SILENCE_FLAG_QUIET (silence) so playback stays muted until the next pattern row promotes the voice."
 evidence = "tools/re/xref.py --target 0x1522 → 1 caller ($1000 JMP). $0..$23 clear walked against SID register map; per-voice zeros verified against the X-offset map documented at $1019."
 
 [function."$16B0"]
@@ -1672,8 +1666,8 @@ set (lo cleared, accumulator armed to row_byte and ramps up), $80..$FF =
 step + direction (magnitude = row_byte & $7F; opcode flips ADC ↔ SBC).
 
 The output written to SID_FC_HI passes through an optional NOP/ASL at
-filter_slide_output_opcode, patched once at startup by raster_sync_random
-from V3-osc entropy: NOP ($EA) = passthrough, ASL ($0A) = doubles cutoff.
+filter_slide_output_opcode, patched once at startup by sid_model_detect
+by SID model: NOP ($EA, 8580) = passthrough, ASL ($0A, 6581) = doubles cutoff.
 The companion threshold-reload immediate at
 filter_cutoff_slide_threshold_reload pairs with that opcode ($02 in the
 NOP path, $00 in the ASL path) so the saturation clamp lands at the same
@@ -2659,7 +2653,7 @@ Find-unused-patterns scan used to trim the pattern bank before save — patterns
 name     = "seqLIST_hex_byte_paint"
 role     = "seqLIST hex-byte screen paint."
 notes    = "Per-voice arranger byte X → 2 screen-code bytes at ($02),Y: read A=X=arranger_v0_sid1,X / arranger_v1_sid1,X / arranger_v2_sid1,X (reads arranger entry for V0/V1/V2 via undocumented $BF opcode LAX abs,Y); read hex_digit_hi_lut,X (hi-nibble screen code) / write ($02),Y; increment Y; read hex_digit_lo_lut,X (lo-nibble screen code) / write ($02),Y. Three voice arms (seqLIST_hex_byte_paint) write at Y=2/4/6 — 3 columns of 2 hex digits each = the V0/V1/V2 pattern numbers in the seqLIST row. Reads from arrangers arranger_v0_sid1/arranger_v1_sid1/arranger_v2_sid1 (SID#1 view)."
-evidence = "trace/disasm_evidence.json §2 ($E036-$E13D = 58 PCs / 22.0%; classification=code). $7B00/$7C00 LUTs confirmed via artefacts/ghidra/defmon.lst."
+evidence = "trace/entrypoints.json; $7B00/$7C00 LUTs confirmed via defmon.asm."
 
 [function."$E0A5"]
 name     = "seqLIST_paint_loop_tail"
@@ -2683,13 +2677,13 @@ Body at selfmod_smc_entry_e50a onward:
 
 i.e. copies 128 bytes (a full pattern bank slot) from a self-modified source addr to ($FD).
 """
-evidence = "trace/disasm_evidence.json §2 ($E491-$E52B = 7 PCs / 4.5%; classification=code at $E50A onward only — $E491-$E509 unreached)."
+evidence = "trace/entrypoints.json; the patched operand byte of the X load at $E509."
 
 [function."$7402"]
 name     = "screen_ram_zero_fill"
 role     = "Screen-RAM zero-fill helper."
 notes    = "Clears 3×256 bytes of screen text RAM. Called by the directory-listing entry at disk_menu_screen_init (via call color_ram_fill sibling) to wipe the menu area before re-paint."
-evidence = "trace/disasm_evidence.json §4 disk_read_directory captures $7402-$74C9 (155 PCs)."
+evidence = "trace/entrypoints.json commands disk_read_directory."
 
 [function."$7411"]
 name                = "color_ram_fill"
@@ -2697,7 +2691,7 @@ role                = "Color-RAM fill."
 callers             = "disk_menu_screen_init (disk_menu_screen_init paints green color RAM); disk_menu_drive_info_paint (save-overwrite path repaint)"
 inputs              = "A = palette index (e.g. $05 = green for the disk-menu repaint)"
 notes               = "X←$00; write COLOR_RAM,X / load_decoder_tail_jump,X / load_decoder_tail_jump,X / load_decoder_tail_jump,X; decrement X; bne — writes A into all 1000 color-RAM bytes (COLOR_RAM-load_decoder_tail_jump). Companion to screen_ram_zero_fill's screen-RAM zero-fill."
-evidence            = "trace/disasm_evidence.json §4 disk_read_directory + disk_prev_drive + disk_pack_song_throwaway all visit $7411-$7420; harness/probe_function_attribution.py 2026-05-14 (multi_phase, 17 hits during load_tune)."
+evidence            = "trace/entrypoints.json commands disk_read_directory, disk_prev_drive, disk_pack_song_throwaway; harness/probe_function_attribution.py 2026-05-14 (multi_phase, 17 hits during load_tune)."
 
 [function."$7460"]
 name                = "disk_menu_screen_init"
@@ -2719,7 +2713,7 @@ Sequence:
 
 Single caller: dir_read_open.
 """
-evidence            = "trace/disasm_evidence.json §4 (3 actions visit $7460-$74AB); harness/probe_function_attribution.py 2026-05-14 (multi_phase, 16 hits during load_tune)."
+evidence            = "trace/entrypoints.json; harness/probe_function_attribution.py 2026-05-14 (multi_phase, 16 hits during load_tune)."
 
 [function."$74AC"]
 name                = "dir_read_open"
@@ -2750,7 +2744,7 @@ dir_read_open and the loop body at dir_entry_inner_loop-disk_menu_B_handler are 
 'list directory' routine; the split is just where the directory entry
 header reading ends and the per-entry inner loop begins.
 """
-evidence            = "trace/disasm_evidence.json §4 disk_read_directory (155 PCs include the full $74AC-$757C chain)."
+evidence            = "trace/entrypoints.json commands disk_read_directory."
 
 [function."$74D9"]
 name     = "dir_entry_inner_loop"
@@ -2777,7 +2771,7 @@ The hex-digit LUTs at hex_digit_lo_lut / hex_digit_hi_lut are data tables. dir_e
 is displayed at column 19 of each row via dir_paint_blocks_glyph (which uses cursor
 dir_paint_blocks_col_smc/dir_paint_blocks_col_smc_hi).
 """
-evidence = "trace/disasm_evidence.json §4 disk_read_directory ($74D9-$756A in the 155-PC trace); harness/probe_function_attribution.py 2026-05-14 (multi_phase, 323 hits during load_tune = ~14 directory entries × ~23 char reads)."
+evidence = "trace/entrypoints.json commands disk_read_directory; harness/probe_function_attribution.py 2026-05-14 (multi_phase, 323 hits during load_tune = ~14 directory entries × ~23 char reads)."
 
 [function."$7535"]
 name                = "dir_line_advance"
@@ -2785,7 +2779,7 @@ role                = "Directory-line advance."
 callers             = "dir_entry_inner_loop inner loop (fall-through from name-paint), disk_menu_B_handler (dir_entry_inner_loop's 'B'-arm = blocks-free entry hits dir_line_advance directly)"
 registers_clobbered = "A, X, Y"
 notes               = "Bumps both paint cursors (name column and blocks column) by $28 = one screen row, resets the within-row cell offset, and increments the line counter. After 24 lines (dir_line_counter == $18) it jumps to disk_confirm_prompt_template to paint the final 'blocks free' line; otherwise it falls through into dir_chrin_drain to drain the remaining entry chars before continuing the directory loop."
-evidence            = "trace/disasm_evidence.json §4 disk_read_directory; harness/probe_function_attribution.py 2026-05-14 (multi_phase, 295 hits during load_tune)."
+evidence            = "trace/entrypoints.json commands disk_read_directory; harness/probe_function_attribution.py 2026-05-14 (multi_phase, 295 hits during load_tune)."
 
 [function."$756D"]
 name                = "dir_read_close_tail"
@@ -2793,7 +2787,7 @@ role                = "Directory-read close tail."
 callers             = "dir_read_open (CHKOUT error); dir_read_open (CHKIN error); dir_entry_inner_loop (CLR-abort); dir_entry_inner_loop (KERNAL_READST STATUS-error); disk_confirm_prompt_loop (RUN/STOP cancel branch from input loop); fall-through from disk_confirm_prompt_template (24-line cap)"
 registers_clobbered = "A, X, Y"
 notes               = "Reached from any error path in dir_read_open/dir_entry_inner_loop (4 jump sites) plus the natural disk_clear_loop_smc → dir_read_open return — every directory-listing path funnels back here to release the IEC channel (CLOSE 1 + CLRCHN)."
-evidence            = "trace/disasm_evidence.json §4 (every disk action that touches $74xx reaches $756D-$7575); harness/probe_function_attribution.py 2026-05-14 (multi_phase, 16 hits during load_tune)."
+evidence            = "trace/entrypoints.json; harness/probe_function_attribution.py 2026-05-14 (multi_phase, 16 hits during load_tune)."
 
 [function."$75C4"]
 name                = "dir_paint_blocks_glyph"
@@ -2803,7 +2797,7 @@ inputs              = "A = glyph (screen-code); dir_paint_cell_offset = per-line
 outputs             = "Screen RAM byte at (dir_paint_blocks_col_smc/dir_paint_blocks_col_smc_hi) + Y := A (high bit not masked, so reverse-video stays intact)"
 registers_clobbered = "A, Y"
 notes               = "Y←dir_paint_cell_offset (per-cell offset); write screen_ram_row0_col19,Y where the screen_ram_row0_col19 operand bytes at dir_paint_blocks_col_smc/dir_paint_blocks_col_smc_hi are SELF-MODIFIED by the line-advance at dir_line_advance (`+= $28` per row). Used by dir_entry_inner_loop to emit the 2-digit hex blocks-count at column 19 of each row. dir_paint_cell_offset is bumped by sibling dir_paint_glyph, not by dir_paint_blocks_glyph itself — so dir_paint_blocks_glyph and dir_paint_glyph can be intermixed in the same row to paint to two different columns sharing the per-line cell index."
-evidence            = "harness/probe_function_attribution.py 2026-05-14 (multi_phase, 4094 hits during load_tune); trace/disasm_evidence.json §4 disk_read_directory."
+evidence            = "harness/probe_function_attribution.py 2026-05-14 (multi_phase, 4094 hits during load_tune); trace/entrypoints.json commands disk_read_directory."
 
 [function."$75CA"]
 name                = "dir_paint_glyph"
@@ -2828,7 +2822,7 @@ name     = "disk_menu_close_tail"
 role     = "Disk-menu close tail."
 callers  = "save_ui_entry (fallthrough after JSR disk_menu_input_loop returns via disk_menu_exit_arm LEFTARROW arm)"
 notes    = "Spins polling the keyboard until all keys are released ($FF == no key), then quiesces the IEC bus, re-installs the defMON IRQ vectors, clears save_ui_saved_state, and returns to save_ui_entry's caller."
-evidence = "trace/disasm_evidence.json §4 close_disk_menu (31 PCs, including $7448-$745D)."
+evidence = "trace/entrypoints.json commands close_disk_menu."
 
 [function."$7564"]
 name           = "dir_chrin_drain"
@@ -2850,20 +2844,20 @@ internal_notes = "probe_function_attribution 2026-05-14 measured 2,260 hits duri
 name           = "disk_menu_input_wait"
 role           = "Disk-menu input wait loop body (heart of disk_menu_input_loop)."
 notes          = "Per-iter: raster-syncs at line $60 (cursor blink), paints the $BE cursor glyph at the cursor position, then polls the keyboard. If no key is pressed it loops; otherwise loads the decoded key + modifier bytes and falls through to the modifier check at disk_menu_kbd_scan. Hit on every menu re-entry."
-evidence       = "trace/disasm_evidence.json §4 — every post-paint disk action shows the same 23-PC baseline rooted at $760B-$764E."
+evidence       = "trace/entrypoints.json."
 internal_notes = "The harness's `_disk_state_reset` between disk actions causes $75DB → $760B to fire each iteration, producing a constant 23-PC baseline across most disk-action probe records."
 
 [function."$7680"]
 name     = "disk_menu_shift_dispatch"
 role     = "SHIFT-modified disk-menu command dispatch."
 notes    = "compare X=$10 (SHIFT mod); per-key cascade: $6F → screen-row-decrement helper at disk_menu_shift_dispatch (paint $A0 at ($02), A-=$28 from ($02) pointer); 'S' ($13) → jump save_overwrite_tail (save-overwrite branch); $10 → jump disk_menu_drive_info_paint (other action); fallback jump disk_menu_input_wait."
-evidence = "trace/disasm_evidence.json §4 disk_save_overwrite (PCs include $7680/$7682 + $76FC tail)."
+evidence = "trace/entrypoints.json commands disk_save_overwrite."
 
 [function."$76FC"]
 name     = "save_overwrite_tail"
 role     = "Save-overwrite tail."
 notes    = "Reached from disk_menu_shift_dispatch's SHIFT+'S' arm. Sub-routines that write the file body under the current filename (without re-prompting). Body extends past save_overwrite_tail."
-evidence = "trace/disasm_evidence.json §4 disk_save_overwrite ($76FC, $76FF, $7701 reached)."
+evidence = "trace/entrypoints.json commands disk_save_overwrite."
 
 [function."$762F"]
 name                = "wrap_drive_number_redraw"
@@ -2881,7 +2875,7 @@ name     = "save_overwrite_body"
 role     = "Save-overwrite body."
 callers  = "disk_menu_save_arm (save-overwrite entry from save_overwrite_tail + SHIFT+S input)"
 notes    = "Validates filename buffer at save_name_input_state (compare =$2E '.' = name has extension marker, else abort to disk_menu_input_wait) and save_name_input_state (non-zero = name length set, else abort), then sets up source pointer at (save_prep_orchestrator)/ldx,ldy=$81/$CE and call jsr_with_ram_helper (string-copy helper), reads target name from song_end_pointer, call save_name_input_state_init (filename-store), then jsr's into the binary-stream save chain starting in the save-side disk band."
-evidence = "harness/probe_function_attribution.py 2026-05-14 (disk_action_only, count=2); trace/disasm_evidence.json §4 disk_save_overwrite."
+evidence = "harness/probe_function_attribution.py 2026-05-14 (disk_action_only, count=2); trace/entrypoints.json commands disk_save_overwrite."
 
 [function."$77A3"]
 name                = "disk_menu_drive_info_paint"
@@ -2891,13 +2885,73 @@ inputs              = "stereo_enable (stereo enable flag)"
 outputs             = "Top 2 rows of screen RAM painted with disk-menu title; color RAM green."
 registers_clobbered = "A, X, Y"
 notes               = "Repaints the top 2 rows of the disk menu: fills colour RAM green, clears the rows to space, then blits the title bar (26 bytes) and sub-title (12 bytes) templates into screen RAM. When stereo is enabled it falls through to an alternate 36-byte template paint; in mono mode it short-circuits to disk_menu_save_banner_dismiss."
-evidence            = "harness/probe_function_attribution.py 2026-05-14 (disk_action_only, count=1); trace/disasm_evidence.json §4."
+evidence            = "harness/probe_function_attribution.py 2026-05-14 (disk_action_only, count=1); trace/entrypoints.json."
 
 [function."$B413"]
-name     = "orphan_dead_writer_arm"
-role     = "Orphan/dead writer arm."
-notes    = "X←super_arg / →orphan_dead_writer_arm when zero; checks super-arg, then walks ($02) pointer offset and emits bytes. Pattern (LDX super_arg + cursor pointer adjust + emit) matches the super-arg-aware seqED writer family (writer_seqlist_supercmd etc.); body shape is consistent with either a dynamic-dispatch-only entry or a vestige of a writer-arm refactor / self-mod target."
-evidence = "tools/re/xref.py --target 0xB413 → 0 xrefs; tools/re/dasm6502.py from $B413; trace/disasm_evidence.json §2."
+name     = "writer_step_insert"
+role     = "seqED writer: opens a step at the cursor, moving the rest of the pattern one step down."
+notes    = "Repeats super_arg times. Walks the pattern from its last step back to the cursor, copying each 4-byte step onto the next: the duration nibble and bit 7 stay with the destination, the gate bits and the three following bytes move. The step at the cursor keeps its data with its gate bits cleared. On the last step only the gate bits are cleared. Dispatched through field_writer_jsr_smc."
+evidence = "trace/entrypoints.json dispatch $8575; tools/re/dasm6502.py from $B413."
+
+[function."$B463"]
+name     = "writer_step_remove"
+role     = "seqED writer: deletes the step at the cursor, moving the rest of the pattern one step up."
+notes    = "Repeats super_arg times. The inverse of writer_step_insert: each step takes the gate bits and the three following bytes of the next one and keeps its own duration nibble; the last step's gate bits are cleared. Dispatched through field_writer_jsr_smc."
+evidence = "trace/entrypoints.json dispatch $8575; tools/re/dasm6502.py from $B463."
+
+[function."$B4B8"]
+name     = "writer_step_clear_gates"
+role     = "seqED writer: clears the gate bits of the step at the cursor, keeping bit 7 and the duration nibble."
+evidence = "trace/entrypoints.json dispatch $8575; tools/re/dasm6502.py from $B4B8."
+
+[function."$B4C1"]
+name     = "writer_note_inc"
+role     = "seqED writer: raises the note at the cursor by a semitone, super_arg times."
+notes    = "Stops below the top of the note range; the pointer does not advance between repeats."
+evidence = "trace/entrypoints.json dispatch $8575; tools/re/dasm6502.py from $B4C1."
+
+[function."$B4D7"]
+name     = "writer_note_dec"
+role     = "seqED writer: lowers the note at the cursor by a semitone, super_arg times."
+notes    = "Stops at the bottom of the note range; the pointer does not advance between repeats."
+evidence = "trace/entrypoints.json dispatch $8575; tools/re/dasm6502.py from $B4D7."
+
+[function."$B4EB"]
+name     = "writer_slot_inc"
+role     = "seqED writer: raises a sidCALL number of the step at the cursor, super_arg times."
+notes    = "With the C= key alone it acts on slot_a, with any other modifiers on slot_b."
+evidence = "trace/entrypoints.json dispatch $8575; tools/re/dasm6502.py from $B4EB."
+
+[function."$B506"]
+name     = "writer_slot_dec"
+role     = "seqED writer: lowers a sidCALL number of the step at the cursor, super_arg times."
+notes    = "Picks the slot as writer_slot_inc does."
+evidence = "trace/entrypoints.json dispatch $8575; tools/re/dasm6502.py from $B506."
+
+[function."$B521"]
+name     = "writer_slot_set"
+role     = "seqED writer: sets a sidCALL number of the step at the cursor and its gate bit, super_arg times."
+notes    = "Picks the slot as writer_slot_inc does and patches its index into the gate-bit lookup's X load."
+evidence = "trace/entrypoints.json dispatch $8575; tools/re/dasm6502.py from $B521."
+
+[region."$B572"]
+name  = "writer_duration_flags"
+role  = "Scratch byte: the gate bits and bit 7 writer_duration_inc and writer_duration_dec put back beside the new duration."
+
+[region."$B595"]
+name  = "writer_duration_pad"
+role  = "Unused return opcode after writer_duration_dec."
+notes = "No branch or call reaches it; writer_duration_dec ends on the return just before."
+
+[function."$B550"]
+name     = "writer_duration_inc"
+role     = "seqED writer: raises the duration nibble of the step at the cursor, super_arg times, stopping at its maximum."
+evidence = "trace/entrypoints.json dispatch $8575; tools/re/dasm6502.py from $B550."
+
+[function."$B573"]
+name     = "writer_duration_dec"
+role     = "seqED writer: lowers the duration nibble of the step at the cursor, super_arg times, stopping at zero."
+evidence = "trace/entrypoints.json dispatch $8575; tools/re/dasm6502.py from $B573."
 
 [function."$CE5E"]
 name     = "sid2_self_modifier_setup"
@@ -2912,7 +2966,7 @@ Sequence:
 
 Patches 4 sites in the sid2_voice_record_v2 region (inside secondary_disk_mode_handler) with X and #$E9. Reached from sid2_sidtab_ctrl_accumulator (bmi). Body ends at sid2_self_modifier_setup; sid2_self_modifier_padding..save_prep_arranger_scan beyond is mixed break/data padding. sid2_voice_record_v2 sits inside the secondary_disk_mode_handler band — this routine seeds it with caller-X + a stride constant.
 """
-evidence = "tools/re/xref.py --target 0xCE5E → 1 xref (BMI from $CE4C); tools/re/dasm6502.py; trace/disasm_evidence.json §2."
+evidence = "tools/re/xref.py --target 0xCE5E → 1 xref (BMI from $CE4C); tools/re/dasm6502.py; trace/entrypoints.json."
 
 [function."$E357"]
 name     = "seqLIST_writer_super_arg_dispatch"
@@ -2925,7 +2979,7 @@ Dispatch:
 
 Dispatches on super_arg (super-arg) and super_arg_count (super-flag), branches into the post_load_decoder_internal_label cluster. Self-modifies post_load_decoder_internal_label inline. Reachable only by indirect dispatch in the seqLIST writer family (writer_seqlist_digit+). Body extends through post_load_decoder_internal_label, falls into the annotated writer_seqlist_row_clone.
 """
-evidence = "tools/re/xref.py --target 0xE357 → 0 xrefs; tools/re/dasm6502.py; trace/disasm_evidence.json §2."
+evidence = "tools/re/xref.py --target 0xE357 → 0 xrefs; tools/re/dasm6502.py; trace/entrypoints.json."
 
 [function."$E491"]
 name     = "pattern_bank_lookup_helper"
@@ -2941,7 +2995,7 @@ Sequence:
 
 Returns CARRY=SET on success. Called from pattern_bank_lookup_helper (JSR pattern_bank_lookup_helper) inside the selfmod_smc_entry_e50a self-modified pattern-copy routine. The BCC at pattern_bank_lookup_helper takes the fast-path skip when pat_num is the $FF marker, bypassing the full lookup.
 """
-evidence = "tools/re/xref.py --target 0xE491 → 1 xref (JSR from $E504); tools/re/dasm6502.py; trace/disasm_evidence.json §2 ($E50A-$E517 = 7 PCs reached, $E491-$E509 unreached)."
+evidence = "tools/re/xref.py --target 0xE491 → 1 xref (JSR from $E504); tools/re/dasm6502.py; trace/entrypoints.json."
 
 [function."$AA02"]
 name     = "pat_base_resolve_v012"
@@ -4129,7 +4183,7 @@ evidence = "tools/re/xref.py --target 0x1407 → 1 caller; $1407 is the entry po
 [region."$14E8"]
 name     = "pitch_oscillator_voice_loop_tail"
 role     = "Per-voice X-loop tail inside pitch_slide_oscillator."
-notes    = "After PS sweep / clamps / slide-accumulator commit, →groove_song_position when negative merges into a tail block at groove_song_position-raster_sync_random that decrements X (A←X/A-=$31/X←A) and jump pitch_oscillator_voice_loop_body to walk to the next voice (V2→V1→V0). Exits when X underflows after V0. Not a separate function — see pitch_slide_oscillator."
+notes    = "After PS sweep / clamps / slide-accumulator commit, →groove_song_position when negative merges into a tail block at groove_song_position-sid_model_detect that decrements X (A←X/A-=$31/X←A) and jump pitch_oscillator_voice_loop_body to walk to the next voice (V2→V1→V0). Exits when X underflows after V0. Not a separate function — see pitch_slide_oscillator."
 evidence = "tools/re/xref.py --target 0x14E8 → 1 caller (BMI inside $1405's body)."
 
 [region."$1578"]
@@ -4216,7 +4270,7 @@ notes = "Cleared to $00 by player_init_body. Patched by sidtab_row_apply's filte
 [region."$10CE"]
 name  = "filter_cutoff_slide_threshold_reload"
 role  = "operand byte of the lda-abs at filter_cutoff_slide_acc_hi/filter_cutoff_slide_threshold_reload reloaded into filter_cutoff_slide_acc_hi on →(filter_cutoff_slide_acc_hi) when positive and into A on →(filter_cutoff_slide_saturation_step) when negative."
-notes = "Left by raster_sync_random based on V3-osc RNG; not modified at runtime. Sets the floor of the cutoff output."
+notes = "Left by sid_model_detect; not modified at runtime. Sets the floor of the cutoff output."
 
 [region."$10CE".values]
 "$00" = "shift path (paired with filter_slide_output_opcode = $0A / ASL A)"
@@ -4225,7 +4279,7 @@ notes = "Left by raster_sync_random based on V3-osc RNG; not modified at runtime
 [region."$10D4"]
 name  = "filter_slide_output_opcode"
 role  = "single byte patched into the slide oscillator's output path between filter_slide_output_opcode write SID_FC_HI."
-notes = "Set once by raster_sync_random at slide_dec_lut_lo based on V3-osc bit 0."
+notes = "Set once by sid_model_detect at slide_dec_lut_lo: ASL on a 6581, NOP on an 8580."
 
 [region."$10D4".values]
 "$0A" = "asl A (double; SID_FC_HI = saturated value <<1, max=$04)"
@@ -4397,7 +4451,7 @@ notes = "jump pitch_oscillator_loop_tail from the four exit points (ps_sweep_anc
 
 [region."$14E3"]
 name  = "pitch_oscillator_loop_tail"
-role  = "A←X (A := X = $62/$31/$00); SBX #$31 ($CB $31 — undocumented AXS opcode: X := (A and X) - #$31, sets carry as for sbc); →groove_song_position when negative if result negative (X went below $00 = wrapped from $00); else jump pitch_oscillator_voice_loop_body (re-enter loop with X = X - $31)."
+role  = "Steps X back by one voice record ($31) and loops: jump pitch_oscillator_voice_loop_body while the result is not negative, else →groove_song_position."
 notes = "At entry X=$62 → X-$31 = $31 (V1 next); X=$31 → X-$31 = $00 (V0 next); X=$00 → wrap (→fires) when negative → return at groove_song_position. The AXS opcode is unusual — `X := (A and X) - #imm` in a single 2-byte instruction without clobbering A. Kick Assembler assembles it from the `axs #$31` mnemonic."
 
 [region."$14F8"]
@@ -4719,15 +4773,15 @@ name  = "post_load_pattern_marker_gate"
 role  = "Gate flag: when non-zero at post_load_chain, runs the secondary_pattern_marker pattern bit-7 marker pass."
 notes = "Cleared by secondary_pattern_marker before return."
 
-[region."$0800"]
+[function."$0800"]
 name  = "cold_boot_origin"
-role  = "defMON image origin."
-notes = "Static PRG load address; first byte of the cold_boot_origin-defmon_image_end reconstruction in defmon.asm."
+role  = "Cold start: sets up the stack, vectors, screen and playback state, then falls through to post_load_init_decoder."
+notes = "Static PRG load address and the unpacked program's entry point. Holding SPACE while it starts opens the disk menu first."
 
 [region."$080D"]
 name  = "cold_boot_prelude_midbyte"
-role  = "Mid-instruction byte inside the cold-boot prelude (cold_boot_origin-cold_boot_prelude_midbyte raw.byte block — see emitter rendering choice)."
-notes = "At cold_boot_prelude_midbyte sits the $9B operand of A←$9B at cold_boot_origin (VIC-blank loader). Also the SYS target of the original packed PRG's BASIC-2061 stub (the packed loader's stage-1 decompressor lives at cold_boot_prelude_midbyte after the BASIC line terminators). Once decompression completes the packed loader JMPs to the unpacked image's cold_boot_origin entry — so the address has two distinct meanings: packed-PRG decompressor entry vs static-image mid-instruction. The unreached `jump cold_boot_prelude_midbyte` at save_end_ptr_hi_read is a self-modified hook (its high byte gets patched before use) inside the LOAD chain."
+role  = "Operand byte of the VIC control value the cold start loads."
+notes = "Also the address the packed PRG's BASIC stub starts, where its decompressor sits before the image is unpacked over it. The `jump cold_boot_prelude_midbyte` at save_end_ptr_hi_read enters the replacement program ram_screen_repaint copies over the boot page, not this image; the branch ahead of it always skips it."
 
 [region."$E786"]
 name = "defmon_image_end"
@@ -4854,7 +4908,7 @@ notes = "Last byte of the seqED cursor-state cluster that begins at seqED_cursor
 name     = "key_pitch_lut"
 role     = "32-byte key-byte → base-pitch lookup."
 notes    = "Read at seqED_note_arm by the seqED note-key dispatch."
-evidence = "Ghidra segments.json segment 'key_pitch_lut' ($729A..$72B9)."
+evidence = "tools/re/memory.toml segment 'key_pitch_lut' ($729A..$72B9)."
 
 [region."$73FF"]
 name = "stereo_state_band_end"
@@ -4987,7 +5041,7 @@ Sequence:
   - conditional call sid2_main_tick_entry (SID#2 init when stereo_enable stereo flag set).
   - write sub_frame_phase := 0.
   - call statusline_clear (clear status buffer).
-  - read filter_slide_output_opcode self-mod RNG byte:
+  - read filter_slide_output_opcode self-mod SID-model byte:
       $EA → fall through to global_pre_dispatch_mode_post_tail.
       else (X,Y) := ($73,$71) / jump global_pre_dispatch_statusline_epilogue.
 
@@ -5221,44 +5275,44 @@ kbd_probe_excluded = true
 name     = "no_op_slide_scratch"
 role     = "Scratch / no-op slide."
 notes    = "no_op_slide_scratch holds `60` (return) followed by ~245 bytes of `EA` (no-op) at no_op_slide_scratch. no callers. Reclaimable space or a self-modifying-code workspace defMON never actually uses on the corpus tunes."
-evidence = "tools/re/xref.py --target 0x7A0A → 0 xrefs; artefacts/ghidra/defmon.lst $7A0A-$7AFF; trace/disasm_evidence.json §2."
+evidence = "tools/re/xref.py --target 0x7A0A → 0 xrefs; defmon.asm $7A0A-$7AFF; trace/entrypoints.json."
 
 [region."$7B00"]
 name     = "hex_digit_lo_lut"
 role     = "hex_digit_lo_screencode[256] — byte→low-nibble screen code LUT."
 notes    = "Cycles `30 31 32 33 34 35 36 37 38 39 01 02 03 04 05 06` (screen codes for '0'-'9' then 'A'-'F') indexed by low nibble of X."
-evidence = "artefacts/ghidra/defmon.lst $7B00-$7BFF; read by $E041 (LDA $7B00,X)."
+evidence = "defmon.asm $7B00-$7BFF; read by $E041 (LDA $7B00,X)."
 
 [region."$7C00"]
 name     = "hex_digit_hi_lut"
 role     = "hex_digit_hi_screencode[256] — byte→high-nibble screen code LUT."
 notes    = "16 copies each of `30 31... 06`, indexed by high nibble (X>>4)."
-evidence = "artefacts/ghidra/defmon.lst $7C00-$7CFF; read by $E03B (LDA $7C00,X)."
+evidence = "defmon.asm $7C00-$7CFF; read by $E03B (LDA $7C00,X)."
 
 [region."$7D00"]
 name     = "hex_digit_rvs_screencode"
 role     = "reverse-video variant of the hex-digit LUTs ($B0-$B9 + $81-$86)."
 notes    = "Used for cursor-highlighted rows in seqLIST/seqED hex display."
-evidence = "artefacts/ghidra/defmon.lst $7D00-$7DFF."
+evidence = "defmon.asm $7D00-$7DFF."
 
 [region."$7E00"]
 name     = "byte_to_screencode_lut_extra"
 role     = "More byte→screen-code LUTs (hex / inverse hex variants)."
 notes    = "Bounded above by encoder_state_flag."
-evidence = "artefacts/ghidra/defmon.lst $7E00-$7EFF (data region between hex LUTs and encoder band)."
+evidence = "defmon.asm $7E00-$7EFF (data region between hex LUTs and encoder band)."
 
 [region."$C6E3"]
 name               = "seqED_disk_key_lut"
 role               = "Data table — indexed by X via `read seqED_disk_key_lut,X` from secondary_disk_data_reader + secondary_disk_data_reader (both inside the secondary_disk_mode_handler secondary-disk-mode handler)."
 notes              = "Span seqED_disk_key_lut-secondary_disk_data_end = 285 B. Probably the secondary-disk-mode key→handler lookup."
-evidence           = "tools/re/xref.py --target 0xC6E3 → 2 xrefs (LDA abs,X from $C693, $C69B); trace/disasm_evidence.json §2."
+evidence           = "tools/re/xref.py --target 0xC6E3 → 2 xrefs (LDA abs,X from $C693, $C69B); trace/entrypoints.json."
 kbd_probe_excluded = true
 
 [region."$CE6F"]
 name     = "sid2_self_modifier_padding"
 role     = "Data padding after sid2_self_modifier_setup body."
 notes    = "Bytes `00 40 00 1F 00 1F 00...` — interleaved zeros and constants. Sits adjacent to the sid2_self_modifier_setup body; the address is the tail of that routine's footprint and isn't referenced from named code."
-evidence = "artefacts/ghidra/defmon.lst $CE6F-$CF6B."
+evidence = "defmon.asm $CE6F-$CF6B."
 
 [region."$8800"]
 name     = "seqED_paint_unroll"
@@ -5345,19 +5399,19 @@ notes = "Boundary marker."
 name     = "data_band_no_op_tail"
 role     = "End of the disk-band hex-digit screen-code LUTs + no-op slide (no_op_slide_scratch-data_band_no_op_tail, ~$4F8 bytes)."
 notes    = "The three hex-digit LUTs at hex_digit_lo_lut/hex_digit_hi_lut/hex_digit_rvs_screencode () are followed by a no-op slide before the player_helper_band player-helper band starts."
-evidence = "trace/disasm_evidence.json §2 classification: $7A0A-$7F01 = hex-digit LUTs + NOP slide; verified at $7B00/$7C00 via artefacts/ghidra/defmon.lst."
+evidence = "trace/entrypoints.json; verified at $7B00/$7C00 via defmon.asm."
 
 [region."$C7FF"]
 name     = "secondary_disk_data_end"
 role     = "End of the data table read by secondary_disk_mode_handler (seqED_disk_key_lut-secondary_disk_data_end, ~$11D bytes)."
 notes    = "Data table, not code. Read by the ui_mode=UI_MODE_DISK (CTRL+/) handler that toggles the secondary disk mode reachable only from sidTAB."
-evidence = "trace/disasm_evidence.json §2 ($C6E3-$C7FF = data table, classification=data)."
+evidence = "trace/entrypoints.json."
 
 [region."$E13D"]
 name     = "seqlist_paint_loop_end"
 role     = "End of the seqLIST screen-paint loop body."
 notes    = "Last byte of the loop tail: increment seqlist_paint_loop_end (loop counter) / advance ($02) pointer by $28 row stride / decrement seqLIST_paint_loop_tail / →exit when zero branch / else jump seqLIST_status_painter. Boundary marker for the loop range."
-evidence = "trace/disasm_evidence.json §2 ($E036-$E13D = 58 PCs / classification=code)."
+evidence = "trace/entrypoints.json."
 
 [region."$09F8"]
 name               = "boot_init_nop_padding"
@@ -5927,7 +5981,7 @@ runs = [
 
 # ──────────────────────────────────────────────────────────────────────
 # Per-PC branch comment overrides — hand-curated `[branch."$XXXX"]`
-# sections replace the cmp_facts-derived EOL prose for individual
+# sections replace the derived EOL prose for individual
 # conditional branches. Used when the auto-generated rendering is too
 # noisy (e.g., chains of DEY/INY that cancel out, or arithmetic
 # expressions whose semantic event is clearer than the math).
@@ -6134,7 +6188,7 @@ condition = "paint cell src byte bit 6 set after ASL (render digit, skip placeho
 [branch."$A958"]
 condition = "paint cell src byte bit 6 set after ASL (render digit, skip placeholder)"
 
-# Manual override: cmp_facts can't see this one because the carry is set
+# The carry is set
 # upstream of a jmp join (l_13). The byte at (zp_ptr1) — a song_position
 # entry — is ASL'd at $B760, leaving carry = its bit 7; nothing between
 # there and this join touches carry, so BCC here tests that bit 7.
@@ -6154,8 +6208,8 @@ condition = "song_position entry byte bit 7 clear (carry from the ASL at $B760, 
 #
 # Use when an immediate isn't bound to a value_names enum but reads
 # clearer as a named threshold/constant — typically `(SBC|ADC|AND|ORA)
-# #$XX` inside arithmetic chains the cmp_facts walker would otherwise
-# leave as bare hex in the rendered condition.
+# #$XX` inside arithmetic chains that would otherwise
+# be bare hex in the rendered condition.
 # ──────────────────────────────────────────────────────────────────────
 
 [imm."$0D2B"]
@@ -6175,9 +6229,8 @@ condition = "preset index ≥ SPEEDADJ_PRESET_BOUND (4-preset table bounds check
 # Sites where the operand bytes of a `JSR $XXXX` or `JMP $XXXX`
 # instruction are rewritten at runtime by another instruction. The
 # disassembly shows the unpatched placeholder; the real target depends
-# on caller state. Tier 1 (auto-discovery in ghidra_import) finds these
-# sites mechanically; tier 2 (this annotation block) carries the
-# semantic detail used by the emitter to render a clear header comment.
+# on caller state. tools/re/smc.py finds these sites mechanically; this
+# block carries the semantic detail the emitter renders above each.
 # ──────────────────────────────────────────────────────────────────────
 
 [smc_dispatch."$8575"]
@@ -6191,6 +6244,24 @@ targets = [
   { addr = "$B3DF", name = "writer_note",               context = "seqED" },
   { addr = "$B3F6", name = "writer_clear_note",         context = "seqED" },
   { addr = "$B3FF", name = "writer_speed",              context = "seqED" },
+  { addr = "$B3C8", name = "writer_seqED_speed_or_value", context = "seqED" },
+  { addr = "$B413", name = "writer_step_insert", context = "seqED" },
+  { addr = "$B463", name = "writer_step_remove", context = "seqED" },
+  { addr = "$B4B8", name = "writer_step_clear_gates", context = "seqED" },
+  { addr = "$B4C1", name = "writer_note_inc", context = "seqED" },
+  { addr = "$B4D7", name = "writer_note_dec", context = "seqED" },
+  { addr = "$B4EB", name = "writer_slot_inc", context = "seqED" },
+  { addr = "$B506", name = "writer_slot_dec", context = "seqED" },
+  { addr = "$B521", name = "writer_slot_set", context = "seqED" },
+  { addr = "$B550", name = "writer_duration_inc", context = "seqED" },
+  { addr = "$B573", name = "writer_duration_dec", context = "seqED" },
+  { addr = "$B5C0", name = "writer_seqED_jmp_to_paint", context = "seqED" },
+  { addr = "$B5C3", name = "writer_seqED_pattern_to_screen", context = "seqED" },
+  { addr = "$B5EB", name = "writer_seqED_screen_to_pattern", context = "seqED" },
+  { addr = "$B607", name = "writer_seqED_pattern_copy_v3", context = "seqED" },
+  { addr = "$B623", name = "writer_seqED_jmp_screen_to_pat", context = "seqED" },
+  { addr = "$B626", name = "writer_seqED_flag_byte_merge", context = "seqED" },
+  { addr = "$B660", name = "writer_seqED_pat_base_high", context = "seqED" },
   # sidTAB writers
   { addr = "$C146", name = "writer_sidtab_toggle",      context = "sidTAB" },
   { addr = "$C15F", name = "writer_sidtab_digit",       context = "sidTAB" },
@@ -6202,6 +6273,7 @@ targets = [
   { addr = "$C36A", name = "writer_sidtab_inst_row",    context = "sidTAB" },
   { addr = "$C406", name = "writer_sidtab_cbm_shift_b", context = "sidTAB" },
   { addr = "$C4FA", name = "writer_disk_filename",      context = "sidTAB" },
+  { addr = "$C2D8", name = "sidTAB_C2D8_dispatch_body", context = "sidTAB" },
   # seqLIST writers
   { addr = "$E149", name = "writer_seqlist_advance",    context = "seqLIST" },
   { addr = "$E211", name = "writer_seqlist_digit",      context = "seqLIST" },
@@ -6211,6 +6283,9 @@ targets = [
   { addr = "$E444", name = "writer_seqlist_row_insert", context = "seqLIST" },
   { addr = "$E52C", name = "writer_seqlist_dec",        context = "seqLIST" },
   { addr = "$E53E", name = "writer_seqlist_inc",        context = "seqLIST" },
+  { addr = "$E357", name = "seqLIST_writer_super_arg_dispatch", context = "seqLIST" },
+  { addr = "$E4CF", name = "seqlist_row_clone_setup", context = "seqLIST" },
+  { addr = "$E4FD", name = "seqlist_row_insert_setup", context = "seqLIST" },
 ]
 
 [smc_dispatch."$0BB2"]
@@ -6241,20 +6316,6 @@ targets = [
     { addr = "$B36B", name = "step_cursor_inc_wrap", context = "step_cursor +1 mod $20 ($B227 arm)" },
     { addr = "$B380", name = "step_cursor_dec_wrap", context = "step_cursor -1 ($B234 arm)" },
 ]
-
-[smc_dispatch."$D400"]
-description = """save_encoder_jp_chain inner-loop call — operand patched \
-per pattern-row encode iteration at $1026/$1033 to walk the JP chain \
-across pattern body bytes. Lives at $D400 (RAM-under-IO band)."""
-patch_sources = ["$1026", "$1033"]
-targets = []  # walker addresses computed at runtime
-
-[smc_dispatch."$D40B"]
-description = """Second save_encoder JP-chain walker call — companion \
-to $D400, patched per iteration at $106F/$1072. Same walker semantics, \
-separate dispatch site for the second JP-chain leg."""
-patch_sources = ["$106F", "$1072"]
-targets = []  # walker addresses computed at runtime
 
 [smc_dispatch."$D780"]
 description = """SMC-JMP selecting the configurable emitter's post-write \
@@ -6344,11 +6405,11 @@ patch_sources = ["$1792", "$17A3"]
 candidate_opcodes = ["SBC"]
 
 # Filter output scaling — NOP passes the saturated accumulator straight
-# to SID_FC_HI; ASL doubles it. Set once at startup from V3-osc entropy.
+# to SID_FC_HI; ASL doubles it. Set once at startup by SID model.
 [smc_opcode."$10D4"]
 description = """ASL <-> NOP: filter cutoff output scaling (SID#1). \
 $151D stores $EA (NOP, pass-through, max cutoff $02) or leaves $0A \
-(ASL, doubles to max $04). Chosen at startup by raster_sync_random."""
+(ASL, doubles to max $04). Chosen at startup by sid_model_detect."""
 patch_sources = ["$151D"]
 candidate_opcodes = ["NOP"]
 

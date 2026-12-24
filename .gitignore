@@ -2,15 +2,13 @@ __pycache__/
 *.pyc
 *.pyo
 
-# Intermediate build artefact: build/cmp_facts.json.
 build/
 
 # Kick Assembler symbol file, emitted next to the source by `make
 # roundtrip`.
 *.sym
 
-# Produced by `make fetch-static` (delegates to `docker build`).
-# Not committed; fetched from upstream at build time.
+# Fetched from upstream by `make fetch-static` and `make sweep`.
 artefacts/defmon-static.bin
 artefacts/defmon-withtunes.d64
 artefacts/defmon-20201008.zip
@@ -18,3 +16,6 @@ artefacts/defmon-20201008.zip
 /.fixturecache/
 /artefacts/defmon-20201008.d64
 /artefacts/defmon-*.prg
+
+.coverage
+.agent-tmp/

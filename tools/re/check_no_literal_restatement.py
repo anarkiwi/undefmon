@@ -25,82 +25,237 @@ import sys
 from pathlib import Path
 
 from tools.re.dasm6502 import fmt_operand
+from tools.re.dasm6502 import operand_bytes
+from tools.re.decoder import straight_line
 from tools.re.emit_defmon_source import (
-    EQUATE_LABELS,
-    HW_LABELS,
-    LOAD_ADDR,
-    END_ADDR_EXCL,
-    SEED_LANDMARKS,
-    classify,
-    expand_code_starts,
     extract_annotation_labels,
+    image_labels,
     load_annotations,
-    load_code_starts,
-    load_ghidra_labels,
+    load_image,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BIN = REPO_ROOT / "artefacts" / "defmon-static.bin"
 ANNOTATIONS = REPO_ROOT / "tools" / "re" / "annotations.toml"
 ENTRYPOINTS = REPO_ROOT / "trace" / "entrypoints.json"
-GHIDRA = REPO_ROOT / "artefacts" / "ghidra"
 
 # Action verbs that re-narrate what an instruction does. Listed in
 # multiple inflections; lowercased before lookup.
 LITERAL_VERBS = {
-    "copies", "copy", "copying",
-    "reads", "read", "reading",
-    "writes", "write", "writing",
-    "loads", "load", "loading",
-    "stores", "store", "storing",
-    "calls", "call", "calling",
-    "jsr", "jsrs",
-    "jumps", "jump", "jumping",
-    "jmp", "jmps",
-    "branches", "branch", "branching",
-    "bcc", "bcs", "beq", "bne", "bmi", "bpl", "bvc", "bvs",
-    "increments", "increment", "incrementing", "inc", "incs",
-    "decrements", "decrement", "decrementing", "dec", "decs",
-    "saves", "save", "saving",
-    "restores", "restore", "restoring",
-    "pushes", "push", "pushing",
-    "pops", "pop", "popping",
-    "transfers", "transfer", "transferring",
-    "shifts", "shift", "shifting",
-    "compares", "compare", "comparing",
-    "ands", "ors", "eors", "anding", "oring", "eoring",
+    "copies",
+    "copy",
+    "copying",
+    "reads",
+    "read",
+    "reading",
+    "writes",
+    "write",
+    "writing",
+    "loads",
+    "load",
+    "loading",
+    "stores",
+    "store",
+    "storing",
+    "calls",
+    "call",
+    "calling",
+    "jsr",
+    "jsrs",
+    "jumps",
+    "jump",
+    "jumping",
+    "jmp",
+    "jmps",
+    "branches",
+    "branch",
+    "branching",
+    "bcc",
+    "bcs",
+    "beq",
+    "bne",
+    "bmi",
+    "bpl",
+    "bvc",
+    "bvs",
+    "increments",
+    "increment",
+    "incrementing",
+    "inc",
+    "incs",
+    "decrements",
+    "decrement",
+    "decrementing",
+    "dec",
+    "decs",
+    "saves",
+    "save",
+    "saving",
+    "restores",
+    "restore",
+    "restoring",
+    "pushes",
+    "push",
+    "pushing",
+    "pops",
+    "pop",
+    "popping",
+    "transfers",
+    "transfer",
+    "transferring",
+    "shifts",
+    "shift",
+    "shifting",
+    "compares",
+    "compare",
+    "comparing",
+    "ands",
+    "ors",
+    "eors",
+    "anding",
+    "oring",
+    "eoring",
     "falls",
-    "exits", "exit", "returns", "return", "returning",
-    "lda", "ldx", "ldy", "sta", "stx", "sty",
-    "adc", "sbc", "cmp", "cpx", "cpy",
-    "tay", "tax", "tya", "txa", "tsx", "txs",
-    "pha", "pla", "php", "plp",
-    "clc", "sec", "cli", "sei",
-    "asl", "lsr", "rol", "ror", "bit",
-    "rts", "rti",
+    "exits",
+    "exit",
+    "returns",
+    "return",
+    "returning",
+    "lda",
+    "ldx",
+    "ldy",
+    "sta",
+    "stx",
+    "sty",
+    "adc",
+    "sbc",
+    "cmp",
+    "cpx",
+    "cpy",
+    "tay",
+    "tax",
+    "tya",
+    "txa",
+    "tsx",
+    "txs",
+    "pha",
+    "pla",
+    "php",
+    "plp",
+    "clc",
+    "sec",
+    "cli",
+    "sei",
+    "asl",
+    "lsr",
+    "rol",
+    "ror",
+    "bit",
+    "rts",
+    "rti",
 }
 
 # Generic glue / structural words that appear in any prose. A
 # restatement sentence is allowed to use these freely.
 GLUE_WORDS = {
-    "the", "a", "an", "of", "to", "from", "into", "via", "with", "in",
-    "at", "on", "off", "and", "or", "then", "next", "first", "last",
-    "for", "by", "this", "that", "is", "are", "was", "were", "be",
-    "been", "being", "it", "its", "them", "their", "these", "those",
-    "as", "so", "out", "up", "down", "through",
-    "x", "y", "z", "s",
-    "lo", "hi", "lo/hi",
-    "p1", "p2", "ptr",
-    "carry", "flag", "byte", "bytes", "word", "value", "register",
-    "operand", "operands", "instruction", "instructions",
-    "code", "address", "addresses", "low", "high",
-    "block", "loop", "tail", "head", "start", "end", "row", "col",
-    "step", "stride", "pair", "page", "frame",
-    "no", "yes", "true", "false",
-    "n", "m", "k",
-    "all", "each", "every", "any", "some",
-    "result", "results",
-    "current", "previous", "next-",
+    "the",
+    "a",
+    "an",
+    "of",
+    "to",
+    "from",
+    "into",
+    "via",
+    "with",
+    "in",
+    "at",
+    "on",
+    "off",
+    "and",
+    "or",
+    "then",
+    "next",
+    "first",
+    "last",
+    "for",
+    "by",
+    "this",
+    "that",
+    "is",
+    "are",
+    "was",
+    "were",
+    "be",
+    "been",
+    "being",
+    "it",
+    "its",
+    "them",
+    "their",
+    "these",
+    "those",
+    "as",
+    "so",
+    "out",
+    "up",
+    "down",
+    "through",
+    "x",
+    "y",
+    "z",
+    "s",
+    "lo",
+    "hi",
+    "lo/hi",
+    "p1",
+    "p2",
+    "ptr",
+    "carry",
+    "flag",
+    "byte",
+    "bytes",
+    "word",
+    "value",
+    "register",
+    "operand",
+    "operands",
+    "instruction",
+    "instructions",
+    "code",
+    "address",
+    "addresses",
+    "low",
+    "high",
+    "block",
+    "loop",
+    "tail",
+    "head",
+    "start",
+    "end",
+    "row",
+    "col",
+    "step",
+    "stride",
+    "pair",
+    "page",
+    "frame",
+    "no",
+    "yes",
+    "true",
+    "false",
+    "n",
+    "m",
+    "k",
+    "all",
+    "each",
+    "every",
+    "any",
+    "some",
+    "result",
+    "results",
+    "current",
+    "previous",
+    "next-",
 }
 
 # Tokens that indicate the sentence is doing more than restatement —
@@ -161,7 +316,7 @@ def _strip_sequence_blocks(text: str) -> str:
         m = re.search(r"\bSequence:\s*$", line)
         if m:
             # Keep the prose before "Sequence:", drop the marker.
-            kept = line[:m.start()].rstrip()
+            kept = line[: m.start()].rstrip()
             if kept:
                 out.append(kept)
             i += 1
@@ -187,32 +342,20 @@ def _split_sentences(text: str) -> list[str]:
     """Split text into sentences. Same heuristic as _strip_forward_refs:
     only split when sentence-end is followed by a capital letter, so
     abbreviations like e.g./i.e. don't cleave a sentence mid-word."""
-    return [s.strip() for s
-            in re.split(r"(?<=[.!?])\s+(?=[A-Z])", text.strip())
-            if s.strip()]
-
-
-def _walk_linear_block(instr_at, mem, start_pc, max_instrs=128):
-    pcs: list[int] = []
-    pc = start_pc
-    while pc in instr_at and len(pcs) < max_instrs:
-        pcs.append(pc)
-        _, _, n = instr_at[pc]
-        op = mem[pc]
-        if op in (0x60, 0x40, 0x4C, 0x6C, 0x00):  # RTS RTI JMP BRK
-            break
-        pc += n
-    return pcs
+    return [
+        s.strip()
+        for s in re.split(r"(?<=[.!?])\s+(?=[A-Z])", text.strip())
+        if s.strip()
+    ]
 
 
 def _function_operand_labels(instr_at, mem, labels, addr) -> set[str]:
     """All operand-target labels referenced in the function's linear
     block. Includes JSR/JMP/branch targets and absolute memory operands."""
     out: set[str] = set()
-    for pc in _walk_linear_block(instr_at, mem, addr):
+    for pc in straight_line(mem, instr_at, addr, 128):
         _, mode, n = instr_at[pc]
-        p1 = mem[pc + 1] if n >= 2 else 0
-        p2 = mem[pc + 2] if n >= 3 else 0
+        p1, p2 = operand_bytes(mem, pc, n)
         _, tgt = fmt_operand(mode, p1, p2, pc, labels)
         if tgt is not None and tgt in labels:
             out.add(labels[tgt])
@@ -221,13 +364,13 @@ def _function_operand_labels(instr_at, mem, labels, addr) -> set[str]:
 
 def classify_sentence(sentence: str, in_func: set[str]) -> str | None:
     """Classify a sentence:
-        "pure"  — every token is a literal-verb / in-function-label /
-                  arrow / glue. No content indicators. Strong delete
-                  candidate.
-        "heavy" — sentence has ≥3 literal verbs AND ≥2 in-function
-                  labels — dominated by restatement even though some
-                  content tokens may also be present. Worth a triage.
-        None    — content-bearing prose.
+    "pure"  — every token is a literal-verb / in-function-label /
+              arrow / glue. No content indicators. Strong delete
+              candidate.
+    "heavy" — sentence has ≥3 literal verbs AND ≥2 in-function
+              labels — dominated by restatement even though some
+              content tokens may also be present. Worth a triage.
+    None    — content-bearing prose.
     """
     text = _ARROW_RE.sub(" ", sentence)
     words = re.findall(r"[A-Za-z_][A-Za-z0-9_/+\-]*", text)
@@ -261,37 +404,25 @@ def classify_sentence(sentence: str, in_func: set[str]) -> str | None:
     return None
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--fail", action="store_true",
-                    help="Exit 1 if any sentences flagged.")
-    ap.add_argument("--show", type=int, default=20,
-                    help="Show N flagged functions (default 20).")
-    ap.add_argument("--all", action="store_true",
-                    help="Show all flagged functions (overrides --show).")
-    args = ap.parse_args()
+    ap.add_argument(
+        "--fail", action="store_true", help="Exit 1 if any sentences flagged."
+    )
+    ap.add_argument(
+        "--show", type=int, default=20, help="Show N flagged functions (default 20)."
+    )
+    ap.add_argument(
+        "--all",
+        action="store_true",
+        help="Show all flagged functions (overrides --show).",
+    )
+    args = ap.parse_args(argv)
 
-    mem = BIN.read_bytes()
-    if len(mem) < END_ADDR_EXCL:
-        print(f"check_no_literal_restatement: image too short ({len(mem)} bytes)",
-              file=sys.stderr)
-        return 2
-
-    code_starts = load_code_starts(ENTRYPOINTS)
-    code_starts.update(SEED_LANDMARKS.keys())
-    expanded = expand_code_starts(mem, code_starts, LOAD_ADDR, END_ADDR_EXCL)
-    instr_at, _ = classify(mem, expanded, LOAD_ADDR, END_ADDR_EXCL)
+    mem, instr_at, _ = load_image(BIN, ENTRYPOINTS)
 
     annotations = load_annotations(ANNOTATIONS)
-    labels: dict[int, str] = {}
-    labels.update(SEED_LANDMARKS)
-    labels.update(EQUATE_LABELS)
-    for addr, name in HW_LABELS.items():
-        labels.setdefault(addr, name)
-    sym_path = GHIDRA / "symbols.json"
-    if sym_path.is_file():
-        for addr, name in load_ghidra_labels(sym_path).items():
-            labels.setdefault(addr, name)
+    labels = image_labels()
     for addr, name in extract_annotation_labels(annotations).items():
         labels[addr] = name
 
@@ -312,8 +443,10 @@ def main() -> int:
             if kind:
                 flagged.append((kind, addr, ann.get("name", "?"), s))
 
-    print(f"check_no_literal_restatement: scanned {func_count} function "
-          f"annotations / {sent_total} sentences in `notes`.")
+    print(
+        f"check_no_literal_restatement: scanned {func_count} function "
+        f"annotations / {sent_total} sentences in `notes`."
+    )
     if not flagged:
         print("OK — no literal-restatement sentences detected.")
         return 0
@@ -322,11 +455,15 @@ def main() -> int:
     heavy_count = sum(1 for k, *_ in flagged if k == "heavy")
     pure_funcs = len({a for k, a, *_ in flagged if k == "pure"})
     heavy_funcs = len({a for k, a, *_ in flagged if k == "heavy"})
-    print(f"flagged: {pure_count} pure-restatement ({pure_funcs} functions), "
-          f"{heavy_count} heavy-restatement ({heavy_funcs} functions).")
+    print(
+        f"flagged: {pure_count} pure-restatement ({pure_funcs} functions), "
+        f"{heavy_count} heavy-restatement ({heavy_funcs} functions)."
+    )
     show = len(flagged) if args.all else args.show
-    for kind, label in (("pure", "pure-restatement"),
-                        ("heavy", "heavy-restatement (mixed)")):
+    for kind, label in (
+        ("pure", "pure-restatement"),
+        ("heavy", "heavy-restatement (mixed)"),
+    ):
         bucket = [(a, n, s) for k, a, n, s in flagged if k == kind]
         if not bucket:
             continue
@@ -341,8 +478,10 @@ def main() -> int:
             if len(sents) > 2:
                 print(f"    ... +{len(sents) - 2} more")
         if len(by_addr) > show:
-            print(f"  ... +{len(by_addr) - show} more functions "
-                  f"(rerun with --all to see them).")
+            print(
+                f"  ... +{len(by_addr) - show} more functions "
+                f"(rerun with --all to see them)."
+            )
 
     if args.fail:
         return 1

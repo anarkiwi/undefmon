@@ -57,8 +57,8 @@ class TestBucketing(unittest.TestCase):
         self.assertEqual(res["bucket"][0x8575], "smc_io_band")
 
     def test_label_suffixed_addresses_parse(self):
-        self.assertEqual(U._parse("$14EB groove_song_position"), 0x14EB)
-        self.assertEqual(U._parse("$0826"), 0x0826)
+        self.assertEqual(U.parse_address("$14EB groove_song_position"), 0x14EB)
+        self.assertEqual(U.parse_address("$0826"), 0x0826)
 
 
 class TestRealCallgraphSmoke(unittest.TestCase):

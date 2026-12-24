@@ -21,10 +21,8 @@ import sys
 from pathlib import Path
 
 from tools.re.emit_defmon_source import (
-    EQUATE_LABELS,
-    HW_LABELS,
-    SEED_LANDMARKS,
     extract_annotation_labels,
+    image_labels,
     load_annotations,
 )
 
@@ -54,17 +52,21 @@ def parse_count(callers: str) -> int | None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--annotations", type=Path, default=ANNOTATIONS)
     ap.add_argument("--callgraph", type=Path, default=CALLGRAPH)
     ap.add_argument("--max-show", type=int, default=40)
     args = ap.parse_args(argv)
 
     if not args.callgraph.is_file():
-        print(f"callgraph_check: {args.callgraph} not found; "
-              f"run `make callgraph` first.", file=sys.stderr)
-        return 0  # soft-skip — don't block verify if artefact missing
+        print(
+            f"callgraph_check: {args.callgraph} not found; "
+            f"run `make callgraph` first.",
+            file=sys.stderr,
+        )
+        return 2
 
     graph = json.loads(args.callgraph.read_text())
     code_in_index: dict[int, int] = {}
@@ -77,12 +79,7 @@ def main(argv: list[str] | None = None) -> int:
         fall_through_index[addr] = info.get("source", "")
 
     annotations = load_annotations(args.annotations)
-    labels: dict[int, str] = dict(SEED_LANDMARKS)
-    labels.update(EQUATE_LABELS)
-    for addr, name in HW_LABELS.items():
-        labels.setdefault(addr, name)
-    for addr, name in extract_annotation_labels(annotations).items():
-        labels.setdefault(addr, name)
+    labels = extract_annotation_labels(annotations) | image_labels()
 
     mismatches: list[tuple[int, str, int, int, str]] = []
     overrides: list[tuple[int, str, str]] = []
@@ -114,17 +111,23 @@ def main(argv: list[str] | None = None) -> int:
             mismatches.append((addr, name, claimed, actual, note))
 
     n_ann = len(annotations)
-    n_with_callers = sum(1 for b in annotations.values()
-                         if isinstance(b.get("callers"), str)
-                         and b.get("callers"))
-    print(f"callgraph_check: {checked}/{n_with_callers} `callers` strings "
-          f"have a parseable leading count "
-          f"(of {n_ann} annotations); {len(overrides)} carry "
-          f"`derived_override`.")
+    n_with_callers = sum(
+        1
+        for b in annotations.values()
+        if isinstance(b.get("callers"), str) and b.get("callers")
+    )
+    print(
+        f"callgraph_check: {checked}/{n_with_callers} `callers` strings "
+        f"have a parseable leading count "
+        f"(of {n_ann} annotations); {len(overrides)} carry "
+        f"`derived_override`."
+    )
 
     if not mismatches:
-        print("callgraph_check: OK — all checked counts agree with graph "
-              "(or carry `derived_override`).")
+        print(
+            "callgraph_check: OK — all checked counts agree with graph "
+            "(or carry `derived_override`)."
+        )
         if overrides:
             print(f"\n  derived_override entries ({len(overrides)}):")
             for addr, name, reason in overrides:
@@ -133,14 +136,18 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"     ${addr:04X}  {tag:<32}  {snippet}")
         return 0
 
-    print(f"\ncallgraph_check: FAIL — {len(mismatches)} hand-written "
-          f"`callers` counts disagree with build/callgraph.json:")
-    for addr, name, claimed, actual, note in mismatches[:args.max_show]:
+    print(
+        f"\ncallgraph_check: FAIL — {len(mismatches)} hand-written "
+        f"`callers` counts disagree with build/callgraph.json:"
+    )
+    for addr, name, claimed, actual, note in mismatches[: args.max_show]:
         tag = name or "—"
         delta = actual - claimed
         sign = "+" if delta > 0 else ""
-        line = (f"     ${addr:04X}  {tag:<32}  hand={claimed:>3}  "
-                f"graph={actual:>3}  ({sign}{delta})")
+        line = (
+            f"     ${addr:04X}  {tag:<32}  hand={claimed:>3}  "
+            f"graph={actual:>3}  ({sign}{delta})"
+        )
         if note:
             line += f"  {note}"
         print(line)
@@ -148,11 +155,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"     ... +{len(mismatches) - args.max_show} more")
     print()
     print("Each mismatch needs one of:")
-    print("  (a) delete the hand-written `callers` so the graph-derived "
-          "value emits (works when the graph is right and the prose stale).")
-    print("  (b) set `derived_override = \"<reason>\"` on the entry "
-          "(works when the graph genuinely can't model the inbound — "
-          "SMC-patched JMP source, jump-table indirect, computed JMP).")
+    print(
+        "  (a) delete the hand-written `callers` so the graph-derived "
+        "value emits (works when the graph is right and the prose stale)."
+    )
+    print(
+        '  (b) set `derived_override = "<reason>"` on the entry '
+        "(works when the graph genuinely can't model the inbound — "
+        "SMC-patched JMP source, jump-table indirect, computed JMP)."
+    )
     print("  (c) fix the graph (4b.2 jump_table / 4b.3 smc_patches hints).")
     return 1
 

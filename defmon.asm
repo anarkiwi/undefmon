@@ -204,27 +204,22 @@
 // canonical target label (or the `<region> + $offset` fallback when
 // the target lands mid-region) and the EOL comment is past-tense
 // readable prose describing what condition brought control here. The
-// prose is auto-derived from cmp_facts — a CFG-walked dataflow
-// summary of each branch's lhs/rhs and the most recent flag-setting
-// op. Example shapes:
+// prose comes from the data flow behind the flag each branch tests.
+// Example shapes:
 //
 //     bne  main_loop_close    ; ui_mode was not UI_MODE_SEQED?
 //     beq  l_2                ; kbd_decoded_key was $6F?
-//     bpl  l_1                ; $05 walked back 1 and had bit 7 clear?
+//     bpl  l_1                ; (X − 1) had bit 7 clear?
+//     bcc  l_3                ; zp_ptr1_lo + $07 did not carry?
 //
-// The "walked back N" / "stepped N" form collapses a uniform chain of
-// INX/INY/INC (stepped) or DEX/DEY/DEC (walked back) atoms before a
-// BPL/BMI on lhs-zero. Heterogeneous chains keep the literal
-// `((src + 1) − 1) + 1 …` transcription.
+// A register letter stands for a value the loop around the branch steps,
+// or one the caller passes in. "always taken" and "never taken" mark a
+// test of constants no store changes.
 //
 // When the source variable has no symbolic name but falls inside a
-// [function]-annotated block, the slug renders as
+// [function]-annotated block, it renders as
 // `<block_name>_$<offset_hex>` instead of raw `$XXXX`, telling the
 // reader WHERE in the program the SMC slot lives.
-//
-// Per-instance pre-comments above each step-idiom branch lay these
-// pieces out vertically so the reader can see the source / step count
-// / branch test side-by-side without parsing the slug.
 //
 // ──────────────────────────────────────────────────────────────────────
 
@@ -424,7 +419,7 @@ freq_hi:             .byte 0    // +$0F  FREQ hi immediate operand
 
 // ──────────────────────────────────────────────────────────────────────
 // STRUCT EQUATES — element/container sizes + field offsets for
-//   typed data segments (see Ghidra segments.json). Used by the
+//   typed data segments (see tools/re/memory.toml). Used by the
 //   operand resolver to render addresses inside these segments as
 //   `<segment> + <container_idx>*<C>_size + <element_idx>*<E>_size
 //   + <E>_<field>` expressions; the equates below close those.
@@ -540,9 +535,8 @@ freq_hi:             .byte 0    // +$0F  FREQ hi immediate operand
 .label SCREEN_RAM_END           = $07FF
 
 // ── BOOT + MAIN LOOP + NMI PLAYER ($0800-$0FFF) ────────────────────────
-.label cold_boot_origin         = $0800
 .label cold_boot_prelude_midbyte = $080D
-//   notes: At cold_boot_prelude_midbyte sits the $9B operand of A←$9B at cold_boot_origin (VIC-blank loader). Also the SYS target of the original packed PRG's BASIC-2061 stub (the packed loader's stage-1 decompressor lives at cold_boot_prelude_midbyte after the BASIC line terminators). Once decompression completes the packed loader JMPs to the unpacked image's cold_boot_origin entry — so the address has two distinct meanings: packed-PRG decompressor entry vs static-image mid-instruction.
+//   notes: Also the address the packed PRG's BASIC stub starts, where its decompressor sits before the image is unpacked over it.
 .label post_load_startup        = $0889
 //   code edges:          none
 //   apparent (from data): $D8FC in load_decoder_tail_jump
@@ -1275,8 +1269,8 @@ freq_hi:             .byte 0    // +$0F  FREQ hi immediate operand
 //   notes: Y→cursor_walk_y_delta_smc + write cursor_walk_x_offset_smc patches the X/Y deltas before the walk loop fires.
 .label cursor_walk_x_offset_smc = $B347
 .label cursor_walk_y_delta_smc  = $B348
-.label orphan_dead_writer_arm   = $B413
-//   notes: X←super_arg / →orphan_dead_writer_arm when zero; checks super-arg, then walks ($02) pointer offset and emits bytes.
+.label writer_duration_flags    = $B572
+.label writer_duration_pad      = $B595
 .label field_writer_band_end_b5ff = $B5FF
 .label seqED_writer_state_b696  = $B696
 .label seqED_arm_dispatch_lut   = $B9D4
@@ -1513,8 +1507,6 @@ freq_hi:             .byte 0    // +$0F  FREQ hi immediate operand
 //     System address (CIA2 SFR), but called out because defMON's use is specifically the ScannerBoy sync protocol, not the more common joystick read.
 .label CIA2_DDRA                = $DD02
 .label CIA2_DDRB                = $DD03
-//   code edges:          none
-//   apparent (from data): $0813 in cold_boot_prelude_midbyte
 .label CIA2_TA_LO               = $DD04
 .label CIA2_TA_HI               = $DD05
 .label CIA2_TB_LO               = $DD06
@@ -1602,16 +1594,40 @@ freq_hi:             .byte 0    // +$0F  FREQ hi immediate operand
 
         *=$0800
 
-        .byte $A2, $FF, $9A, $78, $20, $3F, $0A, $A9, $8E, $20, $D2, $FF, $A9, $9B, $8D, $11    // $0800
-        .byte $D0, $A9, $FF, $8D, $03, $DD, $20, $C5, $0C, $20, $78, $0A, $AD, $01, $DC, $C9    // $0810
-        .byte $EF, $D0, $03, $20, $23, $74    // $0820
+
+// ──────────────────────────────────────────────────────────────────────
+// $0800  cold_boot_origin
+// ──────────────────────────────────────────────────────────────────────
+// Cold start: sets up the stack, vectors, screen and playback state, then falls through to post_load_init_decoder.
+//
+//   callers:             1 code sites: $D92F
+//
+//   Static PRG load address and the unpacked program's entry point. Holding SPACE while it starts opens the disk menu first.
+cold_boot_origin: {
+                           ldx  #$FF    // $0800
+                           txs    // $0802
+                           sei    // $0803
+                           jsr  vic_cia_quiesce    // $0804
+                           lda  #$8E    // $0807
+                           jsr  KERNAL_CHROUT    // $0809
+                           lda  #$9B    // $080C  ; ← cold_boot_prelude_midbyte
+                           sta  VIC_CR1    // $080E  ; VIC_CR1 := RST8, ECM off, text, DEN, 25 rows, yscroll=3
+                           lda  #$FF    // $0811
+                           sta  CIA2_DDRB    // $0813
+                           jsr  stop_playback    // $0816
+                           jsr  irq_banking_setup    // $0819
+                           lda  CIA1_PRB    // $081C
+                           cmp  #$EF    // $081F
+                           bne  post_load_init_decoder    // $0821  CIA1_PRB was not $EF?
+                           jsr  save_ui_entry    // $0823
+}
 
 // ──────────────────────────────────────────────────────────────────────
 // $0826  post_load_init_decoder
 // ──────────────────────────────────────────────────────────────────────
 // Post-LOAD init and decoder entry point.
 //
-//   callers:             1 code sites: $76DB
+//   callers:             2 code sites: $0821, $76DB
 //
 //   NOT just a state-reset.
 //
@@ -1631,7 +1647,7 @@ post_load_init_decoder: {
                            lda  #SID_VIEW_2    // $0830
 l_1:                       sta  cursor_state_cluster,x    // $0832
                            dex    // $0835
-                           bpl  l_1    // $0836  $05 walked back 1 and had bit 7 clear?
+                           bpl  l_1    // $0836  (X − 1) had bit 7 clear?
                            sta  sid_chip_view    // $0838
                            jsr  sid2_chipview_voice_mute_apply    // $083B
                            lda  #SID_VIEW_1    // $083E
@@ -1724,8 +1740,6 @@ editor_frame_barrier: {
                            beq  editor_frame_barrier    // $08AC  editor_busy_wait_counter was zero?
                            lda  border_color_state_a    // $08AE
                            sta  VIC_BORDER    // $08B1
-// ──── SMC-patched JSR (targets uncatalogued) ────
-//   Patched at: $D92F
                            jsr  statusline_tick    // $08B4
                            lda  super_cmd_extra    // $08B7
                            beq  l_1    // $08BA  super_cmd_extra was zero?
@@ -1864,7 +1878,7 @@ mode_dispatch: {
 //     case UI_MODE_SEQED          → $094A
 //     case UI_MODE_SEQLIST        → $0954
 //     case UI_MODE_SIDTAB         → $095E
-//     default                   → $0964
+//     default                     → mode_dispatch_4
                            cmp  #UI_MODE_DISK    // $093C
                            bne  l_1    // $093E  ui_mode was not UI_MODE_DISK?
                            jsr  secondary_disk_mode_handler    // $0940
@@ -1943,7 +1957,7 @@ l_5:                       cmp  #$30    // $09BF
                            clc    // $09CF
                            adc  voice_selector_lut_v4,x    // $09D0
                            cmp  voice_selector    // $09D3
-                           bne  l_8    // $09D6  A was not voice_selector?
+                           bne  l_8    // $09D6  ((main_loop_tail_$56 & $07) + voice_selector_lut_v4,X) was not voice_selector?
                            jmp  main_loop_close    // $09D8
 l_6:                       cmp  #$24    // $09DB
                            bne  l_7    // $09DD  kbd_modifiers was not $24?
@@ -2045,7 +2059,7 @@ vic_cia_quiesce_body: {
 // ──────────────────────────────────────────────────────────────────────
 // IRQ/banking setup called by disk_menu_return_handler in the LOAD chain.
 //
-//   callers:             4 code sites: $7423 save_ui_entry, $7455, $76D8, $7880
+//   callers:             5 code sites: $0819, $7423 save_ui_entry, $7455, $76D8, $7880
 //   registers clobbered: A
 //
 //   IRQ-off; CIA timer setup; $01=#$35 banks KERNAL ROM OUT (exposes RAM-under-I/O at ram_under_io-ram_under_io_end for the decoder); NMI vector → nmi_irq_entry; return.
@@ -2186,7 +2200,7 @@ nmi_irq_entry: {
                            sta  nmi_sid2_silence_cont + $04    // $0AED
                            stx  nmi_sid2_silence_cont + $06    // $0AF0
                            sty  nmi_sid2_silence_cont + $08    // $0AF3
-                           lda  #$00    // $0AF6  ; ← playback_state
+                           lda  #PLAYBACK_OFF    // $0AF6  ; ← playback_state
                            beq  nmi_sid2_silence_count    // $0AF8  playback_state was PLAYBACK_OFF?
                            lda  #$02    // $0AFA  ; ← nmi_playback_gate_smc
                            sta  VIC_BORDER    // $0AFC
@@ -2251,13 +2265,13 @@ nmi_post_player_tail: {
                            clc    // $0B59
                            adc  #$01    // $0B5A
                            cmp  sub_frame_count    // $0B5C
-                           bne  l_1    // $0B5F  A was not sub_frame_count?
+                           bne  l_1    // $0B5F  (sub_frame_phase + $01) was not sub_frame_count?
 //     read current_arranger_row / compare =$FF → →nmi_post_player_tail when zero.
                            lda  #$00    // $0B61
 l_1:                       sta  sub_frame_phase    // $0B63
                            lda  current_arranger_row    // $0B66
                            cmp  #$FF    // $0B69  ; ← (SMC operand at $0B6A, no name)
-                           beq  l_2    // $0B6B  current_arranger_row was $FF?
+                           beq  l_2    // $0B6B  current_arranger_row was nmi_post_player_tail_$1A?
 //     X←v0_row_timer / →skip when positive.
                            ldx  v0_row_timer    // $0B6D
                            bpl  l_2    // $0B70  v0_row_timer had bit 7 clear?
@@ -2531,9 +2545,6 @@ super_cmd_load_fallthrough: {
                            sta  super_arg_slot_r    // $0C45
                            lda  super_cmd_save_slot_c,x    // $0C48
                            sta  super_arg_slot_q    // $0C4B
-// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
-//   Patched at: $D95B
-//   LDA writer-source inconclusive (register-sourced or chained — curate me)
                            lda  super_cmd_save_slot_d,x    // $0C4E
                            sta  super_arg_slot_swr_hi    // $0C51
                            lda  super_cmd_save_slot_e,x    // $0C54
@@ -2580,9 +2591,6 @@ l_2:                       cmp  #$04    // $0C6F
 //
 //   Reached only via ui_mode_to_slot_idx fall-through when ui_mode is not UI_MODE_SEQED / UI_MODE_SEQLIST / UI_MODE_SIDTAB — a should-never-happen panic. Three border-color INCs per iteration produce a fast colour-cycle on screen until reset. Only reference is the panic_color_loop JMP panic_color_loop self-jump — no external entry points. The cold-boot path always passes A=UI_MODE_SEQED through ui_mode_to_slot_idx's first arm, so this panic is unreachable from a clean boot.
 panic_color_loop: {
-// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
-//   Patched at: $D974
-//   INC writer-source inconclusive (register-sourced or chained — curate me)
                            inc  VIC_BORDER    // $0C76
                            jmp  panic_color_loop    // $0C79
         .byte $60    // $0C7C
@@ -2613,15 +2621,10 @@ sid_silence_and_reinit: {
                            lda  #$00    // $0C96
 l_1:                       sta  save_encode_clear_dedup.SID_V1_FREQ_LO,x    // $0C98
                            ldy  stereo_enable    // $0C9B
-// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
-//   Patched at: $D983
-//   BEQ writer-source inconclusive (register-sourced or chained — curate me)
-// ──── SMC-patched branch — static target is the unpatched default ────
-//   Patched at: $D983
                            beq  l_3    // $0C9E  stereo_enable was STEREO_OFF?
 l_2:                       sta  sid2_base_default,x    // $0CA0
 l_3:                       dex    // $0CA3
-                           bpl  l_1    // $0CA4  $11 walked back 1 and had bit 7 clear?
+                           bpl  l_1    // $0CA4  (X − 1) had bit 7 clear?
                            lda  #$08    // $0CA6
                            sta  SID_V1_CTRL    // $0CA8  ; SID_V1_CTRL := wave off TEST
                            sta  save_encode_clear_dedup.SID_V2_CTRL    // $0CAB
@@ -2647,9 +2650,6 @@ l_4:                       rts    // $0CC4
 //   Zero playback_state (player tick-enable flag) and CIA2_PRB (CIA2 user-port byte = ScannerBoy sync output).
 stop_playback: {
                            lda  #PLAYBACK_OFF    // $0CC5
-// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
-//   Patched at: $D992
-//   STA writer-source inconclusive (register-sourced or chained — curate me)
                            sta  playback_state    // $0CC7
                            lda  #$00    // $0CCA
                            sta  CIA2_PRB    // $0CCC
@@ -2736,7 +2736,7 @@ playhead_follows_cursor: {
                            ldx  sid2_frame_state_slot    // $0CF6
 l_1:                       dex    // $0CF9
                            cpx  ui_mode_mirror    // $0CFA
-                           beq  l_2    // $0CFD
+                           beq  l_2    // $0CFD  ((current_arranger_row or sid2_frame_state_slot) − 1) was ui_mode_mirror?
                            lda  v0_row_timer    // $0CFF
                            bpl  l_2    // $0D02  v0_row_timer had bit 7 clear?
                            stx  ui_mode_mirror    // $0D04
@@ -2746,9 +2746,6 @@ l_2:                       lda  ui_state_716e    // $0D0A
                            lda  v0_row_timer    // $0D0F
                            bne  l_5    // $0D12  v0_row_timer was non-zero?
                            jsr  seqLIST_step_auto_advance    // $0D14
-// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
-//   Patched at: $D9BC
-//   LDX writer-source inconclusive (register-sourced or chained — curate me)
                            ldx  current_arranger_row    // $0D17
                            lda  sid_chip_view    // $0D1A
                            beq  l_3    // $0D1D  sid_chip_view was SID_VIEW_1?
@@ -2781,7 +2778,7 @@ speedadj_bump_up: {
                            clc    // $0D3C
                            adc  cia2_timer_lo    // $0D3D
 l_1:                       sta  cia2_timer_lo    // $0D40
-                           bcc  speedadj_writeback_tail    // $0D43
+                           bcc  speedadj_writeback_tail    // $0D43  ($01 or $80) + cia2_timer_lo did not carry?
                            inc  cia2_timer_hi    // $0D45
                            jmp  speedadj_writeback_tail    // $0D48
 }
@@ -2800,7 +2797,7 @@ speedadj_bump_down: {
                            sec    // $0D51
                            sbc  #$FF    // $0D52  ; ← (SMC operand at $0D53, no name)
                            sta  cia2_timer_lo    // $0D54
-                           bcs  speedadj_writeback_tail    // $0D57  (cia2_timer_lo − $FF) shifted-out bit was 1?
+                           bcs  speedadj_writeback_tail    // $0D57  cia2_timer_lo − speedadj_bump_down_$8 did not borrow?
                            dec  cia2_timer_hi    // $0D59
                            jmp  speedadj_writeback_tail    // $0D5C
 }
@@ -2817,11 +2814,6 @@ speedadj_shift_left: {
                            sec    // $0D5F
 l_1:                       rol  cia2_timer_lo    // $0D60
                            rol  cia2_timer_hi    // $0D63
-// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
-//   Patched at: $D971
-//   JMP writer-source inconclusive (register-sourced or chained — curate me)
-// ──── SMC-patched JMP (targets uncatalogued) ────
-//   Patched at: $D971
                            jmp  speedadj_writeback_tail    // $0D66
 }
 
@@ -2873,15 +2865,12 @@ speedadj_preset_loader: {
                            txa    // $0D7B
 l_1:                       iny    // $0D7C
                            lsr    // $0D7D
-                           bcc  l_1    // $0D7E
+                           bcc  l_1    // $0D7E  (A & $01) was zero?
                            lda  speedadj_preset_timer_lo_lut,y    // $0D80
                            sta  cia2_timer_lo    // $0D83
                            lda  speedadj_preset_timer_hi_lut,y    // $0D86
                            sta  cia2_timer_hi    // $0D89
                            ldy  #$F9    // $0D8C
-// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
-//   Patched at: $D980
-//   CPY writer-source inconclusive (register-sourced or chained — curate me)
 l_2:                       cpy  VIC_RASTER    // $0D8E
                            bne  l_2    // $0D91  $F9 was not VIC_RASTER?
                            iny    // $0D93
@@ -2985,7 +2974,7 @@ speedadj_status_repaint: {
 l_1:                       lda  kbd_scan_modifier_operand_bytes,x    // $0DF2
                            jsr  statusline_print_char    // $0DF5
                            dex    // $0DF8
-                           bpl  l_1    // $0DF9  statusline_print_char->X walked back 1 and had bit 7 clear?
+                           bpl  l_1    // $0DF9  (statusline_print_char->X − 1) had bit 7 clear?
                            ldx  sub_frame_count    // $0DFB
                            lda  hex_digit_lo_lut,x    // $0DFE
                            jmp  statusline_print_char    // $0E01
@@ -3039,9 +3028,6 @@ l_1:                       pla    // $0E27
                            beq  l_2    // $0E28  A was zero?
                            lda  #$02    // $0E2A
 l_2:                       sta  COLOR_RAM,x    // $0E2C
-// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
-//   Patched at: $D955
-//   STA writer-source inconclusive (register-sourced or chained — curate me)
                            sta  COLOR_RAM + $01,x    // $0E2F
                            sta  COLOR_RAM + $02,x    // $0E32
                            sta  COLOR_RAM + $03,x    // $0E35
@@ -3082,11 +3068,6 @@ l_1:                       lda  CIA1_PRB    // $0E4C
                            cmp  CIA1_PRB    // $0E4F
                            bne  l_1    // $0E52  CIA1_PRB was not CIA1_PRB?
                            cmp  #$FF    // $0E54
-// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
-//   Patched at: $D96E
-//   BNE writer-source inconclusive (register-sourced or chained — curate me)
-// ──── SMC-patched branch — static target is the unpatched default ────
-//   Patched at: $D96E
                            bne  l_3    // $0E56  CIA1_PRB was not $FF?
 l_2:                       lda  #$01    // $0E58
                            sta  kbd_debounce_counter    // $0E5A
@@ -3103,12 +3084,7 @@ l_4:                       lda  CIA1_PRB    // $0E73
                            cmp  CIA1_PRB    // $0E76
                            bne  l_4    // $0E79  CIA1_PRB was not CIA1_PRB?
                            cmp  #$FF    // $0E7B
-// ──── SMC-patched branch — static target is the unpatched default ────
-//   Patched at: $D97D
                            bne  l_2    // $0E7D  CIA1_PRB was not $FF?
-// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
-//   Patched at: $D97D
-//   LDA writer-source inconclusive (register-sourced or chained — curate me)
                            lda  kbd_decoded_key    // $0E7F
                            sta  kbd_decoded_key_prev    // $0E82
                            lda  kbd_modifiers    // $0E85
@@ -3126,7 +3102,7 @@ l_6:                       lda  CIA1_PRB    // $0E97
                            sec    // $0EA4
                            rol  kbd_scan + $4C    // $0EA5
 l_7:                       dex    // $0EA8
-                           bpl  l_5    // $0EA9  $07 walked back 1 and had bit 7 clear?
+                           bpl  l_5    // $0EA9  (X − 1) had bit 7 clear?
                            ldx  #$00    // $0EAB
                            stx  kbd_modifiers    // $0EAD
                            stx  kbd_voice_mute    // $0EB0
@@ -3141,18 +3117,13 @@ l_8:                       lda  CIA1_PRB    // $0EB8
                            sta  kbd_scan + $89    // $0EC6
                            ldy  #$3F    // $0EC9
 l_9:                       cpy  #$FF    // $0ECB
-// ──── SMC-patched branch — static target is the unpatched default ────
-//   Patched at: $D99B
-                           beq  kbd_scan_inner_continue.l_1    // $0ECD  ($3F − 1) was $FF?
-// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
-//   Patched at: $D99B
-//   LDX writer-source inconclusive (register-sourced or chained — curate me)
+                           beq  kbd_scan_inner_continue.l_1    // $0ECD  Y was $FF?
                            ldx  #$FF    // $0ECF  ; ← (SMC operand at $0ED0, no name)
                            lda  kbd_matrix_mirror,x    // $0ED1
                            inc  kbd_scan + $89    // $0ED4
                            ldx  #$07    // $0ED7
 l_10:                      ror    // $0ED9
-                           bcs  kbd_scan_inner_continue.l_2    // $0EDA
+                           bcs  kbd_scan_inner_continue.l_2    // $0EDA  (A & $01) was non-zero?
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -3166,8 +3137,8 @@ l_10:                      ror    // $0ED9
 kbd_scan_inner_continue: {
                            dey    // $0EDC
                            dex    // $0EDD
-                           bpl  kbd_scan.l_10    // $0EDE  $07 walked back 1 and had bit 7 clear?
-                           bmi  kbd_scan.l_9    // $0EE0  $07 walked back 1 and had bit 7 set?
+                           bpl  kbd_scan.l_10    // $0EDE  (X − 1) had bit 7 clear?
+                           bmi  kbd_scan.l_9    // $0EE0  (X − 1) had bit 7 set?
 l_1:                       jsr  modifier_extract    // $0EE2
                            lda  #KEY_NONE    // $0EE5
                            sta  kbd_decoded_key    // $0EE7
@@ -3177,9 +3148,6 @@ l_2:                       sta  kbd_scan_inner_continue + $1A    // $0EEB
                            cmp  #$FF    // $0EF1
                            bne  l_3    // $0EF3  kbd_scancode_lut,Y was not $FF?
                            lda  #KEY_NONE    // $0EF5  ; ← (SMC operand at $0EF6, no name)
-// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
-//   Patched at: $D9B6
-//   JMP can flip to: JSR
                            jmp  kbd_scan_inner_continue    // $0EF7
 l_3:                       sta  kbd_decoded_key    // $0EFA
                            jsr  modifier_extract    // $0EFD
@@ -3232,9 +3200,6 @@ l_2:                       ldy  #$0C    // $0F18
 //
 //   Resets the keyboard-state retry counter at kbd_debounce_counter to 2. Reached by →retry_counter_reload when zero from kbd_scan_samemod_branch (the retry-budget-exhausted branch of kbd_dead_trampoline's dead path).
 retry_counter_reload: {
-// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
-//   Patched at: $D952
-//   LDY can flip to: JSR
                            ldy  #$02    // $0F1E
 l_1:                       sty  kbd_debounce_counter    // $0F20
                            rts    // $0F23
@@ -3260,15 +3225,12 @@ l_2:                       cmp  #KEY_CRSRLR    // $0F24
 modifier_extract: {
                            lda  kbd_matrix_mirror + $06    // $0F32
                            and  #$80    // $0F35
-                           beq  l_1    // $0F37  (paint_selection_glyph_write_$1C & $80) was zero?
+                           beq  l_1    // $0F37  paint_selection_glyph_write_$1C had bit 7 clear?
                            lda  kbd_modifiers    // $0F39
                            ora  #$10    // $0F3C
                            sta  kbd_modifiers    // $0F3E
 l_1:                       lda  kbd_matrix_row1    // $0F41
                            and  #$10    // $0F44
-// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
-//   Patched at: $D96B
-//   ORA can flip to: JSR
                            ora  kbd_modifiers    // $0F46
                            sta  kbd_modifiers    // $0F49
                            lda  kbd_matrix_mirror    // $0F4C
@@ -3284,9 +3246,6 @@ l_1:                       lda  kbd_matrix_row1    // $0F41
                            beq  l_2    // $0F67  (paint_selection_glyph_write_$18 & $20) was zero?
                            lda  kbd_voice_mute    // $0F69
                            ora  #$01    // $0F6C
-// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
-//   Patched at: $D97A
-//   STA can flip to: BVC
                            sta  kbd_voice_mute    // $0F6E
 l_2:                       lda  kbd_matrix_row1    // $0F71
                            and  #$04    // $0F74
@@ -3537,8 +3496,8 @@ l_1:                       stx  save_encode_clear_dedup.SID_V3_PW_LO    // $1088
 //   step + direction (magnitude = row_byte & $7F; opcode flips ADC ↔ SBC).
 //
 //   The output written to SID_FC_HI passes through an optional NOP/ASL at
-//   filter_slide_output_opcode, patched once at startup by raster_sync_random
-//   from V3-osc entropy: NOP ($EA) = passthrough, ASL ($0A) = doubles cutoff.
+//   filter_slide_output_opcode, patched once at startup by sid_model_detect
+//   by SID model: NOP ($EA, 8580) = passthrough, ASL ($0A, 6581) = doubles cutoff.
 //   The companion threshold-reload immediate at
 //   filter_cutoff_slide_threshold_reload pairs with that opcode ($02 in the
 //   NOP path, $00 in the ASL path) so the saturation clamp lands at the same
@@ -3558,13 +3517,13 @@ filter_cutoff_slide_adc_opcode_smc: adc  #$00    // $10B8  ; ← filter_cutoff_s
 //   ADC can flip to: SBC
 //   ADC <-> SBC: hi-byte companion of $10B8, patched in the same pass ($1792 stores ADC, $17A3 stores SBC) so the 16-bit slide adds or subtracts consistently across both bytes.
 filter_cutoff_slide_adc_opcode_smc2: adc  #$00    // $10BF  ; ← filter_cutoff_slide_step_hi_smc
-                           bpl  l_1    // $10C1  ($00 + $00) had bit 7 clear?
+                           bpl  l_1    // $10C1  N was zero?
                            lda  filter_cutoff_slide_threshold_reload    // $10C3
 l_1:                       sta  filter_cutoff_slide_acc_hi    // $10C6
                            adc  #$00    // $10C9  ; ← filter_cutoff_slide_saturation_step
-                           bmi  l_2    // $10CB  (A + $00) had bit 7 set?
+                           bmi  l_2    // $10CB  ((A or filter_cutoff_slide_threshold_reload) + filter_cutoff_slide_saturation_step with carry) had bit 7 set?
                            cmp  #$02    // $10CD  ; ← filter_cutoff_slide_threshold_reload
-                           bcs  filter_slide_output_opcode    // $10CF  A was $02 or above?
+                           bcs  filter_slide_output_opcode    // $10CF  ((A or filter_cutoff_slide_threshold_reload) + filter_cutoff_slide_saturation_step with carry) was filter_cutoff_slide_threshold_reload or above?
 l_2:                       lda  filter_cutoff_slide_threshold_reload    // $10D1
 }
 
@@ -3573,17 +3532,17 @@ l_2:                       lda  filter_cutoff_slide_threshold_reload    // $10D1
 // ──────────────────────────────────────────────────────────────────────
 // single byte patched into the slide oscillator's output path between filter_slide_output_opcode write SID_FC_HI.
 //
-//   callers:             3 code sites: $10CF, $151D raster_sync_random_3, $81A8
+//   callers:             3 code sites: $10CF, $151D sid_model_detect_3, $81A8
 //   values:
 //     $0A = asl A (double; SID_FC_HI = saturated value <<1, max=$04)
 //     $EA = no-op (pass-through; SID_FC_HI = saturated accumulator value, max=$02)
 //
-//   Set once by raster_sync_random at slide_dec_lut_lo based on V3-osc bit 0.
+//   Set once by sid_model_detect at slide_dec_lut_lo: ASL on a 6581, NOP on an 8580.
 filter_slide_output_opcode: {
 // ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
 //   Patched at: $151D
 //   ASL can flip to: NOP
-//   ASL <-> NOP: filter cutoff output scaling (SID#1). $151D stores $EA (NOP, pass-through, max cutoff $02) or leaves $0A (ASL, doubles to max $04). Chosen at startup by raster_sync_random.
+//   ASL <-> NOP: filter cutoff output scaling (SID#1). $151D stores $EA (NOP, pass-through, max cutoff $02) or leaves $0A (ASL, doubles to max $04). Chosen at startup by sid_model_detect.
                            asl    // $10D4
                            sta  SID_FC_HI    // $10D5
 }
@@ -3616,7 +3575,7 @@ subframe_sentinel_opcode: {
 //
 //   Together with subframe_sentinel_opcode sentinel byte forms the in-line `A←$FF; →row_advance_band_v0 when positive` that gates the entire pattern-row advance phase. Normally subframe_sentinel_opcode = $A9 (A←$FF opcode) → A=$FF → →not when positive taken → falls through to silence_or_song_advance silence/end-of-song handler then arranger walk; sub-frame entry (player_sound_update) patches subframe_sentinel_opcode to $60 (return opcode) so the call player_play_body path RTSes here instead of advancing rows.
 row_advance_gate: {
-                           bpl  row_advance_band_v0    // $10DA  silence_or_endsong_flag had bit 7 clear?
+                           bpl  row_advance_band_v0    // $10DA  N was zero?
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -3650,7 +3609,7 @@ arranger_advance_song: {
                            lda  arranger_v2_sid1,y    // $10F1
                            beq  arranger_fall_through    // $10F4  arranger_v2_sid1,Y was zero?
                            cpy  groove_compare_slot    // $10F6
-                           beq  l_1    // $10F9  $FF was groove_compare_slot?
+                           beq  l_1    // $10F9  current_arranger_row was groove_compare_slot?
                            sty  groove_compare_slot    // $10FB
                            sta  groove_repeat_counter    // $10FE
                            jmp  arranger_fall_through    // $1101
@@ -3753,10 +3712,7 @@ row_advance_band_v0: {
 v0_row_ldy_smc:            ldy  #$FF    // $1149  ; ← v0_row_timer
 v0_row_advance_bmi:        bmi  row_read_body_v0    // $114B  v0_row_timer had bit 7 set?
                            dec  v0_row_timer    // $114D
-//   step-idiom: source = v0_row_timer  (= $114A)
-//               decremented 1× via DEX/DEY/DEC     ; final step @ $114D
-//               test     = BPL "had bit 7 clear?"
-                           bpl  row_advance_band_v1    // $1150  v0_row_timer walked back 1 and had bit 7 clear?
+                           bpl  row_advance_band_v1    // $1150  (v0_row_timer − 1) had bit 7 clear?
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -3891,7 +3847,7 @@ V0_row_read_tail: {
                            clc    // $11BE
                            adc  v0_freq_lookup_smc    // $11BF
                            sta  v0_freq_lookup_smc    // $11C2
-                           bcc  l_1    // $11C5  v0_freq_lookup_smc no carry
+                           bcc  l_1    // $11C5  ($01 + 3) + v0_freq_lookup_smc did not carry?
                            inc  v0_freq_lookup_smc_hi    // $11C7
 l_1:                       lda  #$0F    // $11CA
 }
@@ -3923,10 +3879,7 @@ row_advance_band_v1: {
                            lda  #$FF    // $11D1  ; ← v1_row_timer
                            bmi  row_read_body_v1    // $11D3  v1_row_timer had bit 7 set?
                            dec  v1_row_timer    // $11D5
-//   step-idiom: source = v1_row_timer  (= $11D2)
-//               decremented 1× via DEX/DEY/DEC     ; final step @ $11D5
-//               test     = BPL "had bit 7 clear?"
-                           bpl  row_advance_band_v2    // $11D8  v1_row_timer walked back 1 and had bit 7 clear?
+                           bpl  row_advance_band_v2    // $11D8  (v1_row_timer − 1) had bit 7 clear?
                            lda  player_state_120e    // $11DA
                            sta  row_read_body_v1 + $23    // $11DD
                            sta  row_read_body_v1 + $15    // $11E0
@@ -3997,7 +3950,7 @@ l_4:                       tya    // $1245
                            clc    // $1246
                            adc  player_state_120e    // $1247
                            sta  player_state_120e    // $124A
-                           bcc  l_5    // $124D  player_state_120e no carry
+                           bcc  l_5    // $124D  ($01 + 3) + player_state_120e did not carry?
                            inc  v0_player_state_120f    // $124F
 l_5:                       lda  #$0F    // $1252
 }
@@ -4029,10 +3982,7 @@ row_advance_band_v2: {
                            lda  #$FF    // $1259  ; ← v2_row_timer
                            bmi  row_read_body_v2    // $125B  v2_row_timer had bit 7 set?
                            dec  v2_row_timer    // $125D
-//   step-idiom: source = v2_row_timer  (= $125A)
-//               decremented 1× via DEX/DEY/DEC     ; final step @ $125D
-//               test     = BPL "had bit 7 clear?"
-                           bpl  sidtab_cascade_entry    // $1260  v2_row_timer walked back 1 and had bit 7 clear?
+                           bpl  sidtab_cascade_entry    // $1260  (v2_row_timer − 1) had bit 7 clear?
                            lda  v0_player_state_1296    // $1262
                            sta  row_read_body_v2 + $23    // $1265
                            sta  row_read_body_v2 + $15    // $1268
@@ -4103,7 +4053,7 @@ l_4:                       tya    // $12CD
                            clc    // $12CE
                            adc  v0_player_state_1296    // $12CF
                            sta  v0_player_state_1296    // $12D2
-                           bcc  l_5    // $12D5  v0_player_state_1296 no carry
+                           bcc  l_5    // $12D5  ($01 + 3) + v0_player_state_1296 did not carry?
                            inc  v0_player_state_1297    // $12D7
 l_5:                       lda  #$0F    // $12DA
 }
@@ -4425,7 +4375,7 @@ pitch_oscillator_voice_loop_body: {
 //     asl A / Y←A / →pitch_oscillator_voice_loop_body when positive (clamp-check).
                            asl    // $140E
                            tay    // $140F
-                           bpl  l_1    // $1410  (slide_mode_v0,X << 1) had bit 7 clear?
+                           bpl  l_1    // $1410  slide_mode_v0,X had bit 6 clear?
                            lda  voice_record_v0,x    // $1412
 //     A-=slide_dec_lut_lo,Y subtractive integration → pitch_oscillator_voice_loop_body merge.
                            sbc  slide_dec_lut_lo,y    // $1415
@@ -4540,7 +4490,7 @@ ps_sweep_anc_imm_smc: {
                            anc2 #$7F    // $149D
                            adc  pw_lo_patch_v0,x    // $149F
                            sta  pw_lo_patch_v0,x    // $14A2
-                           bcc  pitch_oscillator_loop_tail    // $14A5  pw_lo_patch_v0 no carry
+                           bcc  pitch_oscillator_loop_tail    // $14A5  (ps_depth_v0,X & $7F) + pw_lo_patch_v0,X with carry did not carry?
                            lda  pw_hi_patch_v0,x    // $14A7
                            cmp  #$0F    // $14AA
                            beq  ps_sweep_hi_clamp    // $14AC  pw_hi_patch_v0,X was $0F?
@@ -4605,7 +4555,7 @@ ps_sweep_sub_path: {
 PS_sweep_sbc_c_in_uncontrolled: {
                            sbc  ps_depth_v0,x    // $14D3
                            sta  pw_lo_patch_v0,x    // $14D6
-                           bcs  pitch_oscillator_loop_tail    // $14D9  ps_depth_v0 no borrow
+                           bcs  pitch_oscillator_loop_tail    // $14D9  pw_lo_patch_v0,X − ps_depth_v0,X with carry did not borrow?
                            lda  pw_hi_patch_v0,x    // $14DB
                            beq  ps_sweep_lo_clamp    // $14DE  pw_hi_patch_v0,X was zero?
                            dec  pw_hi_patch_v0,x    // $14E0
@@ -4614,7 +4564,7 @@ PS_sweep_sbc_c_in_uncontrolled: {
 // ──────────────────────────────────────────────────────────────────────
 // $14E3  pitch_oscillator_loop_tail
 // ──────────────────────────────────────────────────────────────────────
-// A←X (A := X = $62/$31/$00); SBX #$31 ($CB $31 — undocumented AXS opcode: X := (A and X) - #$31, sets carry as for sbc); →groove_song_position when negative if result negative (X went below $00 = wrapped from $00); else jump pitch_oscillator_voice_loop_body (re-enter loop with X = X - $31).
+// Steps X back by one voice record ($31) and loops: jump pitch_oscillator_voice_loop_body while the result is not negative, else →groove_song_position.
 //
 //   callers:             6 code sites: $1498, $14A5, $14B1, $14BF, $14CD, $14D9
 //
@@ -4633,7 +4583,7 @@ pitch_oscillator_loop_tail: {
 //   Subtracts the $31 per-voice record stride as the loop walks voices.
 pitch_oscillator_loop_tail_smc: {
                            axs  #$31    // $14E4
-                           bmi  pitch_oscillator_voice_loop_tail.groove_song_position    // $14E6  X had bit 7 set?
+                           bmi  pitch_oscillator_voice_loop_tail.groove_song_position    // $14E6  ((X & X) − 49) had bit 7 set?
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -4643,7 +4593,7 @@ pitch_oscillator_loop_tail_smc: {
 //
 //   code edges:          fall-through from $14E6 in pitch_oscillator_loop_tail_smc (2 bytes earlier)
 //
-//   After PS sweep / clamps / slide-accumulator commit, →groove_song_position when negative merges into a tail block at groove_song_position-raster_sync_random that decrements X (A←X/A-=$31/X←A) and jump pitch_oscillator_voice_loop_body to walk to the next voice (V2→V1→V0). Exits when X underflows after V0. Not a separate function — see pitch_slide_oscillator.
+//   After PS sweep / clamps / slide-accumulator commit, →groove_song_position when negative merges into a tail block at groove_song_position-sid_model_detect that decrements X (A←X/A-=$31/X←A) and jump pitch_oscillator_voice_loop_body to walk to the next voice (V2→V1→V0). Exits when X underflows after V0. Not a separate function — see pitch_slide_oscillator.
 pitch_oscillator_voice_loop_tail: {
                            jmp  pitch_oscillator_voice_loop_body    // $14E8
 groove_song_position:      rts    // $14EB
@@ -4651,15 +4601,15 @@ groove_song_position:      rts    // $14EB
 }
 
 // ──────────────────────────────────────────────────────────────────────
-// $14EE  raster_sync_random
+// $14EE  sid_model_detect
 // ──────────────────────────────────────────────────────────────────────
-// push flags/IRQ-off, busy-wait for raster line VIC_RASTER=$FC, then read SID#1 voice-3 oscillator output SID_OSC3 for entropy.
+// Tells a 6581 from an 8580 and scales the filter cutoff to suit it.
 //
 //   callers:             1 code sites: $1544
 //   registers clobbered: A
 //
-//   Reads bit 0 of the V3 oscillator entropy byte and uses it to randomly bias the cutoff-slide path. Bit 0 clear → filter_cutoff_slide_threshold_reload = $02 + filter_slide_output_opcode = $EA (NOP, output passes through). Bit 0 set → filter_cutoff_slide_threshold_reload = $00 + filter_slide_output_opcode = $0A (ASL A, doubles the cutoff-slide output). Called once from player_init_body; the patched bytes stay for the lifetime of the loaded tune. This is how defMON gets tune-startup-randomized swing without rerolling per frame.
-raster_sync_random: {
+//   With interrupts off, waits for raster line VIC_RASTER=$FC, restarts the voice-3 accumulator at full speed as a sawtooth and reads SID_OSC3 a fixed number of cycles later; the two chips differ in bit 0. A 6581 reads 1: filter_cutoff_slide_threshold_reload = $00 + filter_slide_output_opcode = $0A (ASL A, doubles the cutoff-slide output). An 8580 reads 0: filter_cutoff_slide_threshold_reload = $02 + filter_slide_output_opcode = $EA (NOP, output passes through). Called once from player_init_body; the patched bytes stay for the lifetime of the loaded tune.
+sid_model_detect: {
                            php    // $14EE
                            sei    // $14EF
                            lda  #$FC    // $14F0
@@ -4673,11 +4623,11 @@ l_1:                       cmp  VIC_RASTER    // $14F2
                            sta  SID_V3_CTRL    // $1504  ; SID_V3_CTRL := SAW
                            lda  SID_OSC3    // $1507
                            lsr    // $150A
-                           bcc  l_2    // $150B  (SID_OSC3 >> 1) shifted-out bit was 0?
+                           bcc  l_2    // $150B  (SID_OSC3 & $01) was zero?
                            lda  #$00    // $150D
                            sta  filter_cutoff_slide_threshold_reload    // $150F
                            lda  #$0A    // $1512
-                           bne  l_3    // $1514  raster_sync_random_$25 was non-zero?
+                           bne  l_3    // $1514  always taken
 l_2:                       lda  #$02    // $1516
                            sta  filter_cutoff_slide_threshold_reload    // $1518
                            lda  #$EA    // $151B
@@ -4695,14 +4645,14 @@ l_3:                       sta  filter_slide_output_opcode    // $151D
 //   inputs:              A
 //   registers clobbered: A, X, Y
 //
-//   Clears all 24 SID #1 regs (SID_V1_FREQ_LO-SID_FILTER_RES) via the dey loop at player_init_body; zeros filter/slide globals filter_cutoff_acc_lo/filter_cutoff_slide_acc_hi/filter_cutoff_slide_accumulator/filter_cutoff_slide_acc_hi/filter_cutoff_slide_saturation_step/filter_resonance_routing/filter_volume_or_mode; JSRs raster_sync_random for raster sync + RNG. Then for each voice (X = $62, $31, $00) zeros per-voice runtime state (v0_sc1_row_idx/v0_sc2_row_idx sidcall row indices; pw_hi_patch_v0 SID-write patch slots; slide_mode_v0/ps_depth_v0 mode flags; current_note_v0 current note) and sets sidcall step counters v0_sc1_counter,X / v0_sc2_counter,X = SILENCE_FLAG_EOS so the cascade re-fetches a row on the first tick. Sets silence_or_endsong_flag = SILENCE_FLAG_QUIET (silence) so playback stays muted until the next pattern row promotes the voice.
+//   Clears all 24 SID #1 regs (SID_V1_FREQ_LO-SID_FILTER_RES) via the dey loop at player_init_body; zeros filter/slide globals filter_cutoff_acc_lo/filter_cutoff_slide_acc_hi/filter_cutoff_slide_accumulator/filter_cutoff_slide_acc_hi/filter_cutoff_slide_saturation_step/filter_resonance_routing/filter_volume_or_mode; JSRs sid_model_detect for the filter scaling. Then for each voice (X = $62, $31, $00) zeros per-voice runtime state (v0_sc1_row_idx/v0_sc2_row_idx sidcall row indices; pw_hi_patch_v0 SID-write patch slots; slide_mode_v0/ps_depth_v0 mode flags; current_note_v0 current note) and sets sidcall step counters v0_sc1_counter,X / v0_sc2_counter,X = SILENCE_FLAG_EOS so the cascade re-fetches a row on the first tick. Sets silence_or_endsong_flag = SILENCE_FLAG_QUIET (silence) so playback stays muted until the next pattern row promotes the voice.
 player_init_body: {
                            sta  current_arranger_row    // $1522
                            ldy  #$17    // $1525
                            lda  #$00    // $1527
 l_1:                       sta  save_encode_clear_dedup.SID_V1_FREQ_LO,y    // $1529
                            dey    // $152C
-                           bpl  l_1    // $152D  $17 walked back 1 and had bit 7 clear?
+                           bpl  l_1    // $152D  (Y − 1) had bit 7 clear?
                            sta  filter_cutoff_acc_lo    // $152F
                            sta  filter_cutoff_slide_acc_hi    // $1532
                            sta  filter_cutoff_slide_step_lo_smc    // $1535
@@ -4710,7 +4660,7 @@ l_1:                       sta  save_encode_clear_dedup.SID_V1_FREQ_LO,y    // $
                            sta  filter_cutoff_slide_saturation_step    // $153B
                            sta  filter_resonance_routing    // $153E
                            sta  filter_volume_or_mode    // $1541
-                           jsr  raster_sync_random    // $1544
+                           jsr  sid_model_detect    // $1544
                            ldx  #$62    // $1547
 l_2:                       lda  #$00    // $1549
                            sta  v0_sc1_row_idx,x    // $154B
@@ -4737,7 +4687,7 @@ l_2:                       lda  #$00    // $1549
 //   Same $31 stride-subtract semantics.
 pitch_oscillator_anc_smc_mirror: {
                            axs  #$31    // $156E
-                           bpl  player_init_body.l_2    // $1570  X had bit 7 clear?
+                           bpl  player_init_body.l_2    // $1570  (($FF & X) − 49) had bit 7 clear?
                            lda  #SILENCE_FLAG_QUIET    // $1572
                            sta  silence_or_endsong_flag    // $1574
                            rts    // $1577
@@ -4809,11 +4759,11 @@ sidtab_row_apply: {
                            beq  sidtab_row_apply_tr_tail.l_3    // $16B6  (zp_sidtab_row_lo),Y was zero?
                            asl    // $16B8
                            sta  zp_scratch_96    // $16B9
-                           bpl  l_1    // $16BB  (zp_sidtab_row_lo),Y had bit 7 clear?
+                           bpl  l_1    // $16BB  (zp_sidtab_row_lo),Y had bit 6 clear?
                            iny    // $16BD
                            lda  (zp_sidtab_row_lo),y    // $16BE
                            sta  v0_sid_patch_c,x    // $16C0
-l_1:                       bcc  l_2    // $16C3  (zp_sidtab_row_lo),Y shifted-out bit was 0?
+l_1:                       bcc  l_2    // $16C3  (zp_sidtab_row_lo),Y had bit 7 clear?
                            iny    // $16C5
                            lda  (zp_sidtab_row_lo),y    // $16C6
                            sta  v0_sid_patch_d,x    // $16C8
@@ -4879,14 +4829,14 @@ l_3:                       iny    // $1712
                            beq  pitch_lut_tail_smc.l_4    // $1715  (zp_sidtab_row_lo),Y was zero?
                            asl    // $1717
                            sta  zp_scratch_96    // $1718
-                           bcc  l_4    // $171A  (zp_sidtab_row_lo),Y shifted-out bit was 0?
+                           bcc  l_4    // $171A  (zp_sidtab_row_lo),Y had bit 7 clear?
                            iny    // $171C
                            lda  (zp_sidtab_row_lo),y    // $171D
                            sta  ps_depth_v0,x    // $171F
 l_4:                       lda  zp_scratch_96    // $1722
                            beq  pitch_lut_tail_smc.l_4    // $1724  zp_scratch_96 was zero?
                            and  #$80    // $1726
-                           beq  pitch_lut_tail_smc    // $1728  (zp_scratch_96 & $80) was zero?
+                           beq  pitch_lut_tail_smc    // $1728  zp_scratch_96 had bit 7 clear?
                            iny    // $172A
                            lda  (zp_sidtab_row_lo),y    // $172B
                            beq  l_5    // $172D  (zp_sidtab_row_lo),Y was zero?
@@ -4914,7 +4864,7 @@ pitch_lut_tail_smc: {
                            lax  zp_scratch_96    // $174E
                            beq  l_4    // $1750  zp_scratch_96 was zero?
                            and  #$40    // $1752
-                           beq  l_1    // $1754  (zp_scratch_96 & $40) was zero?
+                           beq  l_1    // $1754  zp_scratch_96 had bit 6 clear?
                            iny    // $1756
                            lda  (zp_sidtab_row_lo),y    // $1757
                            sta  filter_volume_or_mode    // $1759
@@ -4939,7 +4889,7 @@ l_2:                       txa    // $1767
                            sta  filter_cutoff_slide_step_hi_smc    // $177F
                            rts    // $1782
 l_3:                       asl    // $1783
-                           bmi  l_5    // $1784  (zp_sidtab_row_lo),Y had bit 7 set?
+                           bmi  l_5    // $1784  (zp_sidtab_row_lo),Y had bit 6 set?
                            stx  filter_cutoff_slide_step_lo_smc    // $1786
                            lsr    // $1789
                            sta  filter_cutoff_slide_step_hi_smc    // $178A
@@ -5735,7 +5685,7 @@ screen_ram_zero_fill: {
                            sta  SCREEN_RAM_P3,x    // $7405
                            sta  SCREEN_RAM_P4,x    // $7408
                            dex    // $740B
-                           bne  stereo_state_band_end    // $740C  ($00 − 1) was non-zero?
+                           bne  stereo_state_band_end    // $740C  (X − 1) was non-zero?
                            rts    // $740E
         .byte $A9, $00    // $740F
 }
@@ -5757,7 +5707,7 @@ l_1:                       sta  COLOR_RAM,x    // $7413
                            sta  COLOR_RAM + $200,x    // $7419
                            sta  COLOR_RAM + $300,x    // $741C
                            dex    // $741F
-                           bne  l_1    // $7420  ($00 − 1) was non-zero?
+                           bne  l_1    // $7420  (X − 1) was non-zero?
                            rts    // $7422
 }
 
@@ -5766,7 +5716,7 @@ l_1:                       sta  COLOR_RAM,x    // $7413
 // ──────────────────────────────────────────────────────────────────────
 // Save/disk-menu UI entry.
 //
-//   callers:             1 code sites: $8244 shift_x_disk_menu_chord
+//   callers:             2 code sites: $0823, $8244 shift_x_disk_menu_chord
 //
 //   Sets up screen, calls IEC quiesce (iec_bus_quiesce), then enters the disk_menu_input_loop which runs nested under the main loop.
 save_ui_entry: {
@@ -5842,15 +5792,15 @@ l_1:                       lda  #$00    // $7476
                            ldx  #$12    // $7478
 l_2:                       sta  VEC_IRQ_HI,x    // $747A
                            dex    // $747D
-                           bne  l_2    // $747E  ($12 − 1) was non-zero?
+                           bne  l_2    // $747E  (X − 1) was non-zero?
                            lda  disk_clear_loop_smc    // $7480
                            clc    // $7483
                            adc  #$28    // $7484
                            sta  disk_clear_loop_smc    // $7486
-                           bcc  l_3    // $7489  (disk_clear_loop_smc + $28) shifted-out bit was 0?
+                           bcc  l_3    // $7489  disk_clear_loop_smc + $28 did not carry?
                            inc  disk_clear_loop_smc + $01    // $748B
 l_3:                       dey    // $748E
-                           bne  l_1    // $748F  ($19 − 1) was non-zero?
+                           bne  l_1    // $748F  (Y − 1) was non-zero?
                            lda  #$01    // $7491
                            sta  dir_paint_name_col_smc    // $7493
                            lda  #$13    // $7496
@@ -5998,14 +5948,14 @@ dir_line_advance: {
                            clc    // $7538
                            adc  #$28    // $7539
                            sta  dir_paint_name_col_smc    // $753B
-                           bcc  l_1    // $753E  (dir_paint_name_col_smc + $28) shifted-out bit was 0?
+                           bcc  l_1    // $753E  dir_paint_name_col_smc + $28 did not carry?
                            lda  dir_paint_name_col_smc_hi    // $7540
                            inc  dir_paint_name_col_smc_hi    // $7543
 l_1:                       lda  dir_paint_blocks_col_smc    // $7546
                            clc    // $7549
                            adc  #$28    // $754A
                            sta  dir_paint_blocks_col_smc    // $754C
-                           bcc  l_2    // $754F  (dir_paint_blocks_col_smc + $28) shifted-out bit was 0?
+                           bcc  l_2    // $754F  dir_paint_blocks_col_smc + $28 did not carry?
                            lda  dir_paint_blocks_col_smc_hi    // $7551
                            inc  dir_paint_blocks_col_smc_hi    // $7554
 l_2:                       jsr  dir_paint_reset_cell    // $7557
@@ -6084,7 +6034,7 @@ l_1:                       ldx  #$0D    // $758D
 l_2:                       lda  disk_confirm_prompt_template,x    // $758F
                            sta  screen_ram + $3C3,x    // $7592
                            dex    // $7595
-                           bpl  l_2    // $7596  $0D walked back 1 and had bit 7 clear?
+                           bpl  l_2    // $7596  (X − 1) had bit 7 clear?
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -6252,7 +6202,7 @@ disk_menu_kbd_scan: {
                            lda  kbd_decoded_key    // $761F
                            ldx  kbd_modifiers    // $7622
                            cpx  #$00    // $7625
-                           bne  disk_menu_shift_dispatch    // $7627  kbd_modifiers was not $00?
+                           bne  disk_menu_shift_dispatch    // $7627  kbd_modifiers was non-zero?
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -6268,7 +6218,7 @@ disk_menu_prev_drive_arm: {
 //     case KEY_COMMA              → $762D
 //     case KEY_PERIOD             → $763E
 //     case KEY_SPACE              → $7647
-//     default                   → $764A
+//     default                     → disk_menu_refresh_arm_1
                            cmp  #KEY_COMMA    // $7629
                            bne  disk_menu_next_drive_arm    // $762B  kbd_decoded_key was not KEY_COMMA?
                            dec  cbm_drive_num    // $762D
@@ -6340,7 +6290,7 @@ l_3:                       lda  zp_ptr1_lo    // $766C
                            clc    // $766E
                            adc  #$28    // $766F
                            sta  zp_ptr1_lo    // $7671
-                           bcc  disk_menu_input_wait    // $7673  (zp_ptr1_lo + $28) shifted-out bit was 0?
+                           bcc  disk_menu_input_wait    // $7673  zp_ptr1_lo + $28 did not carry?
                            inc  zp_ptr1_hi    // $7675
                            lda  zp_ptr1_hi    // $7677
                            cmp  #$08    // $7679
@@ -6368,7 +6318,7 @@ l_1:                       lda  zp_ptr1_lo    // $768E
                            sec    // $7690
                            sbc  #$28    // $7691
                            sta  zp_ptr1_lo    // $7693
-                           bcc  l_2    // $7695  (zp_ptr1_lo − $28) shifted-out bit was 0?
+                           bcc  l_2    // $7695  zp_ptr1_lo − $28 borrowed?
                            jmp  disk_menu_input_wait    // $7697
 l_2:                       dec  zp_ptr1_hi    // $769A
                            lda  zp_ptr1_hi    // $769C
@@ -6547,19 +6497,19 @@ disk_menu_drive_info_paint: {
 l_1:                       lda  disk_title_bar_template,x    // $77AD
                            sta  screen_ram,x    // $77B0
                            dex    // $77B3
-                           bpl  l_1    // $77B4  $19 walked back 1 and had bit 7 clear?
+                           bpl  l_1    // $77B4  (X − 1) had bit 7 clear?
                            ldx  #$0B    // $77B6
 l_2:                       lda  disk_subtitle_template,x    // $77B8
                            sta  SCREEN_RAM_ROW2_COL16,x    // $77BB
                            dex    // $77BE
-                           bpl  l_2    // $77BF  $0B walked back 1 and had bit 7 clear?
+                           bpl  l_2    // $77BF  (X − 1) had bit 7 clear?
                            lda  stereo_enable    // $77C1
                            beq  disk_menu_save_banner_dismiss    // $77C4  stereo_enable was STEREO_OFF?
                            ldx  #$23    // $77C6
 l_3:                       lda  disk_subtitle_template + $0C,x    // $77C8
                            sta  screen_ram_row03,x    // $77CB
                            dex    // $77CE
-                           bpl  l_3    // $77CF  $23 walked back 1 and had bit 7 clear?
+                           bpl  l_3    // $77CF  (X − 1) had bit 7 clear?
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -6585,7 +6535,7 @@ l_2:                       ldx  #$1D    // $77E9
 l_3:                       lda  disk_subtitle_template + $30,x    // $77EB
                            sta  screen_ram_row05,x    // $77EE
                            dex    // $77F1
-                           bpl  l_3    // $77F2  $1D walked back 1 and had bit 7 clear?
+                           bpl  l_3    // $77F2  (X − 1) had bit 7 clear?
 l_4:                       jsr  kbd_scan    // $77F4
                            cmp  #KEY_NONE    // $77F7
                            bne  l_4    // $77F9  kbd_scan->A was not $FF?
@@ -6804,7 +6754,7 @@ l_2:                       cmp  VIC_RASTER    // $78FB
                            lda  kbd_decoded_key    // $790F
                            ldx  kbd_modifiers    // $7912
                            cpx  #$00    // $7915
-                           beq  l_3    // $7917  kbd_modifiers was $00?
+                           beq  l_3    // $7917  kbd_modifiers was zero?
                            jmp  l_7    // $7919
 l_3:                       cmp  #KEY_RETURN    // $791C
                            beq  l_8    // $791E  kbd_decoded_key was KEY_RETURN?
@@ -6813,7 +6763,7 @@ l_3:                       cmp  #KEY_RETURN    // $791C
                            jmp  disk_menu_exit_arm    // $7924
 l_4:                       ldx  save_name_buf_len    // $7927
                            cpx  #$FF    // $792A  ; ← save_overwrite_state
-                           beq  l_5    // $792C  save_name_buf_len was $FF?
+                           beq  l_5    // $792C  save_name_buf_len was save_overwrite_state?
                            cmp  #KEY_INSTDEL    // $792E
                            bne  l_5    // $7930  kbd_decoded_key was not KEY_INSTDEL?
                            dex    // $7932
@@ -6822,15 +6772,15 @@ l_4:                       ldx  save_name_buf_len    // $7927
                            sta  SCREEN_RAM_ROW0_COL1,x    // $7938
                            sta  save_name_buf_marker,x    // $793B
 l_5:                       cpx  filename_prompt_row_smc    // $793E
-                           beq  l_7    // $7941  save_name_buf_len was filename_prompt_row_smc?
+                           beq  l_7    // $7941  (save_name_buf_len or (save_name_buf_len − 1)) was filename_prompt_row_smc?
                            cmp  #$1F    // $7943
-                           bcs  l_6    // $7945
+                           bcs  l_6    // $7945  (kbd_decoded_key or $A0) was $1F or above?
                            sta  SCREEN_RAM_ROW0_COL1,x    // $7947
                            ora  #$40    // $794A
                            sta  save_name_buf_marker,x    // $794C
                            inc  save_name_buf_len    // $794F
 l_6:                       cmp  #$3F    // $7952
-                           bcs  l_7    // $7954  A was $3F or above?
+                           bcs  l_7    // $7954  (kbd_decoded_key or $A0 or ((kbd_decoded_key or $A0) | $40)) was $3F or above?
                            sta  SCREEN_RAM_ROW0_COL1,x    // $7956
                            sta  save_name_buf_marker,x    // $7959
                            inc  save_name_buf_len    // $795C
@@ -7171,7 +7121,7 @@ l_1:                       sta  CIA2_PRA    // $7F8F
                            sta  CIA2_PRA    // $7FF5
                            stx  CIA2_PRA    // $7FF8
                            dey    // $7FFB
-                           bne  l_1    // $7FFC  ($00 − 1) was non-zero?
+                           bne  l_1    // $7FFC  (Y − 1) was non-zero?
                            lda  #$C7    // $7FFE
 }
 
@@ -7485,7 +7435,7 @@ global_pre_dispatch_nomod_arm: {
                            ldx  kbd_modifiers    // $814D
                            ldy  kbd_decoded_key    // $8150
                            cpx  #$00    // $8153
-                           beq  l_1    // $8155  kbd_modifiers was $00?
+                           beq  l_1    // $8155  kbd_modifiers was zero?
                            jmp  global_shift_modifier_arm    // $8157
 l_1:                       cpy  #KEY_F1    // $815A
                            bne  global_pre_dispatch_barekey_cascade.l_4    // $815C  kbd_decoded_key was not KEY_F1?
@@ -7505,7 +7455,7 @@ global_pre_dispatch_barekey_cascade: {
 //     case UI_MODE_SEQED          → $8165
 //     case UI_MODE_SEQLIST        → $816F
 //     case UI_MODE_SIDTAB         → $8179
-//     default                   → $8181
+//     default                     → global_pre_dispatch_barekey_cascade_3
                            cmp  #UI_MODE_SEQED    // $8161
                            bne  l_1    // $8163  ui_mode was not UI_MODE_SEQED?
                            jsr  seqED_step_cursor_increment    // $8165
@@ -7566,7 +7516,7 @@ l_1:                       lda  #$00    // $81A0
                            sta  sub_frame_phase    // $81A2
 //     call statusline_clear (clear status buffer).
                            jsr  statusline_clear    // $81A5
-//     read filter_slide_output_opcode self-mod RNG byte: $EA → fall through to global_pre_dispatch_mode_post_tail. else (X,Y) := ($73,$71) / jump global_pre_dispatch_statusline_epilogue.
+//     read filter_slide_output_opcode self-mod SID-model byte: $EA → fall through to global_pre_dispatch_mode_post_tail. else (X,Y) := ($73,$71) / jump global_pre_dispatch_statusline_epilogue.
                            lda  filter_slide_output_opcode    // $81A8
                            cmp  #$EA    // $81AB
                            beq  l_2    // $81AD  filter_slide_output_opcode was $EA?
@@ -7685,7 +7635,7 @@ shift_x_disk_menu_chord: {
 //     case KEY_F3                 → $8268
 //     case KEY_F5                 → $8271
 //     case KEY_F7                 → $827A
-//     default                   → $827F
+//     default                     → shift_x_disk_menu_chord_5
 l_1:                       cpy  #KEY_F1    // $825B
                            bne  l_2    // $825D  kbd_decoded_key was not KEY_F1?
                            ldx  #$01    // $825F
@@ -7721,7 +7671,7 @@ cbm_only_modifier_arm: {
 //     case KEY_F3                 → $8293
 //     case KEY_F5                 → speedadj_cbm_f5_subframe_up
 //     case KEY_F7                 → speedadj_cbm_f7_shiftleft
-//     default                   → $82A6
+//     default                     → speedadj_cbm_f7_shiftleft_1
                            cpy  #KEY_F1    // $8286
                            bne  speedadj_cbm_f1_bumpup.l_1    // $8288  kbd_decoded_key was not KEY_F1?
                            lda  #$01    // $828A
@@ -7788,7 +7738,7 @@ cbm_shift_modifier_arm:    cpx  #$30    // $82A9
 //     case KEY_F3                 → $82BA
 //     case KEY_F5                 → speedadj_cbmshift_f5_subframe_dn
 //     case KEY_F7                 → speedadj_cbmshift_f7_shiftright
-//     default                   → supercmd_cbm_shift_fallthrough
+//     default                     → supercmd_cbm_shift_fallthrough
                            cpy  #KEY_F1    // $82AD
                            bne  speedadj_cbmshift_f1_bumpdown.l_1    // $82AF  kbd_decoded_key was not KEY_F1?
                            lda  #$01    // $82B1
@@ -7918,7 +7868,7 @@ l_6:                       cpx  #$14    // $8339
 //     case KEY_UP_ARROW           → $8348
 //     case KEY_PERIOD             → $834F
 //     case KEY_COMMA              → $8365
-//     default                   → $837A
+//     default                     → super_cmd_arg_prompt_1
                            cpy  #KEY_LEFTARROW    // $833D
                            bne  l_7    // $833F  kbd_decoded_key was not KEY_LEFTARROW?
                            jmp  stereo_enable_toggle    // $8341
@@ -7999,7 +7949,7 @@ statusline_clear: {
                            ldx  #$0D    // $8396
 l_1:                       sta  statusline_buffer,x    // $8398
                            dex    // $839B
-                           bpl  l_1    // $839C  $0D walked back 1 and had bit 7 clear?
+                           bpl  l_1    // $839C  (X − 1) had bit 7 clear?
                            pla    // $839E
                            tax    // $839F
                            pla    // $83A0
@@ -8093,7 +8043,7 @@ print_zstring_1:           lda  VEC_IRQ_HI,x    // $83ED
                            jsr  statusline_print_char    // $83F0
                            inx    // $83F3
                            cpx  #$FF    // $83F4  ; ← (SMC operand at $83F5, no name)
-                           bne  print_zstring_1    // $83F6  statusline_print_char->X was not $FF?
+                           bne  print_zstring_1    // $83F6  (statusline_print_char->X + 1) was not print_zstring_$13?
                            rts    // $83F8
 }
 
@@ -8124,7 +8074,7 @@ l_1:                       lda  sid_chip_view + $33,x    // $83FE
                            sta  statusline_buffer,x    // $8401
                            inx    // $8404
                            cpx  #$0D    // $8405
-                           bne  l_1    // $8407  ($00 + 1) was not $0D?
+                           bne  l_1    // $8407  (X + 1) was not $0D?
 //     A ← $20 / write statusline_buffer_end.
                            lda  #$20    // $8409
                            sta  statusline_buffer_end    // $840B
@@ -8153,7 +8103,7 @@ super_arg_extract: {
                            sta  super_arg    // $841C
 l_1:                       txa    // $841F
                            and  #$80    // $8420
-                           beq  l_2    // $8422  (super_cmd_extra & $80) was zero?
+                           beq  l_2    // $8422  super_cmd_extra had bit 7 clear?
                            lda  super_arg_slot_q    // $8424
                            sta  super_cmd_state_71c9    // $8427
 l_2:                       txa    // $842A
@@ -8205,7 +8155,7 @@ field_writer_dispatcher: {
 //     case UI_MODE_SEQED          → $8462
 //     case UI_MODE_SEQLIST        → $846B
 //     case UI_MODE_SIDTAB         → $8472
-//     default                   → super_cmd_write_setup
+//     default                     → super_cmd_write_setup
                            cpy  #UI_MODE_SEQED    // $845E
                            bne  l_1    // $8460  ui_mode was not UI_MODE_SEQED?
                            asl    // $8462
@@ -8222,7 +8172,7 @@ l_2:                       cpy  #UI_MODE_SIDTAB    // $846E
                            bcs  super_cmd_write_setup    // $8479  writer_stride was $12 or above?
 l_3:                       adc  #$0F    // $847B
                            dex    // $847D
-                           bne  l_3    // $847E  (writer_stride − 1) was non-zero?
+                           bne  l_3    // $847E  (X − 1) was non-zero?
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -8259,7 +8209,7 @@ super_cmd_write_setup: {
 //     case UI_MODE_SEQED          → $8499
 //     case UI_MODE_SEQLIST        → $84AB
 //     case UI_MODE_SIDTAB         → $84B9
-//     default                   → super_cmd_write_iter
+//     default                     → super_cmd_write_iter
                            cpy  #UI_MODE_SEQED    // $8495
                            bne  field_writer_high_bit_shim.l_1    // $8497  ui_mode was not UI_MODE_SEQED?
                            lda  step_cursor    // $8499
@@ -8330,7 +8280,7 @@ super_cmd_write_iter: {
                            cpy  #UI_MODE_SEQED    // $84D3
                            bne  l_1    // $84D5  ui_mode was not UI_MODE_SEQED?
                            jsr  seqED_voice_selector_check    // $84D7
-                           bmi  super_cmd_writer_bare_return    // $84DA  seqED_voice_selector_check result had bit 7 set?
+                           bmi  super_cmd_writer_bare_return    // $84DA  seqED_voice_selector_check returned negative?
                            sta  super_cmd_status_mirror    // $84DC
 l_1:                       jsr  super_cmd_resolve_target    // $84DF
 }
@@ -8349,10 +8299,7 @@ l_1:                       lda  #$7F    // $84E5
                            sta  super_cmd_status_mirror    // $84E7
 l_2:                       jsr  super_cmd_resolve_target    // $84EA
                            dec  super_cmd_status_mirror    // $84ED
-//   step-idiom: source = super_cmd_status_mirror  (= $71BE)
-//               decremented 1× via DEX/DEY/DEC     ; final step @ $84ED
-//               test     = BPL "had bit 7 clear?"
-                           bpl  l_2    // $84F0  super_cmd_status_mirror walked back 1 and had bit 7 clear?
+                           bpl  l_2    // $84F0  (super_cmd_status_mirror − 1) had bit 7 clear?
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -8486,7 +8433,7 @@ super_cmd_write_dispatch: {
                            lda  #$FF    // $856E  ; ← (SMC operand at $856F, no name)
                            beq  super_cmd_write_dispatch_bare_return    // $8570  super_cmd_write_dispatch_$B was zero?
                            sta  super_cmd_writer_loop_count_smc    // $8572
-// ──── SMC-patched JSR (22 catalogued targets) ────
+// ──── SMC-patched JSR (44 catalogued targets) ────
 //   Patched at: $844F, $8452
 //   SMC dispatch: per-field writer chosen by (ui_mode, kbd_modifiers,
 //   kbd_decoded_key). Operand bytes are patched at $844F / $8452 by
@@ -8496,6 +8443,24 @@ super_cmd_write_dispatch: {
 //     $B3DF  writer_note                       [seqED]
 //     $B3F6  writer_clear_note                 [seqED]
 //     $B3FF  writer_speed                      [seqED]
+//     $B3C8  writer_seqED_speed_or_value       [seqED]
+//     $B413  writer_step_insert                [seqED]
+//     $B463  writer_step_remove                [seqED]
+//     $B4B8  writer_step_clear_gates           [seqED]
+//     $B4C1  writer_note_inc                   [seqED]
+//     $B4D7  writer_note_dec                   [seqED]
+//     $B4EB  writer_slot_inc                   [seqED]
+//     $B506  writer_slot_dec                   [seqED]
+//     $B521  writer_slot_set                   [seqED]
+//     $B550  writer_duration_inc               [seqED]
+//     $B573  writer_duration_dec               [seqED]
+//     $B5C0  writer_seqED_jmp_to_paint         [seqED]
+//     $B5C3  writer_seqED_pattern_to_screen    [seqED]
+//     $B5EB  writer_seqED_screen_to_pattern    [seqED]
+//     $B607  writer_seqED_pattern_copy_v3      [seqED]
+//     $B623  writer_seqED_jmp_screen_to_pat    [seqED]
+//     $B626  writer_seqED_flag_byte_merge      [seqED]
+//     $B660  writer_seqED_pat_base_high        [seqED]
 //     $C146  writer_sidtab_toggle              [sidTAB]
 //     $C15F  writer_sidtab_digit               [sidTAB]
 //     $C199  writer_sidtab_clear_advance       [sidTAB]
@@ -8506,6 +8471,7 @@ super_cmd_write_dispatch: {
 //     $C36A  writer_sidtab_inst_row            [sidTAB]
 //     $C406  writer_sidtab_cbm_shift_b         [sidTAB]
 //     $C4FA  writer_disk_filename              [sidTAB]
+//     $C2D8  sidTAB_C2D8_dispatch_body         [sidTAB]
 //     $E149  writer_seqlist_advance            [seqLIST]
 //     $E211  writer_seqlist_digit              [seqLIST]
 //     $E233  writer_seqlist_clear              [seqLIST]
@@ -8514,6 +8480,9 @@ super_cmd_write_dispatch: {
 //     $E444  writer_seqlist_row_insert         [seqLIST]
 //     $E52C  writer_seqlist_dec                [seqLIST]
 //     $E53E  writer_seqlist_inc                [seqLIST]
+//     $E357  seqLIST_writer_super_arg_dispatch  [seqLIST]
+//     $E4CF  seqlist_row_clone_setup           [seqLIST]
+//     $E4FD  seqlist_row_insert_setup          [seqLIST]
 field_writer_jsr_smc:      jsr  VEC_IRQ_HI    // $8575
                            lda  super_cmd_writer_step_smc    // $8578
                            clc    // $857B
@@ -8525,8 +8494,8 @@ field_writer_jsr_smc:      jsr  VEC_IRQ_HI    // $8575
                            lda  #$FF    // $8589  ; ← super_cmd_writer_step_byte_smc
                            clc    // $858B
                            adc  zp_ptr1_lo    // $858C
-                           bcs  l_1    // $858E  zp_ptr1_lo carry
-                           bvc  l_2    // $8590
+                           bcs  l_1    // $858E  super_cmd_writer_step_byte_smc + zp_ptr1_lo carried?
+                           bvc  l_2    // $8590  overflow((super_cmd_writer_step_byte_smc + zp_ptr1_lo)) was zero?
 l_1:                       jmp  super_cmd_write_dispatch_bare_return    // $8592
 l_2:                       sta  zp_ptr1_lo    // $8595
                            dec  super_cmd_writer_loop_count_smc    // $8597
@@ -8538,7 +8507,7 @@ l_3:                       cpy  #UI_MODE_SEQLIST    // $859F
                            clc    // $85A6
                            adc  zp_ptr1_lo    // $85A7
                            sta  zp_ptr1_lo    // $85A9
-                           bcs  super_cmd_write_dispatch_bare_return    // $85AB  zp_ptr1_lo carry
+                           bcs  super_cmd_write_dispatch_bare_return    // $85AB  super_cmd_writer_step_byte_smc + zp_ptr1_lo carried?
                            dec  super_cmd_writer_loop_count_smc    // $85AD
                            bne  field_writer_jsr_smc    // $85B0  (super_cmd_writer_loop_count_smc − 1) was non-zero?
                            jmp  super_cmd_write_dispatch_bare_return    // $85B2
@@ -8548,7 +8517,7 @@ l_4:                       cpy  #UI_MODE_SIDTAB    // $85B5
                            clc    // $85BC
                            adc  zp_ptr1_lo    // $85BD
                            sta  zp_ptr1_lo    // $85BF
-                           bcc  l_5    // $85C1  zp_ptr1_lo no carry
+                           bcc  l_5    // $85C1  super_cmd_writer_step_byte_smc + zp_ptr1_lo did not carry?
                            ldy  zp_ptr1_hi    // $85C3
                            iny    // $85C5
                            cpy  #$6E    // $85C6
@@ -8660,7 +8629,7 @@ hex_digit_validate: {
                            cmp  #$30    // $8608
                            bcs  l_1    // $860A  A was $30 or above?
                            cmp  #$00    // $860C
-                           beq  l_2    // $860E  A was $00?
+                           beq  l_2    // $860E  A was zero?
                            cmp  #$07    // $8610
                            bcs  l_2    // $8612  A was $07 or above?
                            clc    // $8614
@@ -8788,7 +8757,7 @@ l_1:                       lda  kbd_decoded_key    // $864B
 //     case KEY_R                  → $8671
 //     case KEY_Q                  → $867B
 //     case KEY_Z                  → $8685
-//     default                   → $868B
+//     default                     → super_cmd_dispatch_7
                            cmp  #KEY_RETURN    // $8652
                            bne  l_2    // $8654  kbd_decoded_key was not KEY_RETURN?
                            jmp  super_init_full    // $8656
@@ -8822,7 +8791,7 @@ l_7:                       ldx  super_cmd_flags    // $868B
 //     case SUPERCMD_S_DIG1        → super_cmd_s_lo_nibble
 //     case SUPERCMD_S_DIG2        → super_cmd_s_hi_nibble
 //     case SUPERCMD_W_DIG1        → super_cmd_w_lo_nibble
-//     default                   → $869A
+//     default                     → $869A
                            cpx  #SUPERCMD_S_DIG1    // $868E
                            beq  super_cmd_s_lo_nibble    // $8690  super_cmd_flags was SUPERCMD_S_DIG1?
                            cpx  #SUPERCMD_S_DIG2    // $8692
@@ -8835,7 +8804,7 @@ l_7:                       ldx  super_cmd_flags    // $868B
 //     case SUPERCMD_Q_DIG1        → $86AC
 //     case SUPERCMD_Q_DIG2        → $86B3
 //     case SUPERCMD_Z             → $86BA
-//     default                   → super_cmd_dispatch_bare_return
+//     default                     → super_cmd_dispatch_bare_return
                            cpx  #SUPERCMD_R_DIG1    // $869A
                            bne  l_8    // $869C  super_cmd_flags was not SUPERCMD_R_DIG1?
                            jmp  super_cmd_r_lo_nibble    // $869E
@@ -8920,7 +8889,7 @@ super_cmd_s_hi_nibble: {
                            ldx  #$04    // $86E0
 l_1:                       asl  super_arg_slot_swr_hi    // $86E2
                            dex    // $86E5
-                           bne  l_1    // $86E6  ($04 − 1) was non-zero?
+                           bne  l_1    // $86E6  (X − 1) was non-zero?
                            ora  super_arg_slot_swr_hi    // $86E8
                            sta  super_arg_slot_swr_hi    // $86EB
                            tax    // $86EE
@@ -9032,7 +9001,7 @@ super_cmd_wr_hi_nibble: {
                            ldx  #$04    // $8739
 l_1:                       asl  super_arg_slot_r    // $873B
                            dex    // $873E
-                           bne  l_1    // $873F  ($04 − 1) was non-zero?
+                           bne  l_1    // $873F  (X − 1) was non-zero?
                            ora  super_arg_slot_r    // $8741
                            sta  super_arg_slot_r    // $8744
                            tax    // $8747
@@ -9094,7 +9063,7 @@ super_cmd_q_hi_nibble: {
                            ldx  #$04    // $8773
 l_1:                       asl  super_arg_slot_q    // $8775
                            dex    // $8778
-                           bne  l_1    // $8779  ($04 − 1) was non-zero?
+                           bne  l_1    // $8779  (X − 1) was non-zero?
                            ora  super_arg_slot_q    // $877B
                            sta  super_arg_slot_q    // $877E
                            tax    // $8781
@@ -9181,9 +9150,9 @@ l_2:                       lda  hex_digit_hi_lut,x    // $8809
                            lda  hex_digit_lo_lut,x    // $880F
                            sta  SCREEN_RAM_ROW0_COL39    // $8812
                            tya    // $8815
-                           bmi  l_3    // $8816  A had bit 7 set?
+                           bmi  l_3    // $8816  ((filter_cutoff_slide_acc_hi + filter_cutoff_slide_saturation_step) or (sid2_frame_state_c8be + sid2_cascade_pre_counter)) had bit 7 set?
                            cmp  filter_cutoff_slide_threshold_reload    // $8818
-                           bcs  l_4    // $881B  A was filter_cutoff_slide_threshold_reload or above?
+                           bcs  l_4    // $881B  ((filter_cutoff_slide_acc_hi + filter_cutoff_slide_saturation_step) or (sid2_frame_state_c8be + sid2_cascade_pre_counter)) was filter_cutoff_slide_threshold_reload or above?
 l_3:                       lda  filter_cutoff_slide_threshold_reload    // $881D
 l_4:                       tax    // $8820
                            lda  hex_digit_hi_lut,x    // $8821
@@ -9218,17 +9187,17 @@ paint_page_smc_af_af_10: {
 paint_page_smc_af_af_c8: {
                            lax  sid2_voice_record_v2 + $34    // $8838
 l_1:                       and  #$40    // $883B
-                           beq  l_2    // $883D
+                           beq  l_2    // $883D  (filter_volume_or_mode or sid2_register_write_body_$8D) had bit 6 clear?
                            lda  #$02    // $883F
 l_2:                       sta  COLOR_RAM + $22    // $8841
                            txa    // $8844
                            and  #$20    // $8845
-                           beq  l_3    // $8847
+                           beq  l_3    // $8847  ((filter_volume_or_mode or sid2_register_write_body_$8D) & $20) was zero?
                            lda  #$02    // $8849
 l_3:                       sta  COLOR_RAM + $21    // $884B
                            txa    // $884E
                            and  #$10    // $884F
-                           beq  l_4    // $8851
+                           beq  l_4    // $8851  ((filter_volume_or_mode or sid2_register_write_body_$8D) & $10) was zero?
                            lda  #$02    // $8853
 l_4:                       sta  COLOR_RAM + $20    // $8855
                            lda  sid_chip_view    // $8858
@@ -9259,7 +9228,7 @@ paint_page_smc_af_aa_10: {
 paint_page_smc_af_aa_c8: {
                            lax  sid2_silence_latch_acc    // $8863
 l_1:                       and  #$01    // $8866
-                           beq  l_2    // $8868
+                           beq  l_2    // $8868  ((filter_resonance_routing or sid2_silence_latch_acc) & $01) was zero?
                            lda  #$02    // $886A
 l_2:                       sta  COLOR_RAM + $09    // $886C
                            txa    // $886F
@@ -9267,7 +9236,7 @@ l_2:                       sta  COLOR_RAM + $09    // $886C
                            sta  COLOR_RAM + $12    // $8872
                            txa    // $8875
                            and  #$04    // $8876
-                           beq  l_3    // $8878
+                           beq  l_3    // $8878  ((filter_resonance_routing or sid2_silence_latch_acc) & $04) was zero?
                            lda  #$02    // $887A
 l_3:                       sta  COLOR_RAM + $1B    // $887C
                            ldy  page_pair_counter    // $887F
@@ -9293,17 +9262,17 @@ l_3:                       sta  COLOR_RAM + $1B    // $887C
                            txa    // $88B0
                            bpl  l_4    // $88B1  (zp_ptr1_lo),Y had bit 7 clear?
                            ldx  #$02    // $88B3
-                           bne  l_5    // $88B5  paint_page_smc_af_aa_c8_$51 was non-zero?
+                           bne  l_5    // $88B5  always taken
 l_4:                       ldx  #$03    // $88B7
 l_5:                       stx  COLOR_RAM + $52    // $88B9
                            stx  COLOR_RAM + $53    // $88BC
                            iny    // $88BF
                            asl    // $88C0
                            sta  zp_paint_scratch    // $88C1
-                           bmi  l_6    // $88C3  (zp_ptr1_lo),Y had bit 7 set?
+                           bmi  l_6    // $88C3  (zp_ptr1_lo),Y had bit 6 set?
                            lda  #$2E    // $88C5
                            sta  screen_ram + $52    // $88C7
-                           bne  l_7    // $88CA  paint_page_smc_af_aa_c8_$63 was non-zero?
+                           bne  l_7    // $88CA  always taken
 l_6:                       lax  (zp_ptr1_lo),y    // $88CC
                            lda  hex_digit_hi_lut,x    // $88CE
                            sta  screen_ram + $52    // $88D1
@@ -9311,10 +9280,10 @@ l_6:                       lax  (zp_ptr1_lo),y    // $88CC
 l_7:                       sta  screen_ram + $53    // $88D7
                            iny    // $88DA
                            asl  zp_paint_scratch    // $88DB
-                           bmi  l_8    // $88DD  zp_paint_scratch had bit 7 set?
+                           bmi  l_8    // $88DD  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $88DF
                            sta  screen_ram + $54    // $88E1
-                           bne  l_9    // $88E4  paint_page_smc_af_aa_c8_$7D was non-zero?
+                           bne  l_9    // $88E4  always taken
 l_8:                       lax  (zp_ptr1_lo),y    // $88E6
                            lda  hex_digit_hi_lut,x    // $88E8
                            sta  screen_ram + $54    // $88EB
@@ -9322,12 +9291,12 @@ l_8:                       lax  (zp_ptr1_lo),y    // $88E6
 l_9:                       sta  screen_ram + $55    // $88F1
                            iny    // $88F4
                            asl  zp_paint_scratch    // $88F5
-                           bmi  l_10    // $88F7  zp_paint_scratch had bit 7 set?
+                           bmi  l_10    // $88F7  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $88F9
                            sta  screen_ram + $57    // $88FB
                            sta  screen_ram + $58    // $88FE
                            lda  #$20    // $8901
-                           bne  l_11    // $8903  paint_page_smc_af_aa_c8_$9F was non-zero?
+                           bne  l_11    // $8903  always taken
 l_10:                      lax  (zp_ptr1_lo),y    // $8905
                            lda  seqED_color_lut,x    // $8907
                            sta  screen_ram + $57    // $890A
@@ -9344,7 +9313,7 @@ l_11:                      sta  screen_ram + $59    // $8916
                            txa    // $8925
                            bpl  l_12    // $8926  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $8928
-                           bne  l_13    // $892A  paint_page_smc_af_aa_c8_$C6 was non-zero?
+                           bne  l_13    // $892A  always taken
 l_12:                      ldx  #$03    // $892C
 l_13:                      stx  COLOR_RAM + $5B    // $892E
                            stx  COLOR_RAM + $5C    // $8931
@@ -9354,7 +9323,7 @@ l_13:                      stx  COLOR_RAM + $5B    // $892E
                            bmi  l_14    // $8938  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $893A
                            sta  SCREEN_RAM_ROW2_COL27    // $893C
-                           bne  l_15    // $893F  paint_page_smc_af_aa_c8_$D8 was non-zero?
+                           bne  l_15    // $893F  always taken
 l_14:                      lax  (zp_decoder_dest_lo),y    // $8941
                            lda  hex_digit_hi_lut,x    // $8943
                            sta  SCREEN_RAM_ROW2_COL27    // $8946
@@ -9362,10 +9331,10 @@ l_14:                      lax  (zp_decoder_dest_lo),y    // $8941
 l_15:                      sta  screen_ram + $5C    // $894C
                            iny    // $894F
                            asl  zp_paint_scratch    // $8950
-                           bmi  l_16    // $8952  zp_paint_scratch had bit 7 set?
+                           bmi  l_16    // $8952  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $8954
                            sta  screen_ram + $5D    // $8956
-                           bne  l_17    // $8959  paint_page_smc_af_aa_c8_$F2 was non-zero?
+                           bne  l_17    // $8959  always taken
 l_16:                      lax  (zp_decoder_dest_lo),y    // $895B
                            lda  hex_digit_hi_lut,x    // $895D
                            sta  screen_ram + $5D    // $8960
@@ -9373,12 +9342,12 @@ l_16:                      lax  (zp_decoder_dest_lo),y    // $895B
 l_17:                      sta  screen_ram + $5E    // $8966
                            iny    // $8969
                            asl  zp_paint_scratch    // $896A
-                           bmi  l_18    // $896C  zp_paint_scratch had bit 7 set?
+                           bmi  l_18    // $896C  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $896E
                            sta  screen_ram + $60    // $8970
                            sta  screen_ram + $61    // $8973
                            lda  #$20    // $8976
-                           bne  l_19    // $8978  paint_page_smc_af_aa_c8_$114 was non-zero?
+                           bne  l_19    // $8978  always taken
 l_18:                      lax  (zp_decoder_dest_lo),y    // $897A
                            lda  seqED_color_lut,x    // $897C
                            sta  screen_ram + $60    // $897F
@@ -9395,7 +9364,7 @@ l_19:                      sta  screen_ram + $62    // $898B
                            txa    // $899B
                            bpl  l_20    // $899C  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $899E
-                           bne  l_21    // $89A0  paint_page_smc_af_aa_c8_$13C was non-zero?
+                           bne  l_21    // $89A0  always taken
 l_20:                      ldx  #$03    // $89A2
 l_21:                      stx  COLOR_RAM + $64    // $89A4
                            stx  COLOR_RAM + $65    // $89A7
@@ -9405,7 +9374,7 @@ l_21:                      stx  COLOR_RAM + $64    // $89A4
                            bmi  l_22    // $89AE  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $89B0
                            sta  screen_ram + $64    // $89B2
-                           bne  l_23    // $89B5  paint_page_smc_af_aa_c8_$14E was non-zero?
+                           bne  l_23    // $89B5  always taken
 l_22:                      lax  (zp_scratch_9e),y    // $89B7
                            lda  hex_digit_hi_lut,x    // $89B9
                            sta  screen_ram + $64    // $89BC
@@ -9413,10 +9382,10 @@ l_22:                      lax  (zp_scratch_9e),y    // $89B7
 l_23:                      sta  screen_ram + $65    // $89C2
                            iny    // $89C5
                            asl  zp_paint_scratch    // $89C6
-                           bmi  l_24    // $89C8  zp_paint_scratch had bit 7 set?
+                           bmi  l_24    // $89C8  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $89CA
                            sta  screen_ram + $66    // $89CC
-                           bne  l_25    // $89CF  paint_page_smc_af_aa_c8_$168 was non-zero?
+                           bne  l_25    // $89CF  always taken
 l_24:                      lax  (zp_scratch_9e),y    // $89D1
                            lda  hex_digit_hi_lut,x    // $89D3
                            sta  screen_ram + $66    // $89D6
@@ -9424,12 +9393,12 @@ l_24:                      lax  (zp_scratch_9e),y    // $89D1
 l_25:                      sta  screen_ram + $67    // $89DC
                            iny    // $89DF
                            asl  zp_paint_scratch    // $89E0
-                           bmi  l_26    // $89E2  zp_paint_scratch had bit 7 set?
+                           bmi  l_26    // $89E2  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $89E4
                            sta  screen_ram + $69    // $89E6
                            sta  screen_ram + $6A    // $89E9
                            lda  #$20    // $89EC
-                           bne  l_27    // $89EE  paint_page_smc_af_aa_c8_$18A was non-zero?
+                           bne  l_27    // $89EE  always taken
 l_26:                      lax  (zp_scratch_9e),y    // $89F0
                            lda  seqED_color_lut,x    // $89F2
                            sta  screen_ram + $69    // $89F5
@@ -9438,10 +9407,7 @@ l_26:                      lax  (zp_scratch_9e),y    // $89F0
                            lda  seqED_checkerboard_lut,x    // $89FE
 l_27:                      sta  screen_ram + $6B    // $8A01
                            iny    // $8A04
-//   step-idiom: source = paint_page_smc_af_aa_c8_$B7  (= $891A)
-//               decremented 4× via DEX/DEY/DEC     ; final step @ $8A04
-//               test     = BPL "had bit 7 clear?"
-                           bpl  l_28    // $8A05  paint_page_smc_af_aa_c8_$B7 stepped 4 and had bit 7 clear?
+                           bpl  l_28    // $8A05  (paint_page_smc_af_aa_c8_$B7 + 4) had bit 7 clear?
                            ldy  page_pair_counter    // $8A07
                            iny    // $8A0A
                            jsr  pat_base_resolve_v012    // $8A0B
@@ -9462,17 +9428,17 @@ l_28:                      lda  seqED_status_ruler_template,y    // $8A10
                            txa    // $8A32
                            bpl  l_29    // $8A33  (zp_ptr1_lo),Y had bit 7 clear?
                            ldx  #$02    // $8A35
-                           bne  l_30    // $8A37  paint_page_smc_af_aa_c8_$1D3 was non-zero?
+                           bne  l_30    // $8A37  always taken
 l_29:                      ldx  #$03    // $8A39
 l_30:                      stx  COLOR_RAM + $7A    // $8A3B
                            stx  COLOR_RAM + $7B    // $8A3E
                            iny    // $8A41
                            asl    // $8A42
                            sta  zp_paint_scratch    // $8A43
-                           bmi  l_31    // $8A45  (zp_ptr1_lo),Y had bit 7 set?
+                           bmi  l_31    // $8A45  (zp_ptr1_lo),Y had bit 6 set?
                            lda  #$2E    // $8A47
                            sta  screen_ram + $7A    // $8A49
-                           bne  l_32    // $8A4C  paint_page_smc_af_aa_c8_$1E5 was non-zero?
+                           bne  l_32    // $8A4C  always taken
 l_31:                      lax  (zp_ptr1_lo),y    // $8A4E
                            lda  hex_digit_hi_lut,x    // $8A50
                            sta  screen_ram + $7A    // $8A53
@@ -9480,10 +9446,10 @@ l_31:                      lax  (zp_ptr1_lo),y    // $8A4E
 l_32:                      sta  screen_ram + $7B    // $8A59
                            iny    // $8A5C
                            asl  zp_paint_scratch    // $8A5D
-                           bmi  l_33    // $8A5F  zp_paint_scratch had bit 7 set?
+                           bmi  l_33    // $8A5F  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $8A61
                            sta  screen_ram + $7C    // $8A63
-                           bne  l_34    // $8A66  paint_page_smc_af_aa_c8_$1FF was non-zero?
+                           bne  l_34    // $8A66  always taken
 l_33:                      lax  (zp_ptr1_lo),y    // $8A68
                            lda  hex_digit_hi_lut,x    // $8A6A
                            sta  screen_ram + $7C    // $8A6D
@@ -9491,12 +9457,12 @@ l_33:                      lax  (zp_ptr1_lo),y    // $8A68
 l_34:                      sta  screen_ram + $7D    // $8A73
                            iny    // $8A76
                            asl  zp_paint_scratch    // $8A77
-                           bmi  l_35    // $8A79  zp_paint_scratch had bit 7 set?
+                           bmi  l_35    // $8A79  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $8A7B
                            sta  screen_ram + $7F    // $8A7D
                            sta  screen_ram + $80    // $8A80
                            lda  #$20    // $8A83
-                           bne  l_36    // $8A85  paint_page_smc_af_aa_c8_$221 was non-zero?
+                           bne  l_36    // $8A85  always taken
 l_35:                      lax  (zp_ptr1_lo),y    // $8A87
                            lda  seqED_color_lut,x    // $8A89
                            sta  screen_ram + $7F    // $8A8C
@@ -9513,7 +9479,7 @@ l_36:                      sta  screen_ram + $81    // $8A98
                            txa    // $8AA7
                            bpl  l_37    // $8AA8  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $8AAA
-                           bne  l_38    // $8AAC  paint_page_smc_af_aa_c8_$248 was non-zero?
+                           bne  l_38    // $8AAC  always taken
 l_37:                      ldx  #$03    // $8AAE
 l_38:                      stx  COLOR_RAM + $83    // $8AB0
                            stx  COLOR_RAM + $84    // $8AB3
@@ -9523,7 +9489,7 @@ l_38:                      stx  COLOR_RAM + $83    // $8AB0
                            bmi  l_39    // $8ABA  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $8ABC
                            sta  screen_ram + $83    // $8ABE
-                           bne  l_40    // $8AC1  paint_page_smc_af_aa_c8_$25A was non-zero?
+                           bne  l_40    // $8AC1  always taken
 l_39:                      lax  (zp_decoder_dest_lo),y    // $8AC3
                            lda  hex_digit_hi_lut,x    // $8AC5
                            sta  screen_ram + $83    // $8AC8
@@ -9531,10 +9497,10 @@ l_39:                      lax  (zp_decoder_dest_lo),y    // $8AC3
 l_40:                      sta  screen_ram + $84    // $8ACE
                            iny    // $8AD1
                            asl  zp_paint_scratch    // $8AD2
-                           bmi  l_41    // $8AD4  zp_paint_scratch had bit 7 set?
+                           bmi  l_41    // $8AD4  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $8AD6
                            sta  screen_ram + $85    // $8AD8
-                           bne  l_42    // $8ADB  paint_page_smc_af_aa_c8_$274 was non-zero?
+                           bne  l_42    // $8ADB  always taken
 l_41:                      lax  (zp_decoder_dest_lo),y    // $8ADD
                            lda  hex_digit_hi_lut,x    // $8ADF
                            sta  screen_ram + $85    // $8AE2
@@ -9542,12 +9508,12 @@ l_41:                      lax  (zp_decoder_dest_lo),y    // $8ADD
 l_42:                      sta  screen_ram + $86    // $8AE8
                            iny    // $8AEB
                            asl  zp_paint_scratch    // $8AEC
-                           bmi  l_43    // $8AEE  zp_paint_scratch had bit 7 set?
+                           bmi  l_43    // $8AEE  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $8AF0
                            sta  screen_ram + $88    // $8AF2
                            sta  screen_ram + $89    // $8AF5
                            lda  #$20    // $8AF8
-                           bne  l_44    // $8AFA  paint_page_smc_af_aa_c8_$296 was non-zero?
+                           bne  l_44    // $8AFA  always taken
 l_43:                      lax  (zp_decoder_dest_lo),y    // $8AFC
                            lda  seqED_color_lut,x    // $8AFE
                            sta  screen_ram + $88    // $8B01
@@ -9564,7 +9530,7 @@ l_44:                      sta  screen_ram + $8A    // $8B0D
                            txa    // $8B1D
                            bpl  l_45    // $8B1E  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $8B20
-                           bne  l_46    // $8B22  paint_page_smc_af_aa_c8_$2BE was non-zero?
+                           bne  l_46    // $8B22  always taken
 l_45:                      ldx  #$03    // $8B24
 l_46:                      stx  COLOR_RAM + $8C    // $8B26
                            stx  COLOR_RAM + $8D    // $8B29
@@ -9574,7 +9540,7 @@ l_46:                      stx  COLOR_RAM + $8C    // $8B26
                            bmi  l_47    // $8B30  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $8B32
                            sta  screen_ram + $8C    // $8B34
-                           bne  l_48    // $8B37  paint_page_smc_af_aa_c8_$2D0 was non-zero?
+                           bne  l_48    // $8B37  always taken
 l_47:                      lax  (zp_scratch_9e),y    // $8B39
                            lda  hex_digit_hi_lut,x    // $8B3B
                            sta  screen_ram + $8C    // $8B3E
@@ -9582,10 +9548,10 @@ l_47:                      lax  (zp_scratch_9e),y    // $8B39
 l_48:                      sta  screen_ram + $8D    // $8B44
                            iny    // $8B47
                            asl  zp_paint_scratch    // $8B48
-                           bmi  l_49    // $8B4A  zp_paint_scratch had bit 7 set?
+                           bmi  l_49    // $8B4A  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $8B4C
                            sta  screen_ram + $8E    // $8B4E
-                           bne  l_50    // $8B51  paint_page_smc_af_aa_c8_$2EA was non-zero?
+                           bne  l_50    // $8B51  always taken
 l_49:                      lax  (zp_scratch_9e),y    // $8B53
                            lda  hex_digit_hi_lut,x    // $8B55
                            sta  screen_ram + $8E    // $8B58
@@ -9593,12 +9559,12 @@ l_49:                      lax  (zp_scratch_9e),y    // $8B53
 l_50:                      sta  screen_ram + $8F    // $8B5E
                            iny    // $8B61
                            asl  zp_paint_scratch    // $8B62
-                           bmi  l_51    // $8B64  zp_paint_scratch had bit 7 set?
+                           bmi  l_51    // $8B64  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $8B66
                            sta  screen_ram + $91    // $8B68
                            sta  screen_ram + $92    // $8B6B
                            lda  #$20    // $8B6E
-                           bne  l_52    // $8B70  paint_page_smc_af_aa_c8_$30C was non-zero?
+                           bne  l_52    // $8B70  always taken
 l_51:                      lax  (zp_scratch_9e),y    // $8B72
                            lda  seqED_color_lut,x    // $8B74
                            sta  screen_ram + $91    // $8B77
@@ -9607,10 +9573,7 @@ l_51:                      lax  (zp_scratch_9e),y    // $8B72
                            lda  seqED_checkerboard_lut,x    // $8B80
 l_52:                      sta  screen_ram + $93    // $8B83
                            iny    // $8B86
-//   step-idiom: source = paint_page_smc_af_aa_c8_$239  (= $8A9C)
-//               decremented 4× via DEX/DEY/DEC     ; final step @ $8B86
-//               test     = BPL "had bit 7 clear?"
-                           bpl  l_53    // $8B87  paint_page_smc_af_aa_c8_$239 stepped 4 and had bit 7 clear?
+                           bpl  l_53    // $8B87  (paint_page_smc_af_aa_c8_$239 + 4) had bit 7 clear?
                            ldy  page_pair_counter    // $8B89
                            iny    // $8B8C
                            jsr  pat_base_resolve_v012    // $8B8D
@@ -9631,17 +9594,17 @@ l_53:                      lda  seqED_status_ruler_template,y    // $8B92
                            txa    // $8BB4
                            bpl  l_54    // $8BB5  (zp_ptr1_lo),Y had bit 7 clear?
                            ldx  #$02    // $8BB7
-                           bne  l_55    // $8BB9  paint_page_smc_af_aa_c8_$355 was non-zero?
+                           bne  l_55    // $8BB9  always taken
 l_54:                      ldx  #$03    // $8BBB
 l_55:                      stx  COLOR_RAM + $A2    // $8BBD
                            stx  COLOR_RAM + $A3    // $8BC0
                            iny    // $8BC3
                            asl    // $8BC4
                            sta  zp_paint_scratch    // $8BC5
-                           bmi  l_56    // $8BC7  (zp_ptr1_lo),Y had bit 7 set?
+                           bmi  l_56    // $8BC7  (zp_ptr1_lo),Y had bit 6 set?
                            lda  #$2E    // $8BC9
                            sta  screen_ram + $A2    // $8BCB
-                           bne  l_57    // $8BCE  paint_page_smc_af_aa_c8_$367 was non-zero?
+                           bne  l_57    // $8BCE  always taken
 l_56:                      lax  (zp_ptr1_lo),y    // $8BD0
                            lda  hex_digit_hi_lut,x    // $8BD2
                            sta  screen_ram + $A2    // $8BD5
@@ -9649,10 +9612,10 @@ l_56:                      lax  (zp_ptr1_lo),y    // $8BD0
 l_57:                      sta  screen_ram + $A3    // $8BDB
                            iny    // $8BDE
                            asl  zp_paint_scratch    // $8BDF
-                           bmi  l_58    // $8BE1  zp_paint_scratch had bit 7 set?
+                           bmi  l_58    // $8BE1  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $8BE3
                            sta  screen_ram + $A4    // $8BE5
-                           bne  l_59    // $8BE8  paint_page_smc_af_aa_c8_$381 was non-zero?
+                           bne  l_59    // $8BE8  always taken
 l_58:                      lax  (zp_ptr1_lo),y    // $8BEA
                            lda  hex_digit_hi_lut,x    // $8BEC
                            sta  screen_ram + $A4    // $8BEF
@@ -9660,12 +9623,12 @@ l_58:                      lax  (zp_ptr1_lo),y    // $8BEA
 l_59:                      sta  screen_ram + $A5    // $8BF5
                            iny    // $8BF8
                            asl  zp_paint_scratch    // $8BF9
-                           bmi  l_60    // $8BFB  zp_paint_scratch had bit 7 set?
+                           bmi  l_60    // $8BFB  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $8BFD
                            sta  screen_ram + $A7    // $8BFF
                            sta  screen_ram + $A8    // $8C02
                            lda  #$20    // $8C05
-                           bne  l_61    // $8C07  paint_page_smc_af_aa_c8_$3A3 was non-zero?
+                           bne  l_61    // $8C07  always taken
 l_60:                      lax  (zp_ptr1_lo),y    // $8C09
                            lda  seqED_color_lut,x    // $8C0B
                            sta  screen_ram + $A7    // $8C0E
@@ -9682,7 +9645,7 @@ l_61:                      sta  screen_ram + $A9    // $8C1A
                            txa    // $8C29
                            bpl  l_62    // $8C2A  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $8C2C
-                           bne  l_63    // $8C2E  paint_page_smc_af_aa_c8_$3CA was non-zero?
+                           bne  l_63    // $8C2E  always taken
 l_62:                      ldx  #$03    // $8C30
 l_63:                      stx  COLOR_RAM + $AB    // $8C32
                            stx  COLOR_RAM + $AC    // $8C35
@@ -9692,7 +9655,7 @@ l_63:                      stx  COLOR_RAM + $AB    // $8C32
                            bmi  l_64    // $8C3C  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $8C3E
                            sta  screen_ram + $AB    // $8C40
-                           bne  l_65    // $8C43  paint_page_smc_af_aa_c8_$3DC was non-zero?
+                           bne  l_65    // $8C43  always taken
 l_64:                      lax  (zp_decoder_dest_lo),y    // $8C45
                            lda  hex_digit_hi_lut,x    // $8C47
                            sta  screen_ram + $AB    // $8C4A
@@ -9700,10 +9663,10 @@ l_64:                      lax  (zp_decoder_dest_lo),y    // $8C45
 l_65:                      sta  screen_ram + $AC    // $8C50
                            iny    // $8C53
                            asl  zp_paint_scratch    // $8C54
-                           bmi  l_66    // $8C56  zp_paint_scratch had bit 7 set?
+                           bmi  l_66    // $8C56  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $8C58
                            sta  screen_ram + $AD    // $8C5A
-                           bne  l_67    // $8C5D  paint_page_smc_af_aa_c8_$3F6 was non-zero?
+                           bne  l_67    // $8C5D  always taken
 l_66:                      lax  (zp_decoder_dest_lo),y    // $8C5F
                            lda  hex_digit_hi_lut,x    // $8C61
                            sta  screen_ram + $AD    // $8C64
@@ -9711,12 +9674,12 @@ l_66:                      lax  (zp_decoder_dest_lo),y    // $8C5F
 l_67:                      sta  screen_ram + $AE    // $8C6A
                            iny    // $8C6D
                            asl  zp_paint_scratch    // $8C6E
-                           bmi  l_68    // $8C70  zp_paint_scratch had bit 7 set?
+                           bmi  l_68    // $8C70  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $8C72
                            sta  screen_ram + $B0    // $8C74
                            sta  screen_ram + $B1    // $8C77
                            lda  #$20    // $8C7A
-                           bne  l_69    // $8C7C  paint_page_smc_af_aa_c8_$418 was non-zero?
+                           bne  l_69    // $8C7C  always taken
 l_68:                      lax  (zp_decoder_dest_lo),y    // $8C7E
                            lda  seqED_color_lut,x    // $8C80
                            sta  screen_ram + $B0    // $8C83
@@ -9733,7 +9696,7 @@ l_69:                      sta  screen_ram + $B2    // $8C8F
                            txa    // $8C9F
                            bpl  l_70    // $8CA0  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $8CA2
-                           bne  l_71    // $8CA4  paint_page_smc_af_aa_c8_$440 was non-zero?
+                           bne  l_71    // $8CA4  always taken
 l_70:                      ldx  #$03    // $8CA6
 l_71:                      stx  COLOR_RAM + $B4    // $8CA8
                            stx  COLOR_RAM + $B5    // $8CAB
@@ -9743,7 +9706,7 @@ l_71:                      stx  COLOR_RAM + $B4    // $8CA8
                            bmi  l_72    // $8CB2  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $8CB4
                            sta  screen_ram + $B4    // $8CB6
-                           bne  l_73    // $8CB9  paint_page_smc_af_aa_c8_$452 was non-zero?
+                           bne  l_73    // $8CB9  always taken
 l_72:                      lax  (zp_scratch_9e),y    // $8CBB
                            lda  hex_digit_hi_lut,x    // $8CBD
                            sta  screen_ram + $B4    // $8CC0
@@ -9751,10 +9714,10 @@ l_72:                      lax  (zp_scratch_9e),y    // $8CBB
 l_73:                      sta  screen_ram + $B5    // $8CC6
                            iny    // $8CC9
                            asl  zp_paint_scratch    // $8CCA
-                           bmi  l_74    // $8CCC  zp_paint_scratch had bit 7 set?
+                           bmi  l_74    // $8CCC  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $8CCE
                            sta  screen_ram + $B6    // $8CD0
-                           bne  l_75    // $8CD3  paint_page_smc_af_aa_c8_$46C was non-zero?
+                           bne  l_75    // $8CD3  always taken
 l_74:                      lax  (zp_scratch_9e),y    // $8CD5
                            lda  hex_digit_hi_lut,x    // $8CD7
                            sta  screen_ram + $B6    // $8CDA
@@ -9762,12 +9725,12 @@ l_74:                      lax  (zp_scratch_9e),y    // $8CD5
 l_75:                      sta  screen_ram + $B7    // $8CE0
                            iny    // $8CE3
                            asl  zp_paint_scratch    // $8CE4
-                           bmi  l_76    // $8CE6  zp_paint_scratch had bit 7 set?
+                           bmi  l_76    // $8CE6  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $8CE8
                            sta  screen_ram + $B9    // $8CEA
                            sta  screen_ram + $BA    // $8CED
                            lda  #$20    // $8CF0
-                           bne  l_77    // $8CF2  paint_page_smc_af_aa_c8_$48E was non-zero?
+                           bne  l_77    // $8CF2  always taken
 l_76:                      lax  (zp_scratch_9e),y    // $8CF4
                            lda  seqED_color_lut,x    // $8CF6
                            sta  screen_ram + $B9    // $8CF9
@@ -9776,10 +9739,7 @@ l_76:                      lax  (zp_scratch_9e),y    // $8CF4
                            lda  seqED_checkerboard_lut,x    // $8D02
 l_77:                      sta  screen_ram + $BB    // $8D05
                            iny    // $8D08
-//   step-idiom: source = paint_page_smc_af_aa_c8_$3BB  (= $8C1E)
-//               decremented 4× via DEX/DEY/DEC     ; final step @ $8D08
-//               test     = BPL "had bit 7 clear?"
-                           bpl  l_78    // $8D09  paint_page_smc_af_aa_c8_$3BB stepped 4 and had bit 7 clear?
+                           bpl  l_78    // $8D09  (paint_page_smc_af_aa_c8_$3BB + 4) had bit 7 clear?
                            ldy  page_pair_counter    // $8D0B
                            iny    // $8D0E
                            jsr  pat_base_resolve_v012    // $8D0F
@@ -9790,9 +9750,6 @@ l_78:                      lda  seqED_status_ruler_template,y    // $8D14
                            sta  screen_ram + $C9    // $8D1D
                            sta  screen_ram + $E4    // $8D20
                            sta  screen_ram + $D2    // $8D23
-// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
-//   Patched at: $B6B6
-//   STA can flip to: BIT
                            sta  screen_ram + $DB    // $8D26
                            sty  paint_page_smc_af_aa_c8 + $53D    // $8D29
                            lax  (zp_ptr1_lo),y    // $8D2C
@@ -9803,17 +9760,17 @@ l_78:                      lda  seqED_status_ruler_template,y    // $8D14
                            txa    // $8D36
                            bpl  l_79    // $8D37  (zp_ptr1_lo),Y had bit 7 clear?
                            ldx  #$02    // $8D39
-                           bne  l_80    // $8D3B  paint_page_smc_af_aa_c8_$4D7 was non-zero?
+                           bne  l_80    // $8D3B  always taken
 l_79:                      ldx  #$03    // $8D3D
 l_80:                      stx  COLOR_RAM + $CA    // $8D3F
                            stx  COLOR_RAM + $CB    // $8D42
                            iny    // $8D45
                            asl    // $8D46
                            sta  zp_paint_scratch    // $8D47
-                           bmi  l_81    // $8D49  (zp_ptr1_lo),Y had bit 7 set?
+                           bmi  l_81    // $8D49  (zp_ptr1_lo),Y had bit 6 set?
                            lda  #$2E    // $8D4B
                            sta  screen_ram + $CA    // $8D4D
-                           bne  l_82    // $8D50  paint_page_smc_af_aa_c8_$4E9 was non-zero?
+                           bne  l_82    // $8D50  always taken
 l_81:                      lax  (zp_ptr1_lo),y    // $8D52
                            lda  hex_digit_hi_lut,x    // $8D54
                            sta  screen_ram + $CA    // $8D57
@@ -9821,10 +9778,10 @@ l_81:                      lax  (zp_ptr1_lo),y    // $8D52
 l_82:                      sta  screen_ram + $CB    // $8D5D
                            iny    // $8D60
                            asl  zp_paint_scratch    // $8D61
-                           bmi  l_83    // $8D63  zp_paint_scratch had bit 7 set?
+                           bmi  l_83    // $8D63  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $8D65
                            sta  screen_ram + $CC    // $8D67
-                           bne  l_84    // $8D6A  paint_page_smc_af_aa_c8_$503 was non-zero?
+                           bne  l_84    // $8D6A  always taken
 l_83:                      lax  (zp_ptr1_lo),y    // $8D6C
                            lda  hex_digit_hi_lut,x    // $8D6E
                            sta  screen_ram + $CC    // $8D71
@@ -9832,12 +9789,12 @@ l_83:                      lax  (zp_ptr1_lo),y    // $8D6C
 l_84:                      sta  screen_ram + $CD    // $8D77
                            iny    // $8D7A
                            asl  zp_paint_scratch    // $8D7B
-                           bmi  l_85    // $8D7D  zp_paint_scratch had bit 7 set?
+                           bmi  l_85    // $8D7D  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $8D7F
                            sta  screen_ram + $CF    // $8D81
                            sta  screen_ram + $D0    // $8D84
                            lda  #$20    // $8D87
-                           bne  l_86    // $8D89  paint_page_smc_af_aa_c8_$525 was non-zero?
+                           bne  l_86    // $8D89  always taken
 l_85:                      lax  (zp_ptr1_lo),y    // $8D8B
                            lda  seqED_color_lut,x    // $8D8D
                            sta  screen_ram + $CF    // $8D90
@@ -9854,7 +9811,7 @@ l_86:                      sta  screen_ram + $D1    // $8D9C
                            txa    // $8DAB
                            bpl  l_87    // $8DAC  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $8DAE
-                           bne  l_88    // $8DB0  paint_page_smc_af_aa_c8_$54C was non-zero?
+                           bne  l_88    // $8DB0  always taken
 l_87:                      ldx  #$03    // $8DB2
 l_88:                      stx  COLOR_RAM + $D3    // $8DB4
                            stx  COLOR_RAM + $D4    // $8DB7
@@ -9864,7 +9821,7 @@ l_88:                      stx  COLOR_RAM + $D3    // $8DB4
                            bmi  l_89    // $8DBE  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $8DC0
                            sta  screen_ram + $D3    // $8DC2
-                           bne  l_90    // $8DC5  paint_page_smc_af_aa_c8_$55E was non-zero?
+                           bne  l_90    // $8DC5  always taken
 l_89:                      lax  (zp_decoder_dest_lo),y    // $8DC7
                            lda  hex_digit_hi_lut,x    // $8DC9
                            sta  screen_ram + $D3    // $8DCC
@@ -9872,10 +9829,10 @@ l_89:                      lax  (zp_decoder_dest_lo),y    // $8DC7
 l_90:                      sta  screen_ram + $D4    // $8DD2
                            iny    // $8DD5
                            asl  zp_paint_scratch    // $8DD6
-                           bmi  l_91    // $8DD8  zp_paint_scratch had bit 7 set?
+                           bmi  l_91    // $8DD8  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $8DDA
                            sta  screen_ram + $D5    // $8DDC
-                           bne  l_92    // $8DDF  paint_page_smc_af_aa_c8_$578 was non-zero?
+                           bne  l_92    // $8DDF  always taken
 l_91:                      lax  (zp_decoder_dest_lo),y    // $8DE1
                            lda  hex_digit_hi_lut,x    // $8DE3
                            sta  screen_ram + $D5    // $8DE6
@@ -9883,12 +9840,12 @@ l_91:                      lax  (zp_decoder_dest_lo),y    // $8DE1
 l_92:                      sta  screen_ram + $D6    // $8DEC
                            iny    // $8DEF
                            asl  zp_paint_scratch    // $8DF0
-                           bmi  l_93    // $8DF2  zp_paint_scratch had bit 7 set?
+                           bmi  l_93    // $8DF2  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $8DF4
                            sta  screen_ram + $D8    // $8DF6
                            sta  screen_ram + $D9    // $8DF9
                            lda  #$20    // $8DFC
-                           bne  l_94    // $8DFE  paint_page_smc_af_aa_c8_$59A was non-zero?
+                           bne  l_94    // $8DFE  always taken
 l_93:                      lax  (zp_decoder_dest_lo),y    // $8E00
                            lda  seqED_color_lut,x    // $8E02
                            sta  screen_ram + $D8    // $8E05
@@ -9905,7 +9862,7 @@ l_94:                      sta  screen_ram + $DA    // $8E11
                            txa    // $8E21
                            bpl  l_95    // $8E22  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $8E24
-                           bne  l_96    // $8E26  paint_page_smc_af_aa_c8_$5C2 was non-zero?
+                           bne  l_96    // $8E26  always taken
 l_95:                      ldx  #$03    // $8E28
 l_96:                      stx  COLOR_RAM + $DC    // $8E2A
                            stx  COLOR_RAM + $DD    // $8E2D
@@ -9915,7 +9872,7 @@ l_96:                      stx  COLOR_RAM + $DC    // $8E2A
                            bmi  l_97    // $8E34  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $8E36
                            sta  screen_ram + $DC    // $8E38
-                           bne  l_98    // $8E3B  paint_page_smc_af_aa_c8_$5D4 was non-zero?
+                           bne  l_98    // $8E3B  always taken
 l_97:                      lax  (zp_scratch_9e),y    // $8E3D
                            lda  hex_digit_hi_lut,x    // $8E3F
                            sta  screen_ram + $DC    // $8E42
@@ -9923,10 +9880,10 @@ l_97:                      lax  (zp_scratch_9e),y    // $8E3D
 l_98:                      sta  screen_ram + $DD    // $8E48
                            iny    // $8E4B
                            asl  zp_paint_scratch    // $8E4C
-                           bmi  l_99    // $8E4E  zp_paint_scratch had bit 7 set?
+                           bmi  l_99    // $8E4E  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $8E50
                            sta  screen_ram + $DE    // $8E52
-                           bne  l_100    // $8E55  paint_page_smc_af_aa_c8_$5EE was non-zero?
+                           bne  l_100    // $8E55  always taken
 l_99:                      lax  (zp_scratch_9e),y    // $8E57
                            lda  hex_digit_hi_lut,x    // $8E59
                            sta  screen_ram + $DE    // $8E5C
@@ -9934,12 +9891,12 @@ l_99:                      lax  (zp_scratch_9e),y    // $8E57
 l_100:                     sta  screen_ram + $DF    // $8E62
                            iny    // $8E65
                            asl  zp_paint_scratch    // $8E66
-                           bmi  l_101    // $8E68  zp_paint_scratch had bit 7 set?
+                           bmi  l_101    // $8E68  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $8E6A
                            sta  screen_ram + $E1    // $8E6C
                            sta  screen_ram + $E2    // $8E6F
                            lda  #$20    // $8E72
-                           bne  l_102    // $8E74  paint_page_smc_af_aa_c8_$610 was non-zero?
+                           bne  l_102    // $8E74  always taken
 l_101:                     lax  (zp_scratch_9e),y    // $8E76
                            lda  seqED_color_lut,x    // $8E78
                            sta  screen_ram + $E1    // $8E7B
@@ -9948,10 +9905,7 @@ l_101:                     lax  (zp_scratch_9e),y    // $8E76
                            lda  seqED_checkerboard_lut,x    // $8E84
 l_102:                     sta  screen_ram + $E3    // $8E87
                            iny    // $8E8A
-//   step-idiom: source = paint_page_smc_af_aa_c8_$53D  (= $8DA0)
-//               decremented 4× via DEX/DEY/DEC     ; final step @ $8E8A
-//               test     = BPL "had bit 7 clear?"
-                           bpl  l_103    // $8E8B  paint_page_smc_af_aa_c8_$53D stepped 4 and had bit 7 clear?
+                           bpl  l_103    // $8E8B  (paint_page_smc_af_aa_c8_$53D + 4) had bit 7 clear?
                            ldy  page_pair_counter    // $8E8D
                            iny    // $8E90
                            jsr  pat_base_resolve_v012    // $8E91
@@ -9972,17 +9926,17 @@ l_103:                     lda  seqED_status_ruler_template,y    // $8E96
                            txa    // $8EB8
                            bpl  l_104    // $8EB9  (zp_ptr1_lo),Y had bit 7 clear?
                            ldx  #$02    // $8EBB
-                           bne  l_105    // $8EBD  paint_page_smc_af_aa_c8_$659 was non-zero?
+                           bne  l_105    // $8EBD  always taken
 l_104:                     ldx  #$03    // $8EBF
 l_105:                     stx  COLOR_RAM + $F2    // $8EC1
                            stx  COLOR_RAM + $F3    // $8EC4
                            iny    // $8EC7
                            asl    // $8EC8
                            sta  zp_paint_scratch    // $8EC9
-                           bmi  l_106    // $8ECB  (zp_ptr1_lo),Y had bit 7 set?
+                           bmi  l_106    // $8ECB  (zp_ptr1_lo),Y had bit 6 set?
                            lda  #$2E    // $8ECD
                            sta  screen_ram + $F2    // $8ECF
-                           bne  l_107    // $8ED2  paint_page_smc_af_aa_c8_$66B was non-zero?
+                           bne  l_107    // $8ED2  always taken
 l_106:                     lax  (zp_ptr1_lo),y    // $8ED4
                            lda  hex_digit_hi_lut,x    // $8ED6
                            sta  screen_ram + $F2    // $8ED9
@@ -9990,10 +9944,10 @@ l_106:                     lax  (zp_ptr1_lo),y    // $8ED4
 l_107:                     sta  screen_ram + $F3    // $8EDF
                            iny    // $8EE2
                            asl  zp_paint_scratch    // $8EE3
-                           bmi  l_108    // $8EE5  zp_paint_scratch had bit 7 set?
+                           bmi  l_108    // $8EE5  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $8EE7
                            sta  screen_ram + $F4    // $8EE9
-                           bne  l_109    // $8EEC  paint_page_smc_af_aa_c8_$685 was non-zero?
+                           bne  l_109    // $8EEC  always taken
 l_108:                     lax  (zp_ptr1_lo),y    // $8EEE
                            lda  hex_digit_hi_lut,x    // $8EF0
                            sta  screen_ram + $F4    // $8EF3
@@ -10001,12 +9955,12 @@ l_108:                     lax  (zp_ptr1_lo),y    // $8EEE
 l_109:                     sta  screen_ram + $F5    // $8EF9
                            iny    // $8EFC
                            asl  zp_paint_scratch    // $8EFD
-                           bmi  l_110    // $8EFF  zp_paint_scratch had bit 7 set?
+                           bmi  l_110    // $8EFF  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $8F01
                            sta  screen_ram + $F7    // $8F03
                            sta  screen_ram + $F8    // $8F06
                            lda  #$20    // $8F09
-                           bne  l_111    // $8F0B  paint_page_smc_af_aa_c8_$6A7 was non-zero?
+                           bne  l_111    // $8F0B  always taken
 l_110:                     lax  (zp_ptr1_lo),y    // $8F0D
                            lda  seqED_color_lut,x    // $8F0F
                            sta  screen_ram + $F7    // $8F12
@@ -10023,7 +9977,7 @@ l_111:                     sta  screen_ram + $F9    // $8F1E
                            txa    // $8F2D
                            bpl  l_112    // $8F2E  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $8F30
-                           bne  l_113    // $8F32  paint_page_smc_af_aa_c8_$6CE was non-zero?
+                           bne  l_113    // $8F32  always taken
 l_112:                     ldx  #$03    // $8F34
 l_113:                     stx  COLOR_RAM + $FB    // $8F36
                            stx  load_decoder_tail_jump    // $8F39
@@ -10033,7 +9987,7 @@ l_113:                     stx  COLOR_RAM + $FB    // $8F36
                            bmi  l_114    // $8F40  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $8F42
                            sta  screen_ram + $FB    // $8F44
-                           bne  l_115    // $8F47  paint_page_smc_af_aa_c8_$6E0 was non-zero?
+                           bne  l_115    // $8F47  always taken
 l_114:                     lax  (zp_decoder_dest_lo),y    // $8F49
                            lda  hex_digit_hi_lut,x    // $8F4B
                            sta  screen_ram + $FB    // $8F4E
@@ -10041,10 +9995,10 @@ l_114:                     lax  (zp_decoder_dest_lo),y    // $8F49
 l_115:                     sta  screen_ram + $FC    // $8F54
                            iny    // $8F57
                            asl  zp_paint_scratch    // $8F58
-                           bmi  l_116    // $8F5A  zp_paint_scratch had bit 7 set?
+                           bmi  l_116    // $8F5A  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $8F5C
                            sta  screen_ram + $FD    // $8F5E
-                           bne  l_117    // $8F61  paint_page_smc_af_aa_c8_$6FA was non-zero?
+                           bne  l_117    // $8F61  always taken
 l_116:                     lax  (zp_decoder_dest_lo),y    // $8F63
                            lda  hex_digit_hi_lut,x    // $8F65
                            sta  screen_ram + $FD    // $8F68
@@ -10052,12 +10006,12 @@ l_116:                     lax  (zp_decoder_dest_lo),y    // $8F63
 l_117:                     sta  screen_ram + $FE    // $8F6E
                            iny    // $8F71
                            asl  zp_paint_scratch    // $8F72
-                           bmi  l_118    // $8F74  zp_paint_scratch had bit 7 set?
+                           bmi  l_118    // $8F74  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $8F76
                            sta  SCREEN_RAM_P2    // $8F78
                            sta  screen_ram + $101    // $8F7B
                            lda  #$20    // $8F7E
-                           bne  l_119    // $8F80  paint_page_smc_af_aa_c8_$71C was non-zero?
+                           bne  l_119    // $8F80  always taken
 l_118:                     lax  (zp_decoder_dest_lo),y    // $8F82
                            lda  seqED_color_lut,x    // $8F84
                            sta  SCREEN_RAM_P2    // $8F87
@@ -10074,7 +10028,7 @@ l_119:                     sta  screen_ram + $102    // $8F93
                            txa    // $8FA3
                            bpl  l_120    // $8FA4  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $8FA6
-                           bne  l_121    // $8FA8  paint_page_smc_af_aa_c8_$744 was non-zero?
+                           bne  l_121    // $8FA8  always taken
 l_120:                     ldx  #$03    // $8FAA
 l_121:                     stx  COLOR_RAM + $104    // $8FAC
                            stx  COLOR_RAM + $105    // $8FAF
@@ -10084,7 +10038,7 @@ l_121:                     stx  COLOR_RAM + $104    // $8FAC
                            bmi  l_122    // $8FB6  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $8FB8
                            sta  screen_ram + $104    // $8FBA
-                           bne  l_123    // $8FBD  paint_page_smc_af_aa_c8_$756 was non-zero?
+                           bne  l_123    // $8FBD  always taken
 l_122:                     lax  (zp_scratch_9e),y    // $8FBF
                            lda  hex_digit_hi_lut,x    // $8FC1
                            sta  screen_ram + $104    // $8FC4
@@ -10092,10 +10046,10 @@ l_122:                     lax  (zp_scratch_9e),y    // $8FBF
 l_123:                     sta  screen_ram + $105    // $8FCA
                            iny    // $8FCD
                            asl  zp_paint_scratch    // $8FCE
-                           bmi  l_124    // $8FD0  zp_paint_scratch had bit 7 set?
+                           bmi  l_124    // $8FD0  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $8FD2
                            sta  screen_ram + $106    // $8FD4
-                           bne  l_125    // $8FD7  paint_page_smc_af_aa_c8_$770 was non-zero?
+                           bne  l_125    // $8FD7  always taken
 l_124:                     lax  (zp_scratch_9e),y    // $8FD9
                            lda  hex_digit_hi_lut,x    // $8FDB
                            sta  screen_ram + $106    // $8FDE
@@ -10103,12 +10057,12 @@ l_124:                     lax  (zp_scratch_9e),y    // $8FD9
 l_125:                     sta  screen_ram + $107    // $8FE4
                            iny    // $8FE7
                            asl  zp_paint_scratch    // $8FE8
-                           bmi  l_126    // $8FEA  zp_paint_scratch had bit 7 set?
+                           bmi  l_126    // $8FEA  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $8FEC
                            sta  screen_ram + $109    // $8FEE
                            sta  screen_ram + $10A    // $8FF1
                            lda  #$20    // $8FF4
-                           bne  l_127    // $8FF6  paint_page_smc_af_aa_c8_$792 was non-zero?
+                           bne  l_127    // $8FF6  always taken
 l_126:                     lax  (zp_scratch_9e),y    // $8FF8
                            lda  seqED_color_lut,x    // $8FFA
                            sta  screen_ram + $109    // $8FFD
@@ -10117,10 +10071,7 @@ l_126:                     lax  (zp_scratch_9e),y    // $8FF8
                            lda  seqED_checkerboard_lut,x    // $9006
 l_127:                     sta  screen_ram + $10B    // $9009
                            iny    // $900C
-//   step-idiom: source = paint_page_smc_af_aa_c8_$6BF  (= $8F22)
-//               decremented 4× via DEX/DEY/DEC     ; final step @ $900C
-//               test     = BPL "had bit 7 clear?"
-                           bpl  l_128    // $900D  paint_page_smc_af_aa_c8_$6BF stepped 4 and had bit 7 clear?
+                           bpl  l_128    // $900D  (paint_page_smc_af_aa_c8_$6BF + 4) had bit 7 clear?
                            ldy  page_pair_counter    // $900F
                            iny    // $9012
                            jsr  pat_base_resolve_v012    // $9013
@@ -10141,17 +10092,17 @@ l_128:                     lda  seqED_status_ruler_template,y    // $9018
                            txa    // $903A
                            bpl  l_129    // $903B  (zp_ptr1_lo),Y had bit 7 clear?
                            ldx  #$02    // $903D
-                           bne  l_130    // $903F  paint_page_smc_af_aa_c8_$7DB was non-zero?
+                           bne  l_130    // $903F  always taken
 l_129:                     ldx  #$03    // $9041
 l_130:                     stx  COLOR_RAM + $11A    // $9043
                            stx  COLOR_RAM + $11B    // $9046
                            iny    // $9049
                            asl    // $904A
                            sta  zp_paint_scratch    // $904B
-                           bmi  l_131    // $904D  (zp_ptr1_lo),Y had bit 7 set?
+                           bmi  l_131    // $904D  (zp_ptr1_lo),Y had bit 6 set?
                            lda  #$2E    // $904F
                            sta  screen_ram + $11A    // $9051
-                           bne  l_132    // $9054  paint_page_smc_af_aa_c8_$7ED was non-zero?
+                           bne  l_132    // $9054  always taken
 l_131:                     lax  (zp_ptr1_lo),y    // $9056
                            lda  hex_digit_hi_lut,x    // $9058
                            sta  screen_ram + $11A    // $905B
@@ -10159,10 +10110,10 @@ l_131:                     lax  (zp_ptr1_lo),y    // $9056
 l_132:                     sta  screen_ram + $11B    // $9061
                            iny    // $9064
                            asl  zp_paint_scratch    // $9065
-                           bmi  l_133    // $9067  zp_paint_scratch had bit 7 set?
+                           bmi  l_133    // $9067  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $9069
                            sta  screen_ram + $11C    // $906B
-                           bne  l_134    // $906E  paint_page_smc_af_aa_c8_$807 was non-zero?
+                           bne  l_134    // $906E  always taken
 l_133:                     lax  (zp_ptr1_lo),y    // $9070
                            lda  hex_digit_hi_lut,x    // $9072
                            sta  screen_ram + $11C    // $9075
@@ -10170,12 +10121,12 @@ l_133:                     lax  (zp_ptr1_lo),y    // $9070
 l_134:                     sta  screen_ram + $11D    // $907B
                            iny    // $907E
                            asl  zp_paint_scratch    // $907F
-                           bmi  l_135    // $9081  zp_paint_scratch had bit 7 set?
+                           bmi  l_135    // $9081  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $9083
                            sta  screen_ram + $11F    // $9085
                            sta  screen_ram + $120    // $9088
                            lda  #$20    // $908B
-                           bne  l_136    // $908D  paint_page_smc_af_aa_c8_$829 was non-zero?
+                           bne  l_136    // $908D  always taken
 l_135:                     lax  (zp_ptr1_lo),y    // $908F
                            lda  seqED_color_lut,x    // $9091
                            sta  screen_ram + $11F    // $9094
@@ -10192,7 +10143,7 @@ l_136:                     sta  screen_ram + $121    // $90A0
                            txa    // $90AF
                            bpl  l_137    // $90B0  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $90B2
-                           bne  l_138    // $90B4  paint_page_smc_af_aa_c8_$850 was non-zero?
+                           bne  l_138    // $90B4  always taken
 l_137:                     ldx  #$03    // $90B6
 l_138:                     stx  COLOR_RAM + $123    // $90B8
                            stx  COLOR_RAM + $124    // $90BB
@@ -10202,7 +10153,7 @@ l_138:                     stx  COLOR_RAM + $123    // $90B8
                            bmi  l_139    // $90C2  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $90C4
                            sta  screen_ram + $123    // $90C6
-                           bne  l_140    // $90C9  paint_page_smc_af_aa_c8_$862 was non-zero?
+                           bne  l_140    // $90C9  always taken
 l_139:                     lax  (zp_decoder_dest_lo),y    // $90CB
                            lda  hex_digit_hi_lut,x    // $90CD
                            sta  screen_ram + $123    // $90D0
@@ -10210,10 +10161,10 @@ l_139:                     lax  (zp_decoder_dest_lo),y    // $90CB
 l_140:                     sta  screen_ram + $124    // $90D6
                            iny    // $90D9
                            asl  zp_paint_scratch    // $90DA
-                           bmi  l_141    // $90DC  zp_paint_scratch had bit 7 set?
+                           bmi  l_141    // $90DC  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $90DE
                            sta  screen_ram + $125    // $90E0
-                           bne  l_142    // $90E3  paint_page_smc_af_aa_c8_$87C was non-zero?
+                           bne  l_142    // $90E3  always taken
 l_141:                     lax  (zp_decoder_dest_lo),y    // $90E5
                            lda  hex_digit_hi_lut,x    // $90E7
                            sta  screen_ram + $125    // $90EA
@@ -10221,12 +10172,12 @@ l_141:                     lax  (zp_decoder_dest_lo),y    // $90E5
 l_142:                     sta  screen_ram + $126    // $90F0
                            iny    // $90F3
                            asl  zp_paint_scratch    // $90F4
-                           bmi  l_143    // $90F6  zp_paint_scratch had bit 7 set?
+                           bmi  l_143    // $90F6  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $90F8
                            sta  screen_ram + $128    // $90FA
                            sta  screen_ram + $129    // $90FD
                            lda  #$20    // $9100
-                           bne  l_144    // $9102  paint_page_smc_af_aa_c8_$89E was non-zero?
+                           bne  l_144    // $9102  always taken
 l_143:                     lax  (zp_decoder_dest_lo),y    // $9104
                            lda  seqED_color_lut,x    // $9106
                            sta  screen_ram + $128    // $9109
@@ -10243,7 +10194,7 @@ l_144:                     sta  screen_ram + $12A    // $9115
                            txa    // $9125
                            bpl  l_145    // $9126  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $9128
-                           bne  l_146    // $912A  paint_page_smc_af_aa_c8_$8C6 was non-zero?
+                           bne  l_146    // $912A  always taken
 l_145:                     ldx  #$03    // $912C
 l_146:                     stx  COLOR_RAM + $12C    // $912E
                            stx  COLOR_RAM + $12D    // $9131
@@ -10253,7 +10204,7 @@ l_146:                     stx  COLOR_RAM + $12C    // $912E
                            bmi  l_147    // $9138  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $913A
                            sta  screen_ram + $12C    // $913C
-                           bne  l_148    // $913F  paint_page_smc_af_aa_c8_$8D8 was non-zero?
+                           bne  l_148    // $913F  always taken
 l_147:                     lax  (zp_scratch_9e),y    // $9141
                            lda  hex_digit_hi_lut,x    // $9143
                            sta  screen_ram + $12C    // $9146
@@ -10261,10 +10212,10 @@ l_147:                     lax  (zp_scratch_9e),y    // $9141
 l_148:                     sta  screen_ram + $12D    // $914C
                            iny    // $914F
                            asl  zp_paint_scratch    // $9150
-                           bmi  l_149    // $9152  zp_paint_scratch had bit 7 set?
+                           bmi  l_149    // $9152  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $9154
                            sta  screen_ram + $12E    // $9156
-                           bne  l_150    // $9159  paint_page_smc_af_aa_c8_$8F2 was non-zero?
+                           bne  l_150    // $9159  always taken
 l_149:                     lax  (zp_scratch_9e),y    // $915B
                            lda  hex_digit_hi_lut,x    // $915D
                            sta  screen_ram + $12E    // $9160
@@ -10272,12 +10223,12 @@ l_149:                     lax  (zp_scratch_9e),y    // $915B
 l_150:                     sta  screen_ram + $12F    // $9166
                            iny    // $9169
                            asl  zp_paint_scratch    // $916A
-                           bmi  l_151    // $916C  zp_paint_scratch had bit 7 set?
+                           bmi  l_151    // $916C  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $916E
                            sta  screen_ram + $131    // $9170
                            sta  screen_ram + $132    // $9173
                            lda  #$20    // $9176
-                           bne  l_152    // $9178  paint_page_smc_af_aa_c8_$914 was non-zero?
+                           bne  l_152    // $9178  always taken
 l_151:                     lax  (zp_scratch_9e),y    // $917A
                            lda  seqED_color_lut,x    // $917C
                            sta  screen_ram + $131    // $917F
@@ -10286,10 +10237,7 @@ l_151:                     lax  (zp_scratch_9e),y    // $917A
                            lda  seqED_checkerboard_lut,x    // $9188
 l_152:                     sta  screen_ram + $133    // $918B
                            iny    // $918E
-//   step-idiom: source = paint_page_smc_af_aa_c8_$841  (= $90A4)
-//               decremented 4× via DEX/DEY/DEC     ; final step @ $918E
-//               test     = BPL "had bit 7 clear?"
-                           bpl  l_153    // $918F  paint_page_smc_af_aa_c8_$841 stepped 4 and had bit 7 clear?
+                           bpl  l_153    // $918F  (paint_page_smc_af_aa_c8_$841 + 4) had bit 7 clear?
                            ldy  page_pair_counter    // $9191
                            iny    // $9194
                            jsr  pat_base_resolve_v012    // $9195
@@ -10310,17 +10258,17 @@ l_153:                     lda  seqED_status_ruler_template,y    // $919A
                            txa    // $91BC
                            bpl  l_154    // $91BD  (zp_ptr1_lo),Y had bit 7 clear?
                            ldx  #$02    // $91BF
-                           bne  l_155    // $91C1  paint_page_smc_af_aa_c8_$95D was non-zero?
+                           bne  l_155    // $91C1  always taken
 l_154:                     ldx  #$03    // $91C3
 l_155:                     stx  COLOR_RAM + $142    // $91C5
                            stx  COLOR_RAM + $143    // $91C8
                            iny    // $91CB
                            asl    // $91CC
                            sta  zp_paint_scratch    // $91CD
-                           bmi  l_156    // $91CF  (zp_ptr1_lo),Y had bit 7 set?
+                           bmi  l_156    // $91CF  (zp_ptr1_lo),Y had bit 6 set?
                            lda  #$2E    // $91D1
                            sta  screen_ram + $142    // $91D3
-                           bne  l_157    // $91D6  paint_page_smc_af_aa_c8_$96F was non-zero?
+                           bne  l_157    // $91D6  always taken
 l_156:                     lax  (zp_ptr1_lo),y    // $91D8
                            lda  hex_digit_hi_lut,x    // $91DA
                            sta  screen_ram + $142    // $91DD
@@ -10328,10 +10276,10 @@ l_156:                     lax  (zp_ptr1_lo),y    // $91D8
 l_157:                     sta  screen_ram + $143    // $91E3
                            iny    // $91E6
                            asl  zp_paint_scratch    // $91E7
-                           bmi  l_158    // $91E9  zp_paint_scratch had bit 7 set?
+                           bmi  l_158    // $91E9  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $91EB
                            sta  screen_ram + $144    // $91ED
-                           bne  l_159    // $91F0  paint_page_smc_af_aa_c8_$989 was non-zero?
+                           bne  l_159    // $91F0  always taken
 l_158:                     lax  (zp_ptr1_lo),y    // $91F2
                            lda  hex_digit_hi_lut,x    // $91F4
                            sta  screen_ram + $144    // $91F7
@@ -10339,12 +10287,12 @@ l_158:                     lax  (zp_ptr1_lo),y    // $91F2
 l_159:                     sta  screen_ram + $145    // $91FD
                            iny    // $9200
                            asl  zp_paint_scratch    // $9201
-                           bmi  l_160    // $9203  zp_paint_scratch had bit 7 set?
+                           bmi  l_160    // $9203  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $9205
                            sta  screen_ram + $147    // $9207
                            sta  screen_ram + $148    // $920A
                            lda  #$20    // $920D
-                           bne  l_161    // $920F  paint_page_smc_af_aa_c8_$9AB was non-zero?
+                           bne  l_161    // $920F  always taken
 l_160:                     lax  (zp_ptr1_lo),y    // $9211
                            lda  seqED_color_lut,x    // $9213
                            sta  screen_ram + $147    // $9216
@@ -10361,7 +10309,7 @@ l_161:                     sta  screen_ram + $149    // $9222
                            txa    // $9231
                            bpl  l_162    // $9232  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $9234
-                           bne  l_163    // $9236  paint_page_smc_af_aa_c8_$9D2 was non-zero?
+                           bne  l_163    // $9236  always taken
 l_162:                     ldx  #$03    // $9238
 l_163:                     stx  COLOR_RAM + $14B    // $923A
                            stx  COLOR_RAM + $14C    // $923D
@@ -10371,7 +10319,7 @@ l_163:                     stx  COLOR_RAM + $14B    // $923A
                            bmi  l_164    // $9244  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $9246
                            sta  screen_ram + $14B    // $9248
-                           bne  l_165    // $924B  paint_page_smc_af_aa_c8_$9E4 was non-zero?
+                           bne  l_165    // $924B  always taken
 l_164:                     lax  (zp_decoder_dest_lo),y    // $924D
                            lda  hex_digit_hi_lut,x    // $924F
                            sta  screen_ram + $14B    // $9252
@@ -10379,10 +10327,10 @@ l_164:                     lax  (zp_decoder_dest_lo),y    // $924D
 l_165:                     sta  screen_ram + $14C    // $9258
                            iny    // $925B
                            asl  zp_paint_scratch    // $925C
-                           bmi  l_166    // $925E  zp_paint_scratch had bit 7 set?
+                           bmi  l_166    // $925E  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $9260
                            sta  screen_ram + $14D    // $9262
-                           bne  l_167    // $9265  paint_page_smc_af_aa_c8_$9FE was non-zero?
+                           bne  l_167    // $9265  always taken
 l_166:                     lax  (zp_decoder_dest_lo),y    // $9267
                            lda  hex_digit_hi_lut,x    // $9269
                            sta  screen_ram + $14D    // $926C
@@ -10390,12 +10338,12 @@ l_166:                     lax  (zp_decoder_dest_lo),y    // $9267
 l_167:                     sta  screen_ram + $14E    // $9272
                            iny    // $9275
                            asl  zp_paint_scratch    // $9276
-                           bmi  l_168    // $9278  zp_paint_scratch had bit 7 set?
+                           bmi  l_168    // $9278  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $927A
                            sta  screen_ram + $150    // $927C
                            sta  screen_ram + $151    // $927F
                            lda  #$20    // $9282
-                           bne  l_169    // $9284  paint_page_smc_af_aa_c8_$A20 was non-zero?
+                           bne  l_169    // $9284  always taken
 l_168:                     lax  (zp_decoder_dest_lo),y    // $9286
                            lda  seqED_color_lut,x    // $9288
                            sta  screen_ram + $150    // $928B
@@ -10412,7 +10360,7 @@ l_169:                     sta  screen_ram + $152    // $9297
                            txa    // $92A7
                            bpl  l_170    // $92A8  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $92AA
-                           bne  l_171    // $92AC  paint_page_smc_af_aa_c8_$A48 was non-zero?
+                           bne  l_171    // $92AC  always taken
 l_170:                     ldx  #$03    // $92AE
 l_171:                     stx  COLOR_RAM + $154    // $92B0
                            stx  COLOR_RAM + $155    // $92B3
@@ -10422,7 +10370,7 @@ l_171:                     stx  COLOR_RAM + $154    // $92B0
                            bmi  l_172    // $92BA  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $92BC
                            sta  screen_ram + $154    // $92BE
-                           bne  l_173    // $92C1  paint_page_smc_af_aa_c8_$A5A was non-zero?
+                           bne  l_173    // $92C1  always taken
 l_172:                     lax  (zp_scratch_9e),y    // $92C3
                            lda  hex_digit_hi_lut,x    // $92C5
                            sta  screen_ram + $154    // $92C8
@@ -10430,10 +10378,10 @@ l_172:                     lax  (zp_scratch_9e),y    // $92C3
 l_173:                     sta  screen_ram + $155    // $92CE
                            iny    // $92D1
                            asl  zp_paint_scratch    // $92D2
-                           bmi  l_174    // $92D4  zp_paint_scratch had bit 7 set?
+                           bmi  l_174    // $92D4  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $92D6
                            sta  screen_ram + $156    // $92D8
-                           bne  l_175    // $92DB  paint_page_smc_af_aa_c8_$A74 was non-zero?
+                           bne  l_175    // $92DB  always taken
 l_174:                     lax  (zp_scratch_9e),y    // $92DD
                            lda  hex_digit_hi_lut,x    // $92DF
                            sta  screen_ram + $156    // $92E2
@@ -10441,12 +10389,12 @@ l_174:                     lax  (zp_scratch_9e),y    // $92DD
 l_175:                     sta  screen_ram + $157    // $92E8
                            iny    // $92EB
                            asl  zp_paint_scratch    // $92EC
-                           bmi  l_176    // $92EE  zp_paint_scratch had bit 7 set?
+                           bmi  l_176    // $92EE  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $92F0
                            sta  screen_ram + $159    // $92F2
                            sta  screen_ram + $15A    // $92F5
                            lda  #$20    // $92F8
-                           bne  l_177    // $92FA  paint_page_smc_af_aa_c8_$A96 was non-zero?
+                           bne  l_177    // $92FA  always taken
 l_176:                     lax  (zp_scratch_9e),y    // $92FC
                            lda  seqED_color_lut,x    // $92FE
                            sta  screen_ram + $159    // $9301
@@ -10455,10 +10403,7 @@ l_176:                     lax  (zp_scratch_9e),y    // $92FC
                            lda  seqED_checkerboard_lut,x    // $930A
 l_177:                     sta  screen_ram + $15B    // $930D
                            iny    // $9310
-//   step-idiom: source = paint_page_smc_af_aa_c8_$9C3  (= $9226)
-//               decremented 4× via DEX/DEY/DEC     ; final step @ $9310
-//               test     = BPL "had bit 7 clear?"
-                           bpl  l_178    // $9311  paint_page_smc_af_aa_c8_$9C3 stepped 4 and had bit 7 clear?
+                           bpl  l_178    // $9311  (paint_page_smc_af_aa_c8_$9C3 + 4) had bit 7 clear?
                            ldy  page_pair_counter    // $9313
                            iny    // $9316
                            jsr  pat_base_resolve_v012    // $9317
@@ -10479,17 +10424,17 @@ l_178:                     lda  seqED_status_ruler_template,y    // $931C
                            txa    // $933E
                            bpl  l_179    // $933F  (zp_ptr1_lo),Y had bit 7 clear?
                            ldx  #$02    // $9341
-                           bne  l_180    // $9343  paint_page_smc_af_aa_c8_$ADF was non-zero?
+                           bne  l_180    // $9343  always taken
 l_179:                     ldx  #$03    // $9345
 l_180:                     stx  COLOR_RAM + $16A    // $9347
                            stx  COLOR_RAM + $16B    // $934A
                            iny    // $934D
                            asl    // $934E
                            sta  zp_paint_scratch    // $934F
-                           bmi  l_181    // $9351  (zp_ptr1_lo),Y had bit 7 set?
+                           bmi  l_181    // $9351  (zp_ptr1_lo),Y had bit 6 set?
                            lda  #$2E    // $9353
                            sta  screen_ram + $16A    // $9355
-                           bne  l_182    // $9358  paint_page_smc_af_aa_c8_$AF1 was non-zero?
+                           bne  l_182    // $9358  always taken
 l_181:                     lax  (zp_ptr1_lo),y    // $935A
                            lda  hex_digit_hi_lut,x    // $935C
                            sta  screen_ram + $16A    // $935F
@@ -10497,10 +10442,10 @@ l_181:                     lax  (zp_ptr1_lo),y    // $935A
 l_182:                     sta  screen_ram + $16B    // $9365
                            iny    // $9368
                            asl  zp_paint_scratch    // $9369
-                           bmi  l_183    // $936B  zp_paint_scratch had bit 7 set?
+                           bmi  l_183    // $936B  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $936D
                            sta  screen_ram + $16C    // $936F
-                           bne  l_184    // $9372  paint_page_smc_af_aa_c8_$B0B was non-zero?
+                           bne  l_184    // $9372  always taken
 l_183:                     lax  (zp_ptr1_lo),y    // $9374
                            lda  hex_digit_hi_lut,x    // $9376
                            sta  screen_ram + $16C    // $9379
@@ -10508,12 +10453,12 @@ l_183:                     lax  (zp_ptr1_lo),y    // $9374
 l_184:                     sta  screen_ram + $16D    // $937F
                            iny    // $9382
                            asl  zp_paint_scratch    // $9383
-                           bmi  l_185    // $9385  zp_paint_scratch had bit 7 set?
+                           bmi  l_185    // $9385  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $9387
                            sta  screen_ram + $16F    // $9389
                            sta  screen_ram + $170    // $938C
                            lda  #$20    // $938F
-                           bne  l_186    // $9391  paint_page_smc_af_aa_c8_$B2D was non-zero?
+                           bne  l_186    // $9391  always taken
 l_185:                     lax  (zp_ptr1_lo),y    // $9393
                            lda  seqED_color_lut,x    // $9395
                            sta  screen_ram + $16F    // $9398
@@ -10530,7 +10475,7 @@ l_186:                     sta  screen_ram + $171    // $93A4
                            txa    // $93B3
                            bpl  l_187    // $93B4  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $93B6
-                           bne  l_188    // $93B8  paint_page_smc_af_aa_c8_$B54 was non-zero?
+                           bne  l_188    // $93B8  always taken
 l_187:                     ldx  #$03    // $93BA
 l_188:                     stx  COLOR_RAM + $173    // $93BC
                            stx  COLOR_RAM + $174    // $93BF
@@ -10540,7 +10485,7 @@ l_188:                     stx  COLOR_RAM + $173    // $93BC
                            bmi  l_189    // $93C6  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $93C8
                            sta  screen_ram + $173    // $93CA
-                           bne  l_190    // $93CD  paint_page_smc_af_aa_c8_$B66 was non-zero?
+                           bne  l_190    // $93CD  always taken
 l_189:                     lax  (zp_decoder_dest_lo),y    // $93CF
                            lda  hex_digit_hi_lut,x    // $93D1
                            sta  screen_ram + $173    // $93D4
@@ -10548,10 +10493,10 @@ l_189:                     lax  (zp_decoder_dest_lo),y    // $93CF
 l_190:                     sta  screen_ram + $174    // $93DA
                            iny    // $93DD
                            asl  zp_paint_scratch    // $93DE
-                           bmi  l_191    // $93E0  zp_paint_scratch had bit 7 set?
+                           bmi  l_191    // $93E0  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $93E2
                            sta  screen_ram + $175    // $93E4
-                           bne  l_192    // $93E7  paint_page_smc_af_aa_c8_$B80 was non-zero?
+                           bne  l_192    // $93E7  always taken
 l_191:                     lax  (zp_decoder_dest_lo),y    // $93E9
                            lda  hex_digit_hi_lut,x    // $93EB
                            sta  screen_ram + $175    // $93EE
@@ -10559,12 +10504,12 @@ l_191:                     lax  (zp_decoder_dest_lo),y    // $93E9
 l_192:                     sta  screen_ram + $176    // $93F4
                            iny    // $93F7
                            asl  zp_paint_scratch    // $93F8
-                           bmi  l_193    // $93FA  zp_paint_scratch had bit 7 set?
+                           bmi  l_193    // $93FA  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $93FC
                            sta  screen_ram + $178    // $93FE
                            sta  screen_ram + $179    // $9401
                            lda  #$20    // $9404
-                           bne  l_194    // $9406  paint_page_smc_af_aa_c8_$BA2 was non-zero?
+                           bne  l_194    // $9406  always taken
 l_193:                     lax  (zp_decoder_dest_lo),y    // $9408
                            lda  seqED_color_lut,x    // $940A
                            sta  screen_ram + $178    // $940D
@@ -10581,7 +10526,7 @@ l_194:                     sta  screen_ram + $17A    // $9419
                            txa    // $9429
                            bpl  l_195    // $942A  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $942C
-                           bne  l_196    // $942E  paint_page_smc_af_aa_c8_$BCA was non-zero?
+                           bne  l_196    // $942E  always taken
 l_195:                     ldx  #$03    // $9430
 l_196:                     stx  COLOR_RAM + $17C    // $9432
                            stx  COLOR_RAM + $17D    // $9435
@@ -10591,7 +10536,7 @@ l_196:                     stx  COLOR_RAM + $17C    // $9432
                            bmi  l_197    // $943C  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $943E
                            sta  screen_ram + $17C    // $9440
-                           bne  l_198    // $9443  paint_page_smc_af_aa_c8_$BDC was non-zero?
+                           bne  l_198    // $9443  always taken
 l_197:                     lax  (zp_scratch_9e),y    // $9445
                            lda  hex_digit_hi_lut,x    // $9447
                            sta  screen_ram + $17C    // $944A
@@ -10599,10 +10544,10 @@ l_197:                     lax  (zp_scratch_9e),y    // $9445
 l_198:                     sta  screen_ram + $17D    // $9450
                            iny    // $9453
                            asl  zp_paint_scratch    // $9454
-                           bmi  l_199    // $9456  zp_paint_scratch had bit 7 set?
+                           bmi  l_199    // $9456  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $9458
                            sta  screen_ram + $17E    // $945A
-                           bne  l_200    // $945D  paint_page_smc_af_aa_c8_$BF6 was non-zero?
+                           bne  l_200    // $945D  always taken
 l_199:                     lax  (zp_scratch_9e),y    // $945F
                            lda  hex_digit_hi_lut,x    // $9461
                            sta  screen_ram + $17E    // $9464
@@ -10610,12 +10555,12 @@ l_199:                     lax  (zp_scratch_9e),y    // $945F
 l_200:                     sta  screen_ram + $17F    // $946A
                            iny    // $946D
                            asl  zp_paint_scratch    // $946E
-                           bmi  l_201    // $9470  zp_paint_scratch had bit 7 set?
+                           bmi  l_201    // $9470  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $9472
                            sta  screen_ram + $181    // $9474
                            sta  screen_ram + $182    // $9477
                            lda  #$20    // $947A
-                           bne  l_202    // $947C  paint_page_smc_af_aa_c8_$C18 was non-zero?
+                           bne  l_202    // $947C  always taken
 l_201:                     lax  (zp_scratch_9e),y    // $947E
                            lda  seqED_color_lut,x    // $9480
                            sta  screen_ram + $181    // $9483
@@ -10624,10 +10569,7 @@ l_201:                     lax  (zp_scratch_9e),y    // $947E
                            lda  seqED_checkerboard_lut,x    // $948C
 l_202:                     sta  screen_ram + $183    // $948F
                            iny    // $9492
-//   step-idiom: source = paint_page_smc_af_aa_c8_$B45  (= $93A8)
-//               decremented 4× via DEX/DEY/DEC     ; final step @ $9492
-//               test     = BPL "had bit 7 clear?"
-                           bpl  l_203    // $9493  paint_page_smc_af_aa_c8_$B45 stepped 4 and had bit 7 clear?
+                           bpl  l_203    // $9493  (paint_page_smc_af_aa_c8_$B45 + 4) had bit 7 clear?
                            ldy  page_pair_counter    // $9495
                            iny    // $9498
                            jsr  pat_base_resolve_v012    // $9499
@@ -10648,17 +10590,17 @@ l_203:                     lda  seqED_status_ruler_template,y    // $949E
                            txa    // $94C0
                            bpl  l_204    // $94C1  (zp_ptr1_lo),Y had bit 7 clear?
                            ldx  #$02    // $94C3
-                           bne  l_205    // $94C5  paint_page_smc_af_aa_c8_$C61 was non-zero?
+                           bne  l_205    // $94C5  always taken
 l_204:                     ldx  #$03    // $94C7
 l_205:                     stx  COLOR_RAM + $192    // $94C9
                            stx  COLOR_RAM + $193    // $94CC
                            iny    // $94CF
                            asl    // $94D0
                            sta  zp_paint_scratch    // $94D1
-                           bmi  l_206    // $94D3  (zp_ptr1_lo),Y had bit 7 set?
+                           bmi  l_206    // $94D3  (zp_ptr1_lo),Y had bit 6 set?
                            lda  #$2E    // $94D5
                            sta  screen_ram + $192    // $94D7
-                           bne  l_207    // $94DA  paint_page_smc_af_aa_c8_$C73 was non-zero?
+                           bne  l_207    // $94DA  always taken
 l_206:                     lax  (zp_ptr1_lo),y    // $94DC
                            lda  hex_digit_hi_lut,x    // $94DE
                            sta  screen_ram + $192    // $94E1
@@ -10666,10 +10608,10 @@ l_206:                     lax  (zp_ptr1_lo),y    // $94DC
 l_207:                     sta  screen_ram + $193    // $94E7
                            iny    // $94EA
                            asl  zp_paint_scratch    // $94EB
-                           bmi  l_208    // $94ED  zp_paint_scratch had bit 7 set?
+                           bmi  l_208    // $94ED  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $94EF
                            sta  screen_ram + $194    // $94F1
-                           bne  l_209    // $94F4  paint_page_smc_af_aa_c8_$C8D was non-zero?
+                           bne  l_209    // $94F4  always taken
 l_208:                     lax  (zp_ptr1_lo),y    // $94F6
                            lda  hex_digit_hi_lut,x    // $94F8
                            sta  screen_ram + $194    // $94FB
@@ -10677,12 +10619,12 @@ l_208:                     lax  (zp_ptr1_lo),y    // $94F6
 l_209:                     sta  screen_ram + $195    // $9501
                            iny    // $9504
                            asl  zp_paint_scratch    // $9505
-                           bmi  l_210    // $9507  zp_paint_scratch had bit 7 set?
+                           bmi  l_210    // $9507  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $9509
                            sta  screen_ram + $197    // $950B
                            sta  screen_ram + $198    // $950E
                            lda  #$20    // $9511
-                           bne  l_211    // $9513  paint_page_smc_af_aa_c8_$CAF was non-zero?
+                           bne  l_211    // $9513  always taken
 l_210:                     lax  (zp_ptr1_lo),y    // $9515
                            lda  seqED_color_lut,x    // $9517
                            sta  screen_ram + $197    // $951A
@@ -10699,7 +10641,7 @@ l_211:                     sta  screen_ram + $199    // $9526
                            txa    // $9535
                            bpl  l_212    // $9536  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $9538
-                           bne  l_213    // $953A  paint_page_smc_af_aa_c8_$CD6 was non-zero?
+                           bne  l_213    // $953A  always taken
 l_212:                     ldx  #$03    // $953C
 l_213:                     stx  COLOR_RAM + $19B    // $953E
                            stx  COLOR_RAM + $19C    // $9541
@@ -10709,7 +10651,7 @@ l_213:                     stx  COLOR_RAM + $19B    // $953E
                            bmi  l_214    // $9548  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $954A
                            sta  screen_ram + $19B    // $954C
-                           bne  l_215    // $954F  paint_page_smc_af_aa_c8_$CE8 was non-zero?
+                           bne  l_215    // $954F  always taken
 l_214:                     lax  (zp_decoder_dest_lo),y    // $9551
                            lda  hex_digit_hi_lut,x    // $9553
                            sta  screen_ram + $19B    // $9556
@@ -10717,10 +10659,10 @@ l_214:                     lax  (zp_decoder_dest_lo),y    // $9551
 l_215:                     sta  screen_ram + $19C    // $955C
                            iny    // $955F
                            asl  zp_paint_scratch    // $9560
-                           bmi  l_216    // $9562  zp_paint_scratch had bit 7 set?
+                           bmi  l_216    // $9562  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $9564
                            sta  screen_ram + $19D    // $9566
-                           bne  l_217    // $9569  paint_page_smc_af_aa_c8_$D02 was non-zero?
+                           bne  l_217    // $9569  always taken
 l_216:                     lax  (zp_decoder_dest_lo),y    // $956B
                            lda  hex_digit_hi_lut,x    // $956D
                            sta  screen_ram + $19D    // $9570
@@ -10728,12 +10670,12 @@ l_216:                     lax  (zp_decoder_dest_lo),y    // $956B
 l_217:                     sta  screen_ram + $19E    // $9576
                            iny    // $9579
                            asl  zp_paint_scratch    // $957A
-                           bmi  l_218    // $957C  zp_paint_scratch had bit 7 set?
+                           bmi  l_218    // $957C  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $957E
                            sta  screen_ram + $1A0    // $9580
                            sta  screen_ram + $1A1    // $9583
                            lda  #$20    // $9586
-                           bne  l_219    // $9588  paint_page_smc_af_aa_c8_$D24 was non-zero?
+                           bne  l_219    // $9588  always taken
 l_218:                     lax  (zp_decoder_dest_lo),y    // $958A
                            lda  seqED_color_lut,x    // $958C
                            sta  screen_ram + $1A0    // $958F
@@ -10750,7 +10692,7 @@ l_219:                     sta  screen_ram + $1A2    // $959B
                            txa    // $95AB
                            bpl  l_220    // $95AC  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $95AE
-                           bne  l_221    // $95B0  paint_page_smc_af_aa_c8_$D4C was non-zero?
+                           bne  l_221    // $95B0  always taken
 l_220:                     ldx  #$03    // $95B2
 l_221:                     stx  COLOR_RAM + $1A4    // $95B4
                            stx  COLOR_RAM + $1A5    // $95B7
@@ -10760,7 +10702,7 @@ l_221:                     stx  COLOR_RAM + $1A4    // $95B4
                            bmi  l_222    // $95BE  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $95C0
                            sta  screen_ram + $1A4    // $95C2
-                           bne  l_223    // $95C5  paint_page_smc_af_aa_c8_$D5E was non-zero?
+                           bne  l_223    // $95C5  always taken
 l_222:                     lax  (zp_scratch_9e),y    // $95C7
                            lda  hex_digit_hi_lut,x    // $95C9
                            sta  screen_ram + $1A4    // $95CC
@@ -10768,10 +10710,10 @@ l_222:                     lax  (zp_scratch_9e),y    // $95C7
 l_223:                     sta  screen_ram + $1A5    // $95D2
                            iny    // $95D5
                            asl  zp_paint_scratch    // $95D6
-                           bmi  l_224    // $95D8  zp_paint_scratch had bit 7 set?
+                           bmi  l_224    // $95D8  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $95DA
                            sta  screen_ram + $1A6    // $95DC
-                           bne  l_225    // $95DF  paint_page_smc_af_aa_c8_$D78 was non-zero?
+                           bne  l_225    // $95DF  always taken
 l_224:                     lax  (zp_scratch_9e),y    // $95E1
                            lda  hex_digit_hi_lut,x    // $95E3
                            sta  screen_ram + $1A6    // $95E6
@@ -10779,12 +10721,12 @@ l_224:                     lax  (zp_scratch_9e),y    // $95E1
 l_225:                     sta  screen_ram + $1A7    // $95EC
                            iny    // $95EF
                            asl  zp_paint_scratch    // $95F0
-                           bmi  l_226    // $95F2  zp_paint_scratch had bit 7 set?
+                           bmi  l_226    // $95F2  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $95F4
                            sta  screen_ram + $1A9    // $95F6
                            sta  screen_ram + $1AA    // $95F9
                            lda  #$20    // $95FC
-                           bne  l_227    // $95FE  paint_page_smc_af_aa_c8_$D9A was non-zero?
+                           bne  l_227    // $95FE  always taken
 l_226:                     lax  (zp_scratch_9e),y    // $9600
                            lda  seqED_color_lut,x    // $9602
                            sta  screen_ram + $1A9    // $9605
@@ -10793,10 +10735,7 @@ l_226:                     lax  (zp_scratch_9e),y    // $9600
                            lda  seqED_checkerboard_lut,x    // $960E
 l_227:                     sta  screen_ram + $1AB    // $9611
                            iny    // $9614
-//   step-idiom: source = paint_page_smc_af_aa_c8_$CC7  (= $952A)
-//               decremented 4× via DEX/DEY/DEC     ; final step @ $9614
-//               test     = BPL "had bit 7 clear?"
-                           bpl  l_228    // $9615  paint_page_smc_af_aa_c8_$CC7 stepped 4 and had bit 7 clear?
+                           bpl  l_228    // $9615  (paint_page_smc_af_aa_c8_$CC7 + 4) had bit 7 clear?
                            ldy  page_pair_counter    // $9617
                            iny    // $961A
                            jsr  pat_base_resolve_v012    // $961B
@@ -10817,17 +10756,17 @@ l_228:                     lda  seqED_status_ruler_template,y    // $9620
                            txa    // $9642
                            bpl  l_229    // $9643  (zp_ptr1_lo),Y had bit 7 clear?
                            ldx  #$02    // $9645
-                           bne  l_230    // $9647  paint_page_smc_af_aa_c8_$DE3 was non-zero?
+                           bne  l_230    // $9647  always taken
 l_229:                     ldx  #$03    // $9649
 l_230:                     stx  COLOR_RAM + $1BA    // $964B
                            stx  COLOR_RAM + $1BB    // $964E
                            iny    // $9651
                            asl    // $9652
                            sta  zp_paint_scratch    // $9653
-                           bmi  l_231    // $9655  (zp_ptr1_lo),Y had bit 7 set?
+                           bmi  l_231    // $9655  (zp_ptr1_lo),Y had bit 6 set?
                            lda  #$2E    // $9657
                            sta  screen_ram + $1BA    // $9659
-                           bne  l_232    // $965C  paint_page_smc_af_aa_c8_$DF5 was non-zero?
+                           bne  l_232    // $965C  always taken
 l_231:                     lax  (zp_ptr1_lo),y    // $965E
                            lda  hex_digit_hi_lut,x    // $9660
                            sta  screen_ram + $1BA    // $9663
@@ -10835,10 +10774,10 @@ l_231:                     lax  (zp_ptr1_lo),y    // $965E
 l_232:                     sta  screen_ram + $1BB    // $9669
                            iny    // $966C
                            asl  zp_paint_scratch    // $966D
-                           bmi  l_233    // $966F  zp_paint_scratch had bit 7 set?
+                           bmi  l_233    // $966F  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $9671
                            sta  screen_ram + $1BC    // $9673
-                           bne  l_234    // $9676  paint_page_smc_af_aa_c8_$E0F was non-zero?
+                           bne  l_234    // $9676  always taken
 l_233:                     lax  (zp_ptr1_lo),y    // $9678
                            lda  hex_digit_hi_lut,x    // $967A
                            sta  screen_ram + $1BC    // $967D
@@ -10846,12 +10785,12 @@ l_233:                     lax  (zp_ptr1_lo),y    // $9678
 l_234:                     sta  screen_ram + $1BD    // $9683
                            iny    // $9686
                            asl  zp_paint_scratch    // $9687
-                           bmi  l_235    // $9689  zp_paint_scratch had bit 7 set?
+                           bmi  l_235    // $9689  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $968B
                            sta  screen_ram + $1BF    // $968D
                            sta  screen_ram + $1C0    // $9690
                            lda  #$20    // $9693
-                           bne  l_236    // $9695  paint_page_smc_af_aa_c8_$E31 was non-zero?
+                           bne  l_236    // $9695  always taken
 l_235:                     lax  (zp_ptr1_lo),y    // $9697
                            lda  seqED_color_lut,x    // $9699
                            sta  screen_ram + $1BF    // $969C
@@ -10868,7 +10807,7 @@ l_236:                     sta  screen_ram + $1C1    // $96A8
                            txa    // $96B7
                            bpl  l_237    // $96B8  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $96BA
-                           bne  l_238    // $96BC  paint_page_smc_af_aa_c8_$E58 was non-zero?
+                           bne  l_238    // $96BC  always taken
 l_237:                     ldx  #$03    // $96BE
 l_238:                     stx  COLOR_RAM + $1C3    // $96C0
                            stx  COLOR_RAM + $1C4    // $96C3
@@ -10878,7 +10817,7 @@ l_238:                     stx  COLOR_RAM + $1C3    // $96C0
                            bmi  l_239    // $96CA  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $96CC
                            sta  screen_ram + $1C3    // $96CE
-                           bne  l_240    // $96D1  paint_page_smc_af_aa_c8_$E6A was non-zero?
+                           bne  l_240    // $96D1  always taken
 l_239:                     lax  (zp_decoder_dest_lo),y    // $96D3
                            lda  hex_digit_hi_lut,x    // $96D5
                            sta  screen_ram + $1C3    // $96D8
@@ -10886,10 +10825,10 @@ l_239:                     lax  (zp_decoder_dest_lo),y    // $96D3
 l_240:                     sta  screen_ram + $1C4    // $96DE
                            iny    // $96E1
                            asl  zp_paint_scratch    // $96E2
-                           bmi  l_241    // $96E4  zp_paint_scratch had bit 7 set?
+                           bmi  l_241    // $96E4  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $96E6
                            sta  screen_ram + $1C5    // $96E8
-                           bne  l_242    // $96EB  paint_page_smc_af_aa_c8_$E84 was non-zero?
+                           bne  l_242    // $96EB  always taken
 l_241:                     lax  (zp_decoder_dest_lo),y    // $96ED
                            lda  hex_digit_hi_lut,x    // $96EF
                            sta  screen_ram + $1C5    // $96F2
@@ -10897,12 +10836,12 @@ l_241:                     lax  (zp_decoder_dest_lo),y    // $96ED
 l_242:                     sta  screen_ram + $1C6    // $96F8
                            iny    // $96FB
                            asl  zp_paint_scratch    // $96FC
-                           bmi  l_243    // $96FE  zp_paint_scratch had bit 7 set?
+                           bmi  l_243    // $96FE  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $9700
                            sta  screen_ram + $1C8    // $9702
                            sta  screen_ram + $1C9    // $9705
                            lda  #$20    // $9708
-                           bne  l_244    // $970A  paint_page_smc_af_aa_c8_$EA6 was non-zero?
+                           bne  l_244    // $970A  always taken
 l_243:                     lax  (zp_decoder_dest_lo),y    // $970C
                            lda  seqED_color_lut,x    // $970E
                            sta  screen_ram + $1C8    // $9711
@@ -10919,7 +10858,7 @@ l_244:                     sta  screen_ram + $1CA    // $971D
                            txa    // $972D
                            bpl  l_245    // $972E  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $9730
-                           bne  l_246    // $9732  paint_page_smc_af_aa_c8_$ECE was non-zero?
+                           bne  l_246    // $9732  always taken
 l_245:                     ldx  #$03    // $9734
 l_246:                     stx  COLOR_RAM + $1CC    // $9736
                            stx  COLOR_RAM + $1CD    // $9739
@@ -10929,7 +10868,7 @@ l_246:                     stx  COLOR_RAM + $1CC    // $9736
                            bmi  l_247    // $9740  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $9742
                            sta  screen_ram + $1CC    // $9744
-                           bne  l_248    // $9747  paint_page_smc_af_aa_c8_$EE0 was non-zero?
+                           bne  l_248    // $9747  always taken
 l_247:                     lax  (zp_scratch_9e),y    // $9749
                            lda  hex_digit_hi_lut,x    // $974B
                            sta  screen_ram + $1CC    // $974E
@@ -10937,10 +10876,10 @@ l_247:                     lax  (zp_scratch_9e),y    // $9749
 l_248:                     sta  screen_ram + $1CD    // $9754
                            iny    // $9757
                            asl  zp_paint_scratch    // $9758
-                           bmi  l_249    // $975A  zp_paint_scratch had bit 7 set?
+                           bmi  l_249    // $975A  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $975C
                            sta  screen_ram + $1CE    // $975E
-                           bne  l_250    // $9761  paint_page_smc_af_aa_c8_$EFA was non-zero?
+                           bne  l_250    // $9761  always taken
 l_249:                     lax  (zp_scratch_9e),y    // $9763
                            lda  hex_digit_hi_lut,x    // $9765
                            sta  screen_ram + $1CE    // $9768
@@ -10948,12 +10887,12 @@ l_249:                     lax  (zp_scratch_9e),y    // $9763
 l_250:                     sta  screen_ram + $1CF    // $976E
                            iny    // $9771
                            asl  zp_paint_scratch    // $9772
-                           bmi  l_251    // $9774  zp_paint_scratch had bit 7 set?
+                           bmi  l_251    // $9774  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $9776
                            sta  screen_ram + $1D1    // $9778
                            sta  screen_ram + $1D2    // $977B
                            lda  #$20    // $977E
-                           bne  l_252    // $9780  paint_page_smc_af_aa_c8_$F1C was non-zero?
+                           bne  l_252    // $9780  always taken
 l_251:                     lax  (zp_scratch_9e),y    // $9782
                            lda  seqED_color_lut,x    // $9784
                            sta  screen_ram + $1D1    // $9787
@@ -10962,10 +10901,7 @@ l_251:                     lax  (zp_scratch_9e),y    // $9782
                            lda  seqED_checkerboard_lut,x    // $9790
 l_252:                     sta  screen_ram + $1D3    // $9793
                            iny    // $9796
-//   step-idiom: source = paint_page_smc_af_aa_c8_$E49  (= $96AC)
-//               decremented 4× via DEX/DEY/DEC     ; final step @ $9796
-//               test     = BPL "had bit 7 clear?"
-                           bpl  l_253    // $9797  paint_page_smc_af_aa_c8_$E49 stepped 4 and had bit 7 clear?
+                           bpl  l_253    // $9797  (paint_page_smc_af_aa_c8_$E49 + 4) had bit 7 clear?
                            ldy  page_pair_counter    // $9799
                            iny    // $979C
                            jsr  pat_base_resolve_v012    // $979D
@@ -10986,17 +10922,17 @@ l_253:                     lda  seqED_status_ruler_template,y    // $97A2
                            txa    // $97C4
                            bpl  l_254    // $97C5  (zp_ptr1_lo),Y had bit 7 clear?
                            ldx  #$02    // $97C7
-                           bne  l_255    // $97C9  paint_page_smc_af_aa_c8_$F65 was non-zero?
+                           bne  l_255    // $97C9  always taken
 l_254:                     ldx  #$03    // $97CB
 l_255:                     stx  COLOR_RAM + $1E2    // $97CD
                            stx  COLOR_RAM + $1E3    // $97D0
                            iny    // $97D3
                            asl    // $97D4
                            sta  zp_paint_scratch    // $97D5
-                           bmi  l_256    // $97D7  (zp_ptr1_lo),Y had bit 7 set?
+                           bmi  l_256    // $97D7  (zp_ptr1_lo),Y had bit 6 set?
                            lda  #$2E    // $97D9
                            sta  screen_ram + $1E2    // $97DB
-                           bne  l_257    // $97DE  paint_page_smc_af_aa_c8_$F77 was non-zero?
+                           bne  l_257    // $97DE  always taken
 l_256:                     lax  (zp_ptr1_lo),y    // $97E0
                            lda  hex_digit_hi_lut,x    // $97E2
                            sta  screen_ram + $1E2    // $97E5
@@ -11004,10 +10940,10 @@ l_256:                     lax  (zp_ptr1_lo),y    // $97E0
 l_257:                     sta  screen_ram + $1E3    // $97EB
                            iny    // $97EE
                            asl  zp_paint_scratch    // $97EF
-                           bmi  l_258    // $97F1  zp_paint_scratch had bit 7 set?
+                           bmi  l_258    // $97F1  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $97F3
                            sta  screen_ram + $1E4    // $97F5
-                           bne  l_259    // $97F8  paint_page_smc_af_aa_c8_$F91 was non-zero?
+                           bne  l_259    // $97F8  always taken
 l_258:                     lax  (zp_ptr1_lo),y    // $97FA
                            lda  hex_digit_hi_lut,x    // $97FC
                            sta  screen_ram + $1E4    // $97FF
@@ -11015,12 +10951,12 @@ l_258:                     lax  (zp_ptr1_lo),y    // $97FA
 l_259:                     sta  screen_ram + $1E5    // $9805
                            iny    // $9808
                            asl  zp_paint_scratch    // $9809
-                           bmi  l_260    // $980B  zp_paint_scratch had bit 7 set?
+                           bmi  l_260    // $980B  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $980D
                            sta  screen_ram + $1E7    // $980F
                            sta  screen_ram + $1E8    // $9812
                            lda  #$20    // $9815
-                           bne  l_261    // $9817  paint_page_smc_af_aa_c8_$FB3 was non-zero?
+                           bne  l_261    // $9817  always taken
 l_260:                     lax  (zp_ptr1_lo),y    // $9819
                            lda  seqED_color_lut,x    // $981B
                            sta  screen_ram + $1E7    // $981E
@@ -11037,7 +10973,7 @@ l_261:                     sta  screen_ram + $1E9    // $982A
                            txa    // $9839
                            bpl  l_262    // $983A  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $983C
-                           bne  l_263    // $983E  paint_page_smc_af_aa_c8_$FDA was non-zero?
+                           bne  l_263    // $983E  always taken
 l_262:                     ldx  #$03    // $9840
 l_263:                     stx  COLOR_RAM + $1EB    // $9842
                            stx  COLOR_RAM + $1EC    // $9845
@@ -11047,7 +10983,7 @@ l_263:                     stx  COLOR_RAM + $1EB    // $9842
                            bmi  l_264    // $984C  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $984E
                            sta  screen_ram + $1EB    // $9850
-                           bne  l_265    // $9853  paint_page_smc_af_aa_c8_$FEC was non-zero?
+                           bne  l_265    // $9853  always taken
 l_264:                     lax  (zp_decoder_dest_lo),y    // $9855
                            lda  hex_digit_hi_lut,x    // $9857
                            sta  screen_ram + $1EB    // $985A
@@ -11055,10 +10991,10 @@ l_264:                     lax  (zp_decoder_dest_lo),y    // $9855
 l_265:                     sta  screen_ram + $1EC    // $9860
                            iny    // $9863
                            asl  zp_paint_scratch    // $9864
-                           bmi  l_266    // $9866  zp_paint_scratch had bit 7 set?
+                           bmi  l_266    // $9866  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $9868
                            sta  screen_ram + $1ED    // $986A
-                           bne  l_267    // $986D  paint_page_smc_af_aa_c8_$1006 was non-zero?
+                           bne  l_267    // $986D  always taken
 l_266:                     lax  (zp_decoder_dest_lo),y    // $986F
                            lda  hex_digit_hi_lut,x    // $9871
                            sta  screen_ram + $1ED    // $9874
@@ -11066,12 +11002,12 @@ l_266:                     lax  (zp_decoder_dest_lo),y    // $986F
 l_267:                     sta  screen_ram + $1EE    // $987A
                            iny    // $987D
                            asl  zp_paint_scratch    // $987E
-                           bmi  l_268    // $9880  zp_paint_scratch had bit 7 set?
+                           bmi  l_268    // $9880  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $9882
                            sta  screen_ram + $1F0    // $9884
                            sta  screen_ram + $1F1    // $9887
                            lda  #$20    // $988A
-                           bne  l_269    // $988C  paint_page_smc_af_aa_c8_$1028 was non-zero?
+                           bne  l_269    // $988C  always taken
 l_268:                     lax  (zp_decoder_dest_lo),y    // $988E
                            lda  seqED_color_lut,x    // $9890
                            sta  screen_ram + $1F0    // $9893
@@ -11088,7 +11024,7 @@ l_269:                     sta  screen_ram + $1F2    // $989F
                            txa    // $98AF
                            bpl  l_270    // $98B0  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $98B2
-                           bne  l_271    // $98B4  paint_page_smc_af_aa_c8_$1050 was non-zero?
+                           bne  l_271    // $98B4  always taken
 l_270:                     ldx  #$03    // $98B6
 l_271:                     stx  COLOR_RAM + $1F4    // $98B8
                            stx  COLOR_RAM + $1F5    // $98BB
@@ -11098,7 +11034,7 @@ l_271:                     stx  COLOR_RAM + $1F4    // $98B8
                            bmi  l_272    // $98C2  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $98C4
                            sta  screen_ram + $1F4    // $98C6
-                           bne  l_273    // $98C9  paint_page_smc_af_aa_c8_$1062 was non-zero?
+                           bne  l_273    // $98C9  always taken
 l_272:                     lax  (zp_scratch_9e),y    // $98CB
                            lda  hex_digit_hi_lut,x    // $98CD
                            sta  screen_ram + $1F4    // $98D0
@@ -11106,10 +11042,10 @@ l_272:                     lax  (zp_scratch_9e),y    // $98CB
 l_273:                     sta  screen_ram + $1F5    // $98D6
                            iny    // $98D9
                            asl  zp_paint_scratch    // $98DA
-                           bmi  l_274    // $98DC  zp_paint_scratch had bit 7 set?
+                           bmi  l_274    // $98DC  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $98DE
                            sta  screen_ram + $1F6    // $98E0
-                           bne  l_275    // $98E3  paint_page_smc_af_aa_c8_$107C was non-zero?
+                           bne  l_275    // $98E3  always taken
 l_274:                     lax  (zp_scratch_9e),y    // $98E5
                            lda  hex_digit_hi_lut,x    // $98E7
                            sta  screen_ram + $1F6    // $98EA
@@ -11117,12 +11053,12 @@ l_274:                     lax  (zp_scratch_9e),y    // $98E5
 l_275:                     sta  screen_ram + $1F7    // $98F0
                            iny    // $98F3
                            asl  zp_paint_scratch    // $98F4
-                           bmi  l_276    // $98F6  zp_paint_scratch had bit 7 set?
+                           bmi  l_276    // $98F6  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $98F8
                            sta  screen_ram + $1F9    // $98FA
                            sta  screen_ram + $1FA    // $98FD
                            lda  #$20    // $9900
-                           bne  l_277    // $9902  paint_page_smc_af_aa_c8_$109E was non-zero?
+                           bne  l_277    // $9902  always taken
 l_276:                     lax  (zp_scratch_9e),y    // $9904
                            lda  seqED_color_lut,x    // $9906
                            sta  screen_ram + $1F9    // $9909
@@ -11131,10 +11067,7 @@ l_276:                     lax  (zp_scratch_9e),y    // $9904
                            lda  seqED_checkerboard_lut,x    // $9912
 l_277:                     sta  screen_ram + $1FB    // $9915
                            iny    // $9918
-//   step-idiom: source = paint_page_smc_af_aa_c8_$FCB  (= $982E)
-//               decremented 4× via DEX/DEY/DEC     ; final step @ $9918
-//               test     = BPL "had bit 7 clear?"
-                           bpl  l_278    // $9919  paint_page_smc_af_aa_c8_$FCB stepped 4 and had bit 7 clear?
+                           bpl  l_278    // $9919  (paint_page_smc_af_aa_c8_$FCB + 4) had bit 7 clear?
                            ldy  page_pair_counter    // $991B
                            iny    // $991E
                            jsr  pat_base_resolve_v012    // $991F
@@ -11155,17 +11088,17 @@ l_278:                     lda  seqED_status_ruler_template,y    // $9924
                            txa    // $9946
                            bpl  l_279    // $9947  (zp_ptr1_lo),Y had bit 7 clear?
                            ldx  #$02    // $9949
-                           bne  l_280    // $994B  paint_page_smc_af_aa_c8_$10E7 was non-zero?
+                           bne  l_280    // $994B  always taken
 l_279:                     ldx  #$03    // $994D
 l_280:                     stx  COLOR_RAM + $20A    // $994F
                            stx  COLOR_RAM + $20B    // $9952
                            iny    // $9955
                            asl    // $9956
                            sta  zp_paint_scratch    // $9957
-                           bmi  l_281    // $9959  (zp_ptr1_lo),Y had bit 7 set?
+                           bmi  l_281    // $9959  (zp_ptr1_lo),Y had bit 6 set?
                            lda  #$2E    // $995B
                            sta  screen_ram + $20A    // $995D
-                           bne  l_282    // $9960  paint_page_smc_af_aa_c8_$10F9 was non-zero?
+                           bne  l_282    // $9960  always taken
 l_281:                     lax  (zp_ptr1_lo),y    // $9962
                            lda  hex_digit_hi_lut,x    // $9964
                            sta  screen_ram + $20A    // $9967
@@ -11173,10 +11106,10 @@ l_281:                     lax  (zp_ptr1_lo),y    // $9962
 l_282:                     sta  screen_ram + $20B    // $996D
                            iny    // $9970
                            asl  zp_paint_scratch    // $9971
-                           bmi  l_283    // $9973  zp_paint_scratch had bit 7 set?
+                           bmi  l_283    // $9973  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $9975
                            sta  screen_ram + $20C    // $9977
-                           bne  l_284    // $997A  paint_page_smc_af_aa_c8_$1113 was non-zero?
+                           bne  l_284    // $997A  always taken
 l_283:                     lax  (zp_ptr1_lo),y    // $997C
                            lda  hex_digit_hi_lut,x    // $997E
                            sta  screen_ram + $20C    // $9981
@@ -11184,12 +11117,12 @@ l_283:                     lax  (zp_ptr1_lo),y    // $997C
 l_284:                     sta  screen_ram + $20D    // $9987
                            iny    // $998A
                            asl  zp_paint_scratch    // $998B
-                           bmi  l_285    // $998D  zp_paint_scratch had bit 7 set?
+                           bmi  l_285    // $998D  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $998F
                            sta  screen_ram + $20F    // $9991
                            sta  screen_ram + $210    // $9994
                            lda  #$20    // $9997
-                           bne  l_286    // $9999  paint_page_smc_af_aa_c8_$1135 was non-zero?
+                           bne  l_286    // $9999  always taken
 l_285:                     lax  (zp_ptr1_lo),y    // $999B
                            lda  seqED_color_lut,x    // $999D
                            sta  screen_ram + $20F    // $99A0
@@ -11206,7 +11139,7 @@ l_286:                     sta  screen_ram + $211    // $99AC
                            txa    // $99BB
                            bpl  l_287    // $99BC  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $99BE
-                           bne  l_288    // $99C0  paint_page_smc_af_aa_c8_$115C was non-zero?
+                           bne  l_288    // $99C0  always taken
 l_287:                     ldx  #$03    // $99C2
 l_288:                     stx  COLOR_RAM + $213    // $99C4
                            stx  COLOR_RAM + $214    // $99C7
@@ -11216,7 +11149,7 @@ l_288:                     stx  COLOR_RAM + $213    // $99C4
                            bmi  l_289    // $99CE  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $99D0
                            sta  screen_ram + $213    // $99D2
-                           bne  l_290    // $99D5  paint_page_smc_af_aa_c8_$116E was non-zero?
+                           bne  l_290    // $99D5  always taken
 l_289:                     lax  (zp_decoder_dest_lo),y    // $99D7
                            lda  hex_digit_hi_lut,x    // $99D9
                            sta  screen_ram + $213    // $99DC
@@ -11224,10 +11157,10 @@ l_289:                     lax  (zp_decoder_dest_lo),y    // $99D7
 l_290:                     sta  screen_ram + $214    // $99E2
                            iny    // $99E5
                            asl  zp_paint_scratch    // $99E6
-                           bmi  l_291    // $99E8  zp_paint_scratch had bit 7 set?
+                           bmi  l_291    // $99E8  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $99EA
                            sta  screen_ram + $215    // $99EC
-                           bne  l_292    // $99EF  paint_page_smc_af_aa_c8_$1188 was non-zero?
+                           bne  l_292    // $99EF  always taken
 l_291:                     lax  (zp_decoder_dest_lo),y    // $99F1
                            lda  hex_digit_hi_lut,x    // $99F3
                            sta  screen_ram + $215    // $99F6
@@ -11235,12 +11168,12 @@ l_291:                     lax  (zp_decoder_dest_lo),y    // $99F1
 l_292:                     sta  screen_ram + $216    // $99FC
                            iny    // $99FF
                            asl  zp_paint_scratch    // $9A00
-                           bmi  l_293    // $9A02  zp_paint_scratch had bit 7 set?
+                           bmi  l_293    // $9A02  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $9A04
                            sta  screen_ram + $218    // $9A06
                            sta  screen_ram + $219    // $9A09
                            lda  #$20    // $9A0C
-                           bne  l_294    // $9A0E  paint_page_smc_af_aa_c8_$11AA was non-zero?
+                           bne  l_294    // $9A0E  always taken
 l_293:                     lax  (zp_decoder_dest_lo),y    // $9A10
                            lda  seqED_color_lut,x    // $9A12
                            sta  screen_ram + $218    // $9A15
@@ -11257,7 +11190,7 @@ l_294:                     sta  screen_ram + $21A    // $9A21
                            txa    // $9A31
                            bpl  l_295    // $9A32  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $9A34
-                           bne  l_296    // $9A36  paint_page_smc_af_aa_c8_$11D2 was non-zero?
+                           bne  l_296    // $9A36  always taken
 l_295:                     ldx  #$03    // $9A38
 l_296:                     stx  COLOR_RAM + $21C    // $9A3A
                            stx  COLOR_RAM + $21D    // $9A3D
@@ -11267,7 +11200,7 @@ l_296:                     stx  COLOR_RAM + $21C    // $9A3A
                            bmi  l_297    // $9A44  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $9A46
                            sta  screen_ram + $21C    // $9A48
-                           bne  l_298    // $9A4B  paint_page_smc_af_aa_c8_$11E4 was non-zero?
+                           bne  l_298    // $9A4B  always taken
 l_297:                     lax  (zp_scratch_9e),y    // $9A4D
                            lda  hex_digit_hi_lut,x    // $9A4F
                            sta  screen_ram + $21C    // $9A52
@@ -11275,10 +11208,10 @@ l_297:                     lax  (zp_scratch_9e),y    // $9A4D
 l_298:                     sta  screen_ram + $21D    // $9A58
                            iny    // $9A5B
                            asl  zp_paint_scratch    // $9A5C
-                           bmi  l_299    // $9A5E  zp_paint_scratch had bit 7 set?
+                           bmi  l_299    // $9A5E  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $9A60
                            sta  screen_ram + $21E    // $9A62
-                           bne  l_300    // $9A65  paint_page_smc_af_aa_c8_$11FE was non-zero?
+                           bne  l_300    // $9A65  always taken
 l_299:                     lax  (zp_scratch_9e),y    // $9A67
                            lda  hex_digit_hi_lut,x    // $9A69
                            sta  screen_ram + $21E    // $9A6C
@@ -11286,12 +11219,12 @@ l_299:                     lax  (zp_scratch_9e),y    // $9A67
 l_300:                     sta  screen_ram + $21F    // $9A72
                            iny    // $9A75
                            asl  zp_paint_scratch    // $9A76
-                           bmi  l_301    // $9A78  zp_paint_scratch had bit 7 set?
+                           bmi  l_301    // $9A78  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $9A7A
                            sta  screen_ram + $221    // $9A7C
                            sta  screen_ram + $222    // $9A7F
                            lda  #$20    // $9A82
-                           bne  l_302    // $9A84  paint_page_smc_af_aa_c8_$1220 was non-zero?
+                           bne  l_302    // $9A84  always taken
 l_301:                     lax  (zp_scratch_9e),y    // $9A86
                            lda  seqED_color_lut,x    // $9A88
                            sta  screen_ram + $221    // $9A8B
@@ -11300,10 +11233,7 @@ l_301:                     lax  (zp_scratch_9e),y    // $9A86
                            lda  seqED_checkerboard_lut,x    // $9A94
 l_302:                     sta  screen_ram + $223    // $9A97
                            iny    // $9A9A
-//   step-idiom: source = paint_page_smc_af_aa_c8_$114D  (= $99B0)
-//               decremented 4× via DEX/DEY/DEC     ; final step @ $9A9A
-//               test     = BPL "had bit 7 clear?"
-                           bpl  l_303    // $9A9B  paint_page_smc_af_aa_c8_$114D stepped 4 and had bit 7 clear?
+                           bpl  l_303    // $9A9B  (paint_page_smc_af_aa_c8_$114D + 4) had bit 7 clear?
                            ldy  page_pair_counter    // $9A9D
                            iny    // $9AA0
                            jsr  pat_base_resolve_v012    // $9AA1
@@ -11324,17 +11254,17 @@ l_303:                     lda  seqED_status_ruler_template,y    // $9AA6
                            txa    // $9AC8
                            bpl  l_304    // $9AC9  (zp_ptr1_lo),Y had bit 7 clear?
                            ldx  #$02    // $9ACB
-                           bne  l_305    // $9ACD  paint_page_smc_af_aa_c8_$1269 was non-zero?
+                           bne  l_305    // $9ACD  always taken
 l_304:                     ldx  #$03    // $9ACF
 l_305:                     stx  COLOR_RAM + $232    // $9AD1
                            stx  COLOR_RAM + $233    // $9AD4
                            iny    // $9AD7
                            asl    // $9AD8
                            sta  zp_paint_scratch    // $9AD9
-                           bmi  l_306    // $9ADB  (zp_ptr1_lo),Y had bit 7 set?
+                           bmi  l_306    // $9ADB  (zp_ptr1_lo),Y had bit 6 set?
                            lda  #$2E    // $9ADD
                            sta  screen_ram + $232    // $9ADF
-                           bne  l_307    // $9AE2  paint_page_smc_af_aa_c8_$127B was non-zero?
+                           bne  l_307    // $9AE2  always taken
 l_306:                     lax  (zp_ptr1_lo),y    // $9AE4
                            lda  hex_digit_hi_lut,x    // $9AE6
                            sta  screen_ram + $232    // $9AE9
@@ -11342,10 +11272,10 @@ l_306:                     lax  (zp_ptr1_lo),y    // $9AE4
 l_307:                     sta  screen_ram + $233    // $9AEF
                            iny    // $9AF2
                            asl  zp_paint_scratch    // $9AF3
-                           bmi  l_308    // $9AF5  zp_paint_scratch had bit 7 set?
+                           bmi  l_308    // $9AF5  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $9AF7
                            sta  screen_ram + $234    // $9AF9
-                           bne  l_309    // $9AFC  paint_page_smc_af_aa_c8_$1295 was non-zero?
+                           bne  l_309    // $9AFC  always taken
 l_308:                     lax  (zp_ptr1_lo),y    // $9AFE
                            lda  hex_digit_hi_lut,x    // $9B00
                            sta  screen_ram + $234    // $9B03
@@ -11353,12 +11283,12 @@ l_308:                     lax  (zp_ptr1_lo),y    // $9AFE
 l_309:                     sta  screen_ram + $235    // $9B09
                            iny    // $9B0C
                            asl  zp_paint_scratch    // $9B0D
-                           bmi  l_310    // $9B0F  zp_paint_scratch had bit 7 set?
+                           bmi  l_310    // $9B0F  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $9B11
                            sta  screen_ram + $237    // $9B13
                            sta  screen_ram + $238    // $9B16
                            lda  #$20    // $9B19
-                           bne  l_311    // $9B1B  paint_page_smc_af_aa_c8_$12B7 was non-zero?
+                           bne  l_311    // $9B1B  always taken
 l_310:                     lax  (zp_ptr1_lo),y    // $9B1D
                            lda  seqED_color_lut,x    // $9B1F
                            sta  screen_ram + $237    // $9B22
@@ -11375,7 +11305,7 @@ l_311:                     sta  screen_ram + $239    // $9B2E
                            txa    // $9B3D
                            bpl  l_312    // $9B3E  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $9B40
-                           bne  l_313    // $9B42  paint_page_smc_af_aa_c8_$12DE was non-zero?
+                           bne  l_313    // $9B42  always taken
 l_312:                     ldx  #$03    // $9B44
 l_313:                     stx  COLOR_RAM + $23B    // $9B46
                            stx  COLOR_RAM + $23C    // $9B49
@@ -11385,7 +11315,7 @@ l_313:                     stx  COLOR_RAM + $23B    // $9B46
                            bmi  l_314    // $9B50  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $9B52
                            sta  screen_ram + $23B    // $9B54
-                           bne  l_315    // $9B57  paint_page_smc_af_aa_c8_$12F0 was non-zero?
+                           bne  l_315    // $9B57  always taken
 l_314:                     lax  (zp_decoder_dest_lo),y    // $9B59
                            lda  hex_digit_hi_lut,x    // $9B5B
                            sta  screen_ram + $23B    // $9B5E
@@ -11393,10 +11323,10 @@ l_314:                     lax  (zp_decoder_dest_lo),y    // $9B59
 l_315:                     sta  screen_ram + $23C    // $9B64
                            iny    // $9B67
                            asl  zp_paint_scratch    // $9B68
-                           bmi  l_316    // $9B6A  zp_paint_scratch had bit 7 set?
+                           bmi  l_316    // $9B6A  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $9B6C
                            sta  screen_ram + $23D    // $9B6E
-                           bne  l_317    // $9B71  paint_page_smc_af_aa_c8_$130A was non-zero?
+                           bne  l_317    // $9B71  always taken
 l_316:                     lax  (zp_decoder_dest_lo),y    // $9B73
                            lda  hex_digit_hi_lut,x    // $9B75
                            sta  screen_ram + $23D    // $9B78
@@ -11404,12 +11334,12 @@ l_316:                     lax  (zp_decoder_dest_lo),y    // $9B73
 l_317:                     sta  screen_ram + $23E    // $9B7E
                            iny    // $9B81
                            asl  zp_paint_scratch    // $9B82
-                           bmi  l_318    // $9B84  zp_paint_scratch had bit 7 set?
+                           bmi  l_318    // $9B84  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $9B86
                            sta  screen_ram + $240    // $9B88
                            sta  screen_ram + $241    // $9B8B
                            lda  #$20    // $9B8E
-                           bne  l_319    // $9B90  paint_page_smc_af_aa_c8_$132C was non-zero?
+                           bne  l_319    // $9B90  always taken
 l_318:                     lax  (zp_decoder_dest_lo),y    // $9B92
                            lda  seqED_color_lut,x    // $9B94
                            sta  screen_ram + $240    // $9B97
@@ -11426,7 +11356,7 @@ l_319:                     sta  screen_ram + $242    // $9BA3
                            txa    // $9BB3
                            bpl  l_320    // $9BB4  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $9BB6
-                           bne  l_321    // $9BB8  paint_page_smc_af_aa_c8_$1354 was non-zero?
+                           bne  l_321    // $9BB8  always taken
 l_320:                     ldx  #$03    // $9BBA
 l_321:                     stx  COLOR_RAM + $244    // $9BBC
                            stx  COLOR_RAM + $245    // $9BBF
@@ -11436,7 +11366,7 @@ l_321:                     stx  COLOR_RAM + $244    // $9BBC
                            bmi  l_322    // $9BC6  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $9BC8
                            sta  screen_ram + $244    // $9BCA
-                           bne  l_323    // $9BCD  paint_page_smc_af_aa_c8_$1366 was non-zero?
+                           bne  l_323    // $9BCD  always taken
 l_322:                     lax  (zp_scratch_9e),y    // $9BCF
                            lda  hex_digit_hi_lut,x    // $9BD1
                            sta  screen_ram + $244    // $9BD4
@@ -11444,10 +11374,10 @@ l_322:                     lax  (zp_scratch_9e),y    // $9BCF
 l_323:                     sta  screen_ram + $245    // $9BDA
                            iny    // $9BDD
                            asl  zp_paint_scratch    // $9BDE
-                           bmi  l_324    // $9BE0  zp_paint_scratch had bit 7 set?
+                           bmi  l_324    // $9BE0  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $9BE2
                            sta  screen_ram + $246    // $9BE4
-                           bne  l_325    // $9BE7  paint_page_smc_af_aa_c8_$1380 was non-zero?
+                           bne  l_325    // $9BE7  always taken
 l_324:                     lax  (zp_scratch_9e),y    // $9BE9
                            lda  hex_digit_hi_lut,x    // $9BEB
                            sta  screen_ram + $246    // $9BEE
@@ -11455,12 +11385,12 @@ l_324:                     lax  (zp_scratch_9e),y    // $9BE9
 l_325:                     sta  screen_ram + $247    // $9BF4
                            iny    // $9BF7
                            asl  zp_paint_scratch    // $9BF8
-                           bmi  l_326    // $9BFA  zp_paint_scratch had bit 7 set?
+                           bmi  l_326    // $9BFA  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $9BFC
                            sta  screen_ram + $249    // $9BFE
                            sta  screen_ram + $24A    // $9C01
                            lda  #$20    // $9C04
-                           bne  l_327    // $9C06  paint_page_smc_af_aa_c8_$13A2 was non-zero?
+                           bne  l_327    // $9C06  always taken
 l_326:                     lax  (zp_scratch_9e),y    // $9C08
                            lda  seqED_color_lut,x    // $9C0A
                            sta  screen_ram + $249    // $9C0D
@@ -11469,10 +11399,7 @@ l_326:                     lax  (zp_scratch_9e),y    // $9C08
                            lda  seqED_checkerboard_lut,x    // $9C16
 l_327:                     sta  screen_ram + $24B    // $9C19
                            iny    // $9C1C
-//   step-idiom: source = paint_page_smc_af_aa_c8_$12CF  (= $9B32)
-//               decremented 4× via DEX/DEY/DEC     ; final step @ $9C1C
-//               test     = BPL "had bit 7 clear?"
-                           bpl  l_328    // $9C1D  paint_page_smc_af_aa_c8_$12CF stepped 4 and had bit 7 clear?
+                           bpl  l_328    // $9C1D  (paint_page_smc_af_aa_c8_$12CF + 4) had bit 7 clear?
                            ldy  page_pair_counter    // $9C1F
                            iny    // $9C22
                            jsr  pat_base_resolve_v012    // $9C23
@@ -11493,17 +11420,17 @@ l_328:                     lda  seqED_status_ruler_template,y    // $9C28
                            txa    // $9C4A
                            bpl  l_329    // $9C4B  (zp_ptr1_lo),Y had bit 7 clear?
                            ldx  #$02    // $9C4D
-                           bne  l_330    // $9C4F  paint_page_smc_af_aa_c8_$13EB was non-zero?
+                           bne  l_330    // $9C4F  always taken
 l_329:                     ldx  #$03    // $9C51
 l_330:                     stx  COLOR_RAM + $25A    // $9C53
                            stx  COLOR_RAM + $25B    // $9C56
                            iny    // $9C59
                            asl    // $9C5A
                            sta  zp_paint_scratch    // $9C5B
-                           bmi  l_331    // $9C5D  (zp_ptr1_lo),Y had bit 7 set?
+                           bmi  l_331    // $9C5D  (zp_ptr1_lo),Y had bit 6 set?
                            lda  #$2E    // $9C5F
                            sta  screen_ram + $25A    // $9C61
-                           bne  l_332    // $9C64  paint_page_smc_af_aa_c8_$13FD was non-zero?
+                           bne  l_332    // $9C64  always taken
 l_331:                     lax  (zp_ptr1_lo),y    // $9C66
                            lda  hex_digit_hi_lut,x    // $9C68
                            sta  screen_ram + $25A    // $9C6B
@@ -11511,10 +11438,10 @@ l_331:                     lax  (zp_ptr1_lo),y    // $9C66
 l_332:                     sta  screen_ram + $25B    // $9C71
                            iny    // $9C74
                            asl  zp_paint_scratch    // $9C75
-                           bmi  l_333    // $9C77  zp_paint_scratch had bit 7 set?
+                           bmi  l_333    // $9C77  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $9C79
                            sta  screen_ram + $25C    // $9C7B
-                           bne  l_334    // $9C7E  paint_page_smc_af_aa_c8_$1417 was non-zero?
+                           bne  l_334    // $9C7E  always taken
 l_333:                     lax  (zp_ptr1_lo),y    // $9C80
                            lda  hex_digit_hi_lut,x    // $9C82
                            sta  screen_ram + $25C    // $9C85
@@ -11522,12 +11449,12 @@ l_333:                     lax  (zp_ptr1_lo),y    // $9C80
 l_334:                     sta  screen_ram + $25D    // $9C8B
                            iny    // $9C8E
                            asl  zp_paint_scratch    // $9C8F
-                           bmi  l_335    // $9C91  zp_paint_scratch had bit 7 set?
+                           bmi  l_335    // $9C91  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $9C93
                            sta  screen_ram + $25F    // $9C95
                            sta  screen_ram + $260    // $9C98
                            lda  #$20    // $9C9B
-                           bne  l_336    // $9C9D  paint_page_smc_af_aa_c8_$1439 was non-zero?
+                           bne  l_336    // $9C9D  always taken
 l_335:                     lax  (zp_ptr1_lo),y    // $9C9F
                            lda  seqED_color_lut,x    // $9CA1
                            sta  screen_ram + $25F    // $9CA4
@@ -11544,7 +11471,7 @@ l_336:                     sta  screen_ram + $261    // $9CB0
                            txa    // $9CBF
                            bpl  l_337    // $9CC0  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $9CC2
-                           bne  l_338    // $9CC4  paint_page_smc_af_aa_c8_$1460 was non-zero?
+                           bne  l_338    // $9CC4  always taken
 l_337:                     ldx  #$03    // $9CC6
 l_338:                     stx  COLOR_RAM + $263    // $9CC8
                            stx  COLOR_RAM + $264    // $9CCB
@@ -11554,7 +11481,7 @@ l_338:                     stx  COLOR_RAM + $263    // $9CC8
                            bmi  l_339    // $9CD2  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $9CD4
                            sta  screen_ram + $263    // $9CD6
-                           bne  l_340    // $9CD9  paint_page_smc_af_aa_c8_$1472 was non-zero?
+                           bne  l_340    // $9CD9  always taken
 l_339:                     lax  (zp_decoder_dest_lo),y    // $9CDB
                            lda  hex_digit_hi_lut,x    // $9CDD
                            sta  screen_ram + $263    // $9CE0
@@ -11562,10 +11489,10 @@ l_339:                     lax  (zp_decoder_dest_lo),y    // $9CDB
 l_340:                     sta  screen_ram + $264    // $9CE6
                            iny    // $9CE9
                            asl  zp_paint_scratch    // $9CEA
-                           bmi  l_341    // $9CEC  zp_paint_scratch had bit 7 set?
+                           bmi  l_341    // $9CEC  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $9CEE
                            sta  screen_ram + $265    // $9CF0
-                           bne  l_342    // $9CF3  paint_page_smc_af_aa_c8_$148C was non-zero?
+                           bne  l_342    // $9CF3  always taken
 l_341:                     lax  (zp_decoder_dest_lo),y    // $9CF5
                            lda  hex_digit_hi_lut,x    // $9CF7
                            sta  screen_ram + $265    // $9CFA
@@ -11573,12 +11500,12 @@ l_341:                     lax  (zp_decoder_dest_lo),y    // $9CF5
 l_342:                     sta  screen_ram + $266    // $9D00
                            iny    // $9D03
                            asl  zp_paint_scratch    // $9D04
-                           bmi  l_343    // $9D06  zp_paint_scratch had bit 7 set?
+                           bmi  l_343    // $9D06  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $9D08
                            sta  screen_ram + $268    // $9D0A
                            sta  screen_ram + $269    // $9D0D
                            lda  #$20    // $9D10
-                           bne  l_344    // $9D12  paint_page_smc_af_aa_c8_$14AE was non-zero?
+                           bne  l_344    // $9D12  always taken
 l_343:                     lax  (zp_decoder_dest_lo),y    // $9D14
                            lda  seqED_color_lut,x    // $9D16
                            sta  screen_ram + $268    // $9D19
@@ -11595,7 +11522,7 @@ l_344:                     sta  screen_ram + $26A    // $9D25
                            txa    // $9D35
                            bpl  l_345    // $9D36  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $9D38
-                           bne  l_346    // $9D3A  paint_page_smc_af_aa_c8_$14D6 was non-zero?
+                           bne  l_346    // $9D3A  always taken
 l_345:                     ldx  #$03    // $9D3C
 l_346:                     stx  COLOR_RAM + $26C    // $9D3E
                            stx  COLOR_RAM + $26D    // $9D41
@@ -11605,7 +11532,7 @@ l_346:                     stx  COLOR_RAM + $26C    // $9D3E
                            bmi  l_347    // $9D48  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $9D4A
                            sta  screen_ram + $26C    // $9D4C
-                           bne  l_348    // $9D4F  paint_page_smc_af_aa_c8_$14E8 was non-zero?
+                           bne  l_348    // $9D4F  always taken
 l_347:                     lax  (zp_scratch_9e),y    // $9D51
                            lda  hex_digit_hi_lut,x    // $9D53
                            sta  screen_ram + $26C    // $9D56
@@ -11613,10 +11540,10 @@ l_347:                     lax  (zp_scratch_9e),y    // $9D51
 l_348:                     sta  screen_ram + $26D    // $9D5C
                            iny    // $9D5F
                            asl  zp_paint_scratch    // $9D60
-                           bmi  l_349    // $9D62  zp_paint_scratch had bit 7 set?
+                           bmi  l_349    // $9D62  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $9D64
                            sta  screen_ram + $26E    // $9D66
-                           bne  l_350    // $9D69  paint_page_smc_af_aa_c8_$1502 was non-zero?
+                           bne  l_350    // $9D69  always taken
 l_349:                     lax  (zp_scratch_9e),y    // $9D6B
                            lda  hex_digit_hi_lut,x    // $9D6D
                            sta  screen_ram + $26E    // $9D70
@@ -11624,12 +11551,12 @@ l_349:                     lax  (zp_scratch_9e),y    // $9D6B
 l_350:                     sta  screen_ram + $26F    // $9D76
                            iny    // $9D79
                            asl  zp_paint_scratch    // $9D7A
-                           bmi  l_351    // $9D7C  zp_paint_scratch had bit 7 set?
+                           bmi  l_351    // $9D7C  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $9D7E
                            sta  screen_ram + $271    // $9D80
                            sta  screen_ram + $272    // $9D83
                            lda  #$20    // $9D86
-                           bne  l_352    // $9D88  paint_page_smc_af_aa_c8_$1524 was non-zero?
+                           bne  l_352    // $9D88  always taken
 l_351:                     lax  (zp_scratch_9e),y    // $9D8A
                            lda  seqED_color_lut,x    // $9D8C
                            sta  screen_ram + $271    // $9D8F
@@ -11638,10 +11565,7 @@ l_351:                     lax  (zp_scratch_9e),y    // $9D8A
                            lda  seqED_checkerboard_lut,x    // $9D98
 l_352:                     sta  screen_ram + $273    // $9D9B
                            iny    // $9D9E
-//   step-idiom: source = paint_page_smc_af_aa_c8_$1451  (= $9CB4)
-//               decremented 4× via DEX/DEY/DEC     ; final step @ $9D9E
-//               test     = BPL "had bit 7 clear?"
-                           bpl  l_353    // $9D9F  paint_page_smc_af_aa_c8_$1451 stepped 4 and had bit 7 clear?
+                           bpl  l_353    // $9D9F  (paint_page_smc_af_aa_c8_$1451 + 4) had bit 7 clear?
                            ldy  page_pair_counter    // $9DA1
                            iny    // $9DA4
                            jsr  pat_base_resolve_v012    // $9DA5
@@ -11662,17 +11586,17 @@ l_353:                     lda  seqED_status_ruler_template,y    // $9DAA
                            txa    // $9DCC
                            bpl  l_354    // $9DCD  (zp_ptr1_lo),Y had bit 7 clear?
                            ldx  #$02    // $9DCF
-                           bne  l_355    // $9DD1  paint_page_smc_af_aa_c8_$156D was non-zero?
+                           bne  l_355    // $9DD1  always taken
 l_354:                     ldx  #$03    // $9DD3
 l_355:                     stx  COLOR_RAM + $282    // $9DD5
                            stx  COLOR_RAM + $283    // $9DD8
                            iny    // $9DDB
                            asl    // $9DDC
                            sta  zp_paint_scratch    // $9DDD
-                           bmi  l_356    // $9DDF  (zp_ptr1_lo),Y had bit 7 set?
+                           bmi  l_356    // $9DDF  (zp_ptr1_lo),Y had bit 6 set?
                            lda  #$2E    // $9DE1
                            sta  screen_ram + $282    // $9DE3
-                           bne  l_357    // $9DE6  paint_page_smc_af_aa_c8_$157F was non-zero?
+                           bne  l_357    // $9DE6  always taken
 l_356:                     lax  (zp_ptr1_lo),y    // $9DE8
                            lda  hex_digit_hi_lut,x    // $9DEA
                            sta  screen_ram + $282    // $9DED
@@ -11680,10 +11604,10 @@ l_356:                     lax  (zp_ptr1_lo),y    // $9DE8
 l_357:                     sta  screen_ram + $283    // $9DF3
                            iny    // $9DF6
                            asl  zp_paint_scratch    // $9DF7
-                           bmi  l_358    // $9DF9  zp_paint_scratch had bit 7 set?
+                           bmi  l_358    // $9DF9  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $9DFB
                            sta  screen_ram + $284    // $9DFD
-                           bne  l_359    // $9E00  paint_page_smc_af_aa_c8_$1599 was non-zero?
+                           bne  l_359    // $9E00  always taken
 l_358:                     lax  (zp_ptr1_lo),y    // $9E02
                            lda  hex_digit_hi_lut,x    // $9E04
                            sta  screen_ram + $284    // $9E07
@@ -11691,12 +11615,12 @@ l_358:                     lax  (zp_ptr1_lo),y    // $9E02
 l_359:                     sta  screen_ram + $285    // $9E0D
                            iny    // $9E10
                            asl  zp_paint_scratch    // $9E11
-                           bmi  l_360    // $9E13  zp_paint_scratch had bit 7 set?
+                           bmi  l_360    // $9E13  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $9E15
                            sta  screen_ram + $287    // $9E17
                            sta  screen_ram + $288    // $9E1A
                            lda  #$20    // $9E1D
-                           bne  l_361    // $9E1F  paint_page_smc_af_aa_c8_$15BB was non-zero?
+                           bne  l_361    // $9E1F  always taken
 l_360:                     lax  (zp_ptr1_lo),y    // $9E21
                            lda  seqED_color_lut,x    // $9E23
                            sta  screen_ram + $287    // $9E26
@@ -11713,7 +11637,7 @@ l_361:                     sta  screen_ram + $289    // $9E32
                            txa    // $9E41
                            bpl  l_362    // $9E42  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $9E44
-                           bne  l_363    // $9E46  paint_page_smc_af_aa_c8_$15E2 was non-zero?
+                           bne  l_363    // $9E46  always taken
 l_362:                     ldx  #$03    // $9E48
 l_363:                     stx  COLOR_RAM + $28B    // $9E4A
                            stx  COLOR_RAM + $28C    // $9E4D
@@ -11723,7 +11647,7 @@ l_363:                     stx  COLOR_RAM + $28B    // $9E4A
                            bmi  l_364    // $9E54  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $9E56
                            sta  screen_ram + $28B    // $9E58
-                           bne  l_365    // $9E5B  paint_page_smc_af_aa_c8_$15F4 was non-zero?
+                           bne  l_365    // $9E5B  always taken
 l_364:                     lax  (zp_decoder_dest_lo),y    // $9E5D
                            lda  hex_digit_hi_lut,x    // $9E5F
                            sta  screen_ram + $28B    // $9E62
@@ -11731,10 +11655,10 @@ l_364:                     lax  (zp_decoder_dest_lo),y    // $9E5D
 l_365:                     sta  screen_ram + $28C    // $9E68
                            iny    // $9E6B
                            asl  zp_paint_scratch    // $9E6C
-                           bmi  l_366    // $9E6E  zp_paint_scratch had bit 7 set?
+                           bmi  l_366    // $9E6E  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $9E70
                            sta  screen_ram + $28D    // $9E72
-                           bne  l_367    // $9E75  paint_page_smc_af_aa_c8_$160E was non-zero?
+                           bne  l_367    // $9E75  always taken
 l_366:                     lax  (zp_decoder_dest_lo),y    // $9E77
                            lda  hex_digit_hi_lut,x    // $9E79
                            sta  screen_ram + $28D    // $9E7C
@@ -11742,12 +11666,12 @@ l_366:                     lax  (zp_decoder_dest_lo),y    // $9E77
 l_367:                     sta  screen_ram + $28E    // $9E82
                            iny    // $9E85
                            asl  zp_paint_scratch    // $9E86
-                           bmi  l_368    // $9E88  zp_paint_scratch had bit 7 set?
+                           bmi  l_368    // $9E88  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $9E8A
                            sta  screen_ram + $290    // $9E8C
                            sta  screen_ram + $291    // $9E8F
                            lda  #$20    // $9E92
-                           bne  l_369    // $9E94  paint_page_smc_af_aa_c8_$1630 was non-zero?
+                           bne  l_369    // $9E94  always taken
 l_368:                     lax  (zp_decoder_dest_lo),y    // $9E96
                            lda  seqED_color_lut,x    // $9E98
                            sta  screen_ram + $290    // $9E9B
@@ -11764,7 +11688,7 @@ l_369:                     sta  screen_ram + $292    // $9EA7
                            txa    // $9EB7
                            bpl  l_370    // $9EB8  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $9EBA
-                           bne  l_371    // $9EBC  paint_page_smc_af_aa_c8_$1658 was non-zero?
+                           bne  l_371    // $9EBC  always taken
 l_370:                     ldx  #$03    // $9EBE
 l_371:                     stx  COLOR_RAM + $294    // $9EC0
                            stx  COLOR_RAM + $295    // $9EC3
@@ -11774,7 +11698,7 @@ l_371:                     stx  COLOR_RAM + $294    // $9EC0
                            bmi  l_372    // $9ECA  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $9ECC
                            sta  screen_ram + $294    // $9ECE
-                           bne  l_373    // $9ED1  paint_page_smc_af_aa_c8_$166A was non-zero?
+                           bne  l_373    // $9ED1  always taken
 l_372:                     lax  (zp_scratch_9e),y    // $9ED3
                            lda  hex_digit_hi_lut,x    // $9ED5
                            sta  screen_ram + $294    // $9ED8
@@ -11782,10 +11706,10 @@ l_372:                     lax  (zp_scratch_9e),y    // $9ED3
 l_373:                     sta  screen_ram + $295    // $9EDE
                            iny    // $9EE1
                            asl  zp_paint_scratch    // $9EE2
-                           bmi  l_374    // $9EE4  zp_paint_scratch had bit 7 set?
+                           bmi  l_374    // $9EE4  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $9EE6
                            sta  screen_ram + $296    // $9EE8
-                           bne  l_375    // $9EEB  paint_page_smc_af_aa_c8_$1684 was non-zero?
+                           bne  l_375    // $9EEB  always taken
 l_374:                     lax  (zp_scratch_9e),y    // $9EED
                            lda  hex_digit_hi_lut,x    // $9EEF
                            sta  screen_ram + $296    // $9EF2
@@ -11793,12 +11717,12 @@ l_374:                     lax  (zp_scratch_9e),y    // $9EED
 l_375:                     sta  screen_ram + $297    // $9EF8
                            iny    // $9EFB
                            asl  zp_paint_scratch    // $9EFC
-                           bmi  l_376    // $9EFE  zp_paint_scratch had bit 7 set?
+                           bmi  l_376    // $9EFE  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $9F00
                            sta  screen_ram + $299    // $9F02
                            sta  screen_ram + $29A    // $9F05
                            lda  #$20    // $9F08
-                           bne  l_377    // $9F0A  paint_page_smc_af_aa_c8_$16A6 was non-zero?
+                           bne  l_377    // $9F0A  always taken
 l_376:                     lax  (zp_scratch_9e),y    // $9F0C
                            lda  seqED_color_lut,x    // $9F0E
                            sta  screen_ram + $299    // $9F11
@@ -11807,10 +11731,7 @@ l_376:                     lax  (zp_scratch_9e),y    // $9F0C
                            lda  seqED_checkerboard_lut,x    // $9F1A
 l_377:                     sta  screen_ram + $29B    // $9F1D
                            iny    // $9F20
-//   step-idiom: source = paint_page_smc_af_aa_c8_$15D3  (= $9E36)
-//               decremented 4× via DEX/DEY/DEC     ; final step @ $9F20
-//               test     = BPL "had bit 7 clear?"
-                           bpl  l_378    // $9F21  paint_page_smc_af_aa_c8_$15D3 stepped 4 and had bit 7 clear?
+                           bpl  l_378    // $9F21  (paint_page_smc_af_aa_c8_$15D3 + 4) had bit 7 clear?
                            ldy  page_pair_counter    // $9F23
                            iny    // $9F26
                            jsr  pat_base_resolve_v012    // $9F27
@@ -11831,17 +11752,17 @@ l_378:                     lda  seqED_status_ruler_template,y    // $9F2C
                            txa    // $9F4E
                            bpl  l_379    // $9F4F  (zp_ptr1_lo),Y had bit 7 clear?
                            ldx  #$02    // $9F51
-                           bne  l_380    // $9F53  paint_page_smc_af_aa_c8_$16EF was non-zero?
+                           bne  l_380    // $9F53  always taken
 l_379:                     ldx  #$03    // $9F55
 l_380:                     stx  COLOR_RAM + $2AA    // $9F57
                            stx  COLOR_RAM + $2AB    // $9F5A
                            iny    // $9F5D
                            asl    // $9F5E
                            sta  zp_paint_scratch    // $9F5F
-                           bmi  l_381    // $9F61  (zp_ptr1_lo),Y had bit 7 set?
+                           bmi  l_381    // $9F61  (zp_ptr1_lo),Y had bit 6 set?
                            lda  #$2E    // $9F63
                            sta  screen_ram + $2AA    // $9F65
-                           bne  l_382    // $9F68  paint_page_smc_af_aa_c8_$1701 was non-zero?
+                           bne  l_382    // $9F68  always taken
 l_381:                     lax  (zp_ptr1_lo),y    // $9F6A
                            lda  hex_digit_hi_lut,x    // $9F6C
                            sta  screen_ram + $2AA    // $9F6F
@@ -11849,10 +11770,10 @@ l_381:                     lax  (zp_ptr1_lo),y    // $9F6A
 l_382:                     sta  screen_ram + $2AB    // $9F75
                            iny    // $9F78
                            asl  zp_paint_scratch    // $9F79
-                           bmi  l_383    // $9F7B  zp_paint_scratch had bit 7 set?
+                           bmi  l_383    // $9F7B  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $9F7D
                            sta  screen_ram + $2AC    // $9F7F
-                           bne  l_384    // $9F82  paint_page_smc_af_aa_c8_$171B was non-zero?
+                           bne  l_384    // $9F82  always taken
 l_383:                     lax  (zp_ptr1_lo),y    // $9F84
                            lda  hex_digit_hi_lut,x    // $9F86
                            sta  screen_ram + $2AC    // $9F89
@@ -11860,12 +11781,12 @@ l_383:                     lax  (zp_ptr1_lo),y    // $9F84
 l_384:                     sta  screen_ram + $2AD    // $9F8F
                            iny    // $9F92
                            asl  zp_paint_scratch    // $9F93
-                           bmi  l_385    // $9F95  zp_paint_scratch had bit 7 set?
+                           bmi  l_385    // $9F95  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $9F97
                            sta  screen_ram + $2AF    // $9F99
                            sta  screen_ram + $2B0    // $9F9C
                            lda  #$20    // $9F9F
-                           bne  l_386    // $9FA1  paint_page_smc_af_aa_c8_$173D was non-zero?
+                           bne  l_386    // $9FA1  always taken
 l_385:                     lax  (zp_ptr1_lo),y    // $9FA3
                            lda  seqED_color_lut,x    // $9FA5
                            sta  screen_ram + $2AF    // $9FA8
@@ -11882,7 +11803,7 @@ l_386:                     sta  screen_ram + $2B1    // $9FB4
                            txa    // $9FC3
                            bpl  l_387    // $9FC4  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $9FC6
-                           bne  l_388    // $9FC8  paint_page_smc_af_aa_c8_$1764 was non-zero?
+                           bne  l_388    // $9FC8  always taken
 l_387:                     ldx  #$03    // $9FCA
 l_388:                     stx  COLOR_RAM + $2B3    // $9FCC
                            stx  COLOR_RAM + $2B4    // $9FCF
@@ -11892,7 +11813,7 @@ l_388:                     stx  COLOR_RAM + $2B3    // $9FCC
                            bmi  l_389    // $9FD6  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $9FD8
                            sta  screen_ram + $2B3    // $9FDA
-                           bne  l_390    // $9FDD  paint_page_smc_af_aa_c8_$1776 was non-zero?
+                           bne  l_390    // $9FDD  always taken
 l_389:                     lax  (zp_decoder_dest_lo),y    // $9FDF
                            lda  hex_digit_hi_lut,x    // $9FE1
                            sta  screen_ram + $2B3    // $9FE4
@@ -11900,10 +11821,10 @@ l_389:                     lax  (zp_decoder_dest_lo),y    // $9FDF
 l_390:                     sta  screen_ram + $2B4    // $9FEA
                            iny    // $9FED
                            asl  zp_paint_scratch    // $9FEE
-                           bmi  l_391    // $9FF0  zp_paint_scratch had bit 7 set?
+                           bmi  l_391    // $9FF0  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $9FF2
                            sta  screen_ram + $2B5    // $9FF4
-                           bne  l_392    // $9FF7  paint_page_smc_af_aa_c8_$1790 was non-zero?
+                           bne  l_392    // $9FF7  always taken
 l_391:                     lax  (zp_decoder_dest_lo),y    // $9FF9
                            lda  hex_digit_hi_lut,x    // $9FFB
                            sta  screen_ram + $2B5    // $9FFE
@@ -11911,12 +11832,12 @@ l_391:                     lax  (zp_decoder_dest_lo),y    // $9FF9
 l_392:                     sta  screen_ram + $2B6    // $A004
                            iny    // $A007
                            asl  zp_paint_scratch    // $A008
-                           bmi  l_393    // $A00A  zp_paint_scratch had bit 7 set?
+                           bmi  l_393    // $A00A  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $A00C
                            sta  screen_ram + $2B8    // $A00E
                            sta  screen_ram + $2B9    // $A011
                            lda  #$20    // $A014
-                           bne  l_394    // $A016  paint_page_smc_af_aa_c8_$17B2 was non-zero?
+                           bne  l_394    // $A016  always taken
 l_393:                     lax  (zp_decoder_dest_lo),y    // $A018
                            lda  seqED_color_lut,x    // $A01A
                            sta  screen_ram + $2B8    // $A01D
@@ -11933,7 +11854,7 @@ l_394:                     sta  screen_ram + $2BA    // $A029
                            txa    // $A039
                            bpl  l_395    // $A03A  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $A03C
-                           bne  l_396    // $A03E  paint_page_smc_af_aa_c8_$17DA was non-zero?
+                           bne  l_396    // $A03E  always taken
 l_395:                     ldx  #$03    // $A040
 l_396:                     stx  COLOR_RAM + $2BC    // $A042
                            stx  COLOR_RAM + $2BD    // $A045
@@ -11943,7 +11864,7 @@ l_396:                     stx  COLOR_RAM + $2BC    // $A042
                            bmi  l_397    // $A04C  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $A04E
                            sta  screen_ram + $2BC    // $A050
-                           bne  l_398    // $A053  paint_page_smc_af_aa_c8_$17EC was non-zero?
+                           bne  l_398    // $A053  always taken
 l_397:                     lax  (zp_scratch_9e),y    // $A055
                            lda  hex_digit_hi_lut,x    // $A057
                            sta  screen_ram + $2BC    // $A05A
@@ -11951,10 +11872,10 @@ l_397:                     lax  (zp_scratch_9e),y    // $A055
 l_398:                     sta  screen_ram + $2BD    // $A060
                            iny    // $A063
                            asl  zp_paint_scratch    // $A064
-                           bmi  l_399    // $A066  zp_paint_scratch had bit 7 set?
+                           bmi  l_399    // $A066  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $A068
                            sta  screen_ram + $2BE    // $A06A
-                           bne  l_400    // $A06D  paint_page_smc_af_aa_c8_$1806 was non-zero?
+                           bne  l_400    // $A06D  always taken
 l_399:                     lax  (zp_scratch_9e),y    // $A06F
                            lda  hex_digit_hi_lut,x    // $A071
                            sta  screen_ram + $2BE    // $A074
@@ -11962,12 +11883,12 @@ l_399:                     lax  (zp_scratch_9e),y    // $A06F
 l_400:                     sta  screen_ram + $2BF    // $A07A
                            iny    // $A07D
                            asl  zp_paint_scratch    // $A07E
-                           bmi  l_401    // $A080  zp_paint_scratch had bit 7 set?
+                           bmi  l_401    // $A080  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $A082
                            sta  screen_ram + $2C1    // $A084
                            sta  screen_ram + $2C2    // $A087
                            lda  #$20    // $A08A
-                           bne  l_402    // $A08C  paint_page_smc_af_aa_c8_$1828 was non-zero?
+                           bne  l_402    // $A08C  always taken
 l_401:                     lax  (zp_scratch_9e),y    // $A08E
                            lda  seqED_color_lut,x    // $A090
                            sta  screen_ram + $2C1    // $A093
@@ -11976,10 +11897,7 @@ l_401:                     lax  (zp_scratch_9e),y    // $A08E
                            lda  seqED_checkerboard_lut,x    // $A09C
 l_402:                     sta  screen_ram + $2C3    // $A09F
                            iny    // $A0A2
-//   step-idiom: source = paint_page_smc_af_aa_c8_$1755  (= $9FB8)
-//               decremented 4× via DEX/DEY/DEC     ; final step @ $A0A2
-//               test     = BPL "had bit 7 clear?"
-                           bpl  l_403    // $A0A3  paint_page_smc_af_aa_c8_$1755 stepped 4 and had bit 7 clear?
+                           bpl  l_403    // $A0A3  (paint_page_smc_af_aa_c8_$1755 + 4) had bit 7 clear?
                            ldy  page_pair_counter    // $A0A5
                            iny    // $A0A8
                            jsr  pat_base_resolve_v012    // $A0A9
@@ -12000,17 +11918,17 @@ l_403:                     lda  seqED_status_ruler_template,y    // $A0AE
                            txa    // $A0D0
                            bpl  l_404    // $A0D1  (zp_ptr1_lo),Y had bit 7 clear?
                            ldx  #$02    // $A0D3
-                           bne  l_405    // $A0D5  paint_page_smc_af_aa_c8_$1871 was non-zero?
+                           bne  l_405    // $A0D5  always taken
 l_404:                     ldx  #$03    // $A0D7
 l_405:                     stx  COLOR_RAM + $2D2    // $A0D9
                            stx  COLOR_RAM + $2D3    // $A0DC
                            iny    // $A0DF
                            asl    // $A0E0
                            sta  zp_paint_scratch    // $A0E1
-                           bmi  l_406    // $A0E3  (zp_ptr1_lo),Y had bit 7 set?
+                           bmi  l_406    // $A0E3  (zp_ptr1_lo),Y had bit 6 set?
                            lda  #$2E    // $A0E5
                            sta  screen_ram + $2D2    // $A0E7
-                           bne  l_407    // $A0EA  paint_page_smc_af_aa_c8_$1883 was non-zero?
+                           bne  l_407    // $A0EA  always taken
 l_406:                     lax  (zp_ptr1_lo),y    // $A0EC
                            lda  hex_digit_hi_lut,x    // $A0EE
                            sta  screen_ram + $2D2    // $A0F1
@@ -12018,10 +11936,10 @@ l_406:                     lax  (zp_ptr1_lo),y    // $A0EC
 l_407:                     sta  screen_ram + $2D3    // $A0F7
                            iny    // $A0FA
                            asl  zp_paint_scratch    // $A0FB
-                           bmi  l_408    // $A0FD  zp_paint_scratch had bit 7 set?
+                           bmi  l_408    // $A0FD  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $A0FF
                            sta  screen_ram + $2D4    // $A101
-                           bne  l_409    // $A104  paint_page_smc_af_aa_c8_$189D was non-zero?
+                           bne  l_409    // $A104  always taken
 l_408:                     lax  (zp_ptr1_lo),y    // $A106
                            lda  hex_digit_hi_lut,x    // $A108
                            sta  screen_ram + $2D4    // $A10B
@@ -12029,12 +11947,12 @@ l_408:                     lax  (zp_ptr1_lo),y    // $A106
 l_409:                     sta  screen_ram + $2D5    // $A111
                            iny    // $A114
                            asl  zp_paint_scratch    // $A115
-                           bmi  l_410    // $A117  zp_paint_scratch had bit 7 set?
+                           bmi  l_410    // $A117  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $A119
                            sta  screen_ram + $2D7    // $A11B
                            sta  screen_ram + $2D8    // $A11E
                            lda  #$20    // $A121
-                           bne  l_411    // $A123  paint_page_smc_af_aa_c8_$18BF was non-zero?
+                           bne  l_411    // $A123  always taken
 l_410:                     lax  (zp_ptr1_lo),y    // $A125
                            lda  seqED_color_lut,x    // $A127
                            sta  screen_ram + $2D7    // $A12A
@@ -12051,7 +11969,7 @@ l_411:                     sta  screen_ram + $2D9    // $A136
                            txa    // $A145
                            bpl  l_412    // $A146  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $A148
-                           bne  l_413    // $A14A  paint_page_smc_af_aa_c8_$18E6 was non-zero?
+                           bne  l_413    // $A14A  always taken
 l_412:                     ldx  #$03    // $A14C
 l_413:                     stx  COLOR_RAM + $2DB    // $A14E
                            stx  COLOR_RAM + $2DC    // $A151
@@ -12061,7 +11979,7 @@ l_413:                     stx  COLOR_RAM + $2DB    // $A14E
                            bmi  l_414    // $A158  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $A15A
                            sta  screen_ram + $2DB    // $A15C
-                           bne  l_415    // $A15F  paint_page_smc_af_aa_c8_$18F8 was non-zero?
+                           bne  l_415    // $A15F  always taken
 l_414:                     lax  (zp_decoder_dest_lo),y    // $A161
                            lda  hex_digit_hi_lut,x    // $A163
                            sta  screen_ram + $2DB    // $A166
@@ -12069,10 +11987,10 @@ l_414:                     lax  (zp_decoder_dest_lo),y    // $A161
 l_415:                     sta  screen_ram + $2DC    // $A16C
                            iny    // $A16F
                            asl  zp_paint_scratch    // $A170
-                           bmi  l_416    // $A172  zp_paint_scratch had bit 7 set?
+                           bmi  l_416    // $A172  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $A174
                            sta  screen_ram + $2DD    // $A176
-                           bne  l_417    // $A179  paint_page_smc_af_aa_c8_$1912 was non-zero?
+                           bne  l_417    // $A179  always taken
 l_416:                     lax  (zp_decoder_dest_lo),y    // $A17B
                            lda  hex_digit_hi_lut,x    // $A17D
                            sta  screen_ram + $2DD    // $A180
@@ -12080,12 +11998,12 @@ l_416:                     lax  (zp_decoder_dest_lo),y    // $A17B
 l_417:                     sta  screen_ram + $2DE    // $A186
                            iny    // $A189
                            asl  zp_paint_scratch    // $A18A
-                           bmi  l_418    // $A18C  zp_paint_scratch had bit 7 set?
+                           bmi  l_418    // $A18C  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $A18E
                            sta  screen_ram + $2E0    // $A190
                            sta  screen_ram + $2E1    // $A193
                            lda  #$20    // $A196
-                           bne  l_419    // $A198  paint_page_smc_af_aa_c8_$1934 was non-zero?
+                           bne  l_419    // $A198  always taken
 l_418:                     lax  (zp_decoder_dest_lo),y    // $A19A
                            lda  seqED_color_lut,x    // $A19C
                            sta  screen_ram + $2E0    // $A19F
@@ -12102,7 +12020,7 @@ l_419:                     sta  screen_ram + $2E2    // $A1AB
                            txa    // $A1BB
                            bpl  l_420    // $A1BC  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $A1BE
-                           bne  l_421    // $A1C0  paint_page_smc_af_aa_c8_$195C was non-zero?
+                           bne  l_421    // $A1C0  always taken
 l_420:                     ldx  #$03    // $A1C2
 l_421:                     stx  COLOR_RAM + $2E4    // $A1C4
                            stx  COLOR_RAM + $2E5    // $A1C7
@@ -12112,7 +12030,7 @@ l_421:                     stx  COLOR_RAM + $2E4    // $A1C4
                            bmi  l_422    // $A1CE  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $A1D0
                            sta  screen_ram + $2E4    // $A1D2
-                           bne  l_423    // $A1D5  paint_page_smc_af_aa_c8_$196E was non-zero?
+                           bne  l_423    // $A1D5  always taken
 l_422:                     lax  (zp_scratch_9e),y    // $A1D7
                            lda  hex_digit_hi_lut,x    // $A1D9
                            sta  screen_ram + $2E4    // $A1DC
@@ -12120,10 +12038,10 @@ l_422:                     lax  (zp_scratch_9e),y    // $A1D7
 l_423:                     sta  screen_ram + $2E5    // $A1E2
                            iny    // $A1E5
                            asl  zp_paint_scratch    // $A1E6
-                           bmi  l_424    // $A1E8  zp_paint_scratch had bit 7 set?
+                           bmi  l_424    // $A1E8  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $A1EA
                            sta  screen_ram + $2E6    // $A1EC
-                           bne  l_425    // $A1EF  paint_page_smc_af_aa_c8_$1988 was non-zero?
+                           bne  l_425    // $A1EF  always taken
 l_424:                     lax  (zp_scratch_9e),y    // $A1F1
                            lda  hex_digit_hi_lut,x    // $A1F3
                            sta  screen_ram + $2E6    // $A1F6
@@ -12131,12 +12049,12 @@ l_424:                     lax  (zp_scratch_9e),y    // $A1F1
 l_425:                     sta  screen_ram + $2E7    // $A1FC
                            iny    // $A1FF
                            asl  zp_paint_scratch    // $A200
-                           bmi  l_426    // $A202  zp_paint_scratch had bit 7 set?
+                           bmi  l_426    // $A202  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $A204
                            sta  screen_ram + $2E9    // $A206
                            sta  screen_ram + $2EA    // $A209
                            lda  #$20    // $A20C
-                           bne  l_427    // $A20E  paint_page_smc_af_aa_c8_$19AA was non-zero?
+                           bne  l_427    // $A20E  always taken
 l_426:                     lax  (zp_scratch_9e),y    // $A210
                            lda  seqED_color_lut,x    // $A212
                            sta  screen_ram + $2E9    // $A215
@@ -12145,10 +12063,7 @@ l_426:                     lax  (zp_scratch_9e),y    // $A210
                            lda  seqED_checkerboard_lut,x    // $A21E
 l_427:                     sta  screen_ram + $2EB    // $A221
                            iny    // $A224
-//   step-idiom: source = paint_page_smc_af_aa_c8_$18D7  (= $A13A)
-//               decremented 4× via DEX/DEY/DEC     ; final step @ $A224
-//               test     = BPL "had bit 7 clear?"
-                           bpl  l_428    // $A225  paint_page_smc_af_aa_c8_$18D7 stepped 4 and had bit 7 clear?
+                           bpl  l_428    // $A225  (paint_page_smc_af_aa_c8_$18D7 + 4) had bit 7 clear?
                            ldy  page_pair_counter    // $A227
                            iny    // $A22A
                            jsr  pat_base_resolve_v012    // $A22B
@@ -12169,17 +12084,17 @@ l_428:                     lda  seqED_status_ruler_template,y    // $A230
                            txa    // $A252
                            bpl  l_429    // $A253  (zp_ptr1_lo),Y had bit 7 clear?
                            ldx  #$02    // $A255
-                           bne  l_430    // $A257  paint_page_smc_af_aa_c8_$19F3 was non-zero?
+                           bne  l_430    // $A257  always taken
 l_429:                     ldx  #$03    // $A259
 l_430:                     stx  COLOR_RAM + $2FA    // $A25B
                            stx  COLOR_RAM + $2FB    // $A25E
                            iny    // $A261
                            asl    // $A262
                            sta  zp_paint_scratch    // $A263
-                           bmi  l_431    // $A265  (zp_ptr1_lo),Y had bit 7 set?
+                           bmi  l_431    // $A265  (zp_ptr1_lo),Y had bit 6 set?
                            lda  #$2E    // $A267
                            sta  screen_ram + $2FA    // $A269
-                           bne  l_432    // $A26C  paint_page_smc_af_aa_c8_$1A05 was non-zero?
+                           bne  l_432    // $A26C  always taken
 l_431:                     lax  (zp_ptr1_lo),y    // $A26E
                            lda  hex_digit_hi_lut,x    // $A270
                            sta  screen_ram + $2FA    // $A273
@@ -12187,10 +12102,10 @@ l_431:                     lax  (zp_ptr1_lo),y    // $A26E
 l_432:                     sta  screen_ram + $2FB    // $A279
                            iny    // $A27C
                            asl  zp_paint_scratch    // $A27D
-                           bmi  l_433    // $A27F  zp_paint_scratch had bit 7 set?
+                           bmi  l_433    // $A27F  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $A281
                            sta  screen_ram + $2FC    // $A283
-                           bne  l_434    // $A286  paint_page_smc_af_aa_c8_$1A1F was non-zero?
+                           bne  l_434    // $A286  always taken
 l_433:                     lax  (zp_ptr1_lo),y    // $A288
                            lda  hex_digit_hi_lut,x    // $A28A
                            sta  screen_ram + $2FC    // $A28D
@@ -12198,12 +12113,12 @@ l_433:                     lax  (zp_ptr1_lo),y    // $A288
 l_434:                     sta  screen_ram + $2FD    // $A293
                            iny    // $A296
                            asl  zp_paint_scratch    // $A297
-                           bmi  l_435    // $A299  zp_paint_scratch had bit 7 set?
+                           bmi  l_435    // $A299  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $A29B
                            sta  screen_ram + $2FF    // $A29D
                            sta  SCREEN_RAM_P4    // $A2A0
                            lda  #$20    // $A2A3
-                           bne  l_436    // $A2A5  paint_page_smc_af_aa_c8_$1A41 was non-zero?
+                           bne  l_436    // $A2A5  always taken
 l_435:                     lax  (zp_ptr1_lo),y    // $A2A7
                            lda  seqED_color_lut,x    // $A2A9
                            sta  screen_ram + $2FF    // $A2AC
@@ -12220,7 +12135,7 @@ l_436:                     sta  screen_ram + $301    // $A2B8
                            txa    // $A2C7
                            bpl  l_437    // $A2C8  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $A2CA
-                           bne  l_438    // $A2CC  paint_page_smc_af_aa_c8_$1A68 was non-zero?
+                           bne  l_438    // $A2CC  always taken
 l_437:                     ldx  #$03    // $A2CE
 l_438:                     stx  COLOR_RAM + $303    // $A2D0
                            stx  COLOR_RAM + $304    // $A2D3
@@ -12230,7 +12145,7 @@ l_438:                     stx  COLOR_RAM + $303    // $A2D0
                            bmi  l_439    // $A2DA  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $A2DC
                            sta  screen_ram + $303    // $A2DE
-                           bne  l_440    // $A2E1  paint_page_smc_af_aa_c8_$1A7A was non-zero?
+                           bne  l_440    // $A2E1  always taken
 l_439:                     lax  (zp_decoder_dest_lo),y    // $A2E3
                            lda  hex_digit_hi_lut,x    // $A2E5
                            sta  screen_ram + $303    // $A2E8
@@ -12238,10 +12153,10 @@ l_439:                     lax  (zp_decoder_dest_lo),y    // $A2E3
 l_440:                     sta  screen_ram + $304    // $A2EE
                            iny    // $A2F1
                            asl  zp_paint_scratch    // $A2F2
-                           bmi  l_441    // $A2F4  zp_paint_scratch had bit 7 set?
+                           bmi  l_441    // $A2F4  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $A2F6
                            sta  screen_ram + $305    // $A2F8
-                           bne  l_442    // $A2FB  paint_page_smc_af_aa_c8_$1A94 was non-zero?
+                           bne  l_442    // $A2FB  always taken
 l_441:                     lax  (zp_decoder_dest_lo),y    // $A2FD
                            lda  hex_digit_hi_lut,x    // $A2FF
                            sta  screen_ram + $305    // $A302
@@ -12249,12 +12164,12 @@ l_441:                     lax  (zp_decoder_dest_lo),y    // $A2FD
 l_442:                     sta  screen_ram + $306    // $A308
                            iny    // $A30B
                            asl  zp_paint_scratch    // $A30C
-                           bmi  l_443    // $A30E  zp_paint_scratch had bit 7 set?
+                           bmi  l_443    // $A30E  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $A310
                            sta  screen_ram + $308    // $A312
                            sta  screen_ram + $309    // $A315
                            lda  #$20    // $A318
-                           bne  l_444    // $A31A  paint_page_smc_af_aa_c8_$1AB6 was non-zero?
+                           bne  l_444    // $A31A  always taken
 l_443:                     lax  (zp_decoder_dest_lo),y    // $A31C
                            lda  seqED_color_lut,x    // $A31E
                            sta  screen_ram + $308    // $A321
@@ -12271,7 +12186,7 @@ l_444:                     sta  screen_ram + $30A    // $A32D
                            txa    // $A33D
                            bpl  l_445    // $A33E  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $A340
-                           bne  l_446    // $A342  paint_page_smc_af_aa_c8_$1ADE was non-zero?
+                           bne  l_446    // $A342  always taken
 l_445:                     ldx  #$03    // $A344
 l_446:                     stx  COLOR_RAM + $30C    // $A346
                            stx  COLOR_RAM + $30D    // $A349
@@ -12281,7 +12196,7 @@ l_446:                     stx  COLOR_RAM + $30C    // $A346
                            bmi  l_447    // $A350  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $A352
                            sta  screen_ram + $30C    // $A354
-                           bne  l_448    // $A357  paint_page_smc_af_aa_c8_$1AF0 was non-zero?
+                           bne  l_448    // $A357  always taken
 l_447:                     lax  (zp_scratch_9e),y    // $A359
                            lda  hex_digit_hi_lut,x    // $A35B
                            sta  screen_ram + $30C    // $A35E
@@ -12289,10 +12204,10 @@ l_447:                     lax  (zp_scratch_9e),y    // $A359
 l_448:                     sta  screen_ram + $30D    // $A364
                            iny    // $A367
                            asl  zp_paint_scratch    // $A368
-                           bmi  l_449    // $A36A  zp_paint_scratch had bit 7 set?
+                           bmi  l_449    // $A36A  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $A36C
                            sta  screen_ram + $30E    // $A36E
-                           bne  l_450    // $A371  paint_page_smc_af_aa_c8_$1B0A was non-zero?
+                           bne  l_450    // $A371  always taken
 l_449:                     lax  (zp_scratch_9e),y    // $A373
                            lda  hex_digit_hi_lut,x    // $A375
                            sta  screen_ram + $30E    // $A378
@@ -12300,12 +12215,12 @@ l_449:                     lax  (zp_scratch_9e),y    // $A373
 l_450:                     sta  screen_ram + $30F    // $A37E
                            iny    // $A381
                            asl  zp_paint_scratch    // $A382
-                           bmi  l_451    // $A384  zp_paint_scratch had bit 7 set?
+                           bmi  l_451    // $A384  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $A386
                            sta  screen_ram + $311    // $A388
                            sta  screen_ram + $312    // $A38B
                            lda  #$20    // $A38E
-                           bne  l_452    // $A390  paint_page_smc_af_aa_c8_$1B2C was non-zero?
+                           bne  l_452    // $A390  always taken
 l_451:                     lax  (zp_scratch_9e),y    // $A392
                            lda  seqED_color_lut,x    // $A394
                            sta  screen_ram + $311    // $A397
@@ -12314,10 +12229,7 @@ l_451:                     lax  (zp_scratch_9e),y    // $A392
                            lda  seqED_checkerboard_lut,x    // $A3A0
 l_452:                     sta  screen_ram + $313    // $A3A3
                            iny    // $A3A6
-//   step-idiom: source = paint_page_smc_af_aa_c8_$1A59  (= $A2BC)
-//               decremented 4× via DEX/DEY/DEC     ; final step @ $A3A6
-//               test     = BPL "had bit 7 clear?"
-                           bpl  l_453    // $A3A7  paint_page_smc_af_aa_c8_$1A59 stepped 4 and had bit 7 clear?
+                           bpl  l_453    // $A3A7  (paint_page_smc_af_aa_c8_$1A59 + 4) had bit 7 clear?
                            ldy  page_pair_counter    // $A3A9
                            iny    // $A3AC
                            jsr  pat_base_resolve_v012    // $A3AD
@@ -12338,17 +12250,17 @@ l_453:                     lda  seqED_status_ruler_template,y    // $A3B2
                            txa    // $A3D4
                            bpl  l_454    // $A3D5  (zp_ptr1_lo),Y had bit 7 clear?
                            ldx  #$02    // $A3D7
-                           bne  l_455    // $A3D9  paint_page_smc_af_aa_c8_$1B75 was non-zero?
+                           bne  l_455    // $A3D9  always taken
 l_454:                     ldx  #$03    // $A3DB
 l_455:                     stx  COLOR_RAM + $322    // $A3DD
                            stx  COLOR_RAM + $323    // $A3E0
                            iny    // $A3E3
                            asl    // $A3E4
                            sta  zp_paint_scratch    // $A3E5
-                           bmi  l_456    // $A3E7  (zp_ptr1_lo),Y had bit 7 set?
+                           bmi  l_456    // $A3E7  (zp_ptr1_lo),Y had bit 6 set?
                            lda  #$2E    // $A3E9
                            sta  screen_ram + $322    // $A3EB
-                           bne  l_457    // $A3EE  paint_page_smc_af_aa_c8_$1B87 was non-zero?
+                           bne  l_457    // $A3EE  always taken
 l_456:                     lax  (zp_ptr1_lo),y    // $A3F0
                            lda  hex_digit_hi_lut,x    // $A3F2
                            sta  screen_ram + $322    // $A3F5
@@ -12356,10 +12268,10 @@ l_456:                     lax  (zp_ptr1_lo),y    // $A3F0
 l_457:                     sta  screen_ram + $323    // $A3FB
                            iny    // $A3FE
                            asl  zp_paint_scratch    // $A3FF
-                           bmi  l_458    // $A401  zp_paint_scratch had bit 7 set?
+                           bmi  l_458    // $A401  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $A403
                            sta  screen_ram + $324    // $A405
-                           bne  l_459    // $A408  paint_page_smc_af_aa_c8_$1BA1 was non-zero?
+                           bne  l_459    // $A408  always taken
 l_458:                     lax  (zp_ptr1_lo),y    // $A40A
                            lda  hex_digit_hi_lut,x    // $A40C
                            sta  screen_ram + $324    // $A40F
@@ -12367,12 +12279,12 @@ l_458:                     lax  (zp_ptr1_lo),y    // $A40A
 l_459:                     sta  screen_ram + $325    // $A415
                            iny    // $A418
                            asl  zp_paint_scratch    // $A419
-                           bmi  l_460    // $A41B  zp_paint_scratch had bit 7 set?
+                           bmi  l_460    // $A41B  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $A41D
                            sta  screen_ram + $327    // $A41F
                            sta  screen_ram + $328    // $A422
                            lda  #$20    // $A425
-                           bne  l_461    // $A427  paint_page_smc_af_aa_c8_$1BC3 was non-zero?
+                           bne  l_461    // $A427  always taken
 l_460:                     lax  (zp_ptr1_lo),y    // $A429
                            lda  seqED_color_lut,x    // $A42B
                            sta  screen_ram + $327    // $A42E
@@ -12389,7 +12301,7 @@ l_461:                     sta  screen_ram + $329    // $A43A
                            txa    // $A449
                            bpl  l_462    // $A44A  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $A44C
-                           bne  l_463    // $A44E  paint_page_smc_af_aa_c8_$1BEA was non-zero?
+                           bne  l_463    // $A44E  always taken
 l_462:                     ldx  #$03    // $A450
 l_463:                     stx  COLOR_RAM + $32B    // $A452
                            stx  COLOR_RAM + $32C    // $A455
@@ -12399,7 +12311,7 @@ l_463:                     stx  COLOR_RAM + $32B    // $A452
                            bmi  l_464    // $A45C  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $A45E
                            sta  screen_ram + $32B    // $A460
-                           bne  l_465    // $A463  paint_page_smc_af_aa_c8_$1BFC was non-zero?
+                           bne  l_465    // $A463  always taken
 l_464:                     lax  (zp_decoder_dest_lo),y    // $A465
                            lda  hex_digit_hi_lut,x    // $A467
                            sta  screen_ram + $32B    // $A46A
@@ -12418,10 +12330,10 @@ l_465:                     sta  screen_ram + $32C    // $A470
 //   Reached during the boot-init chain.
 vic_sprite_init_internal: {
                            asl  zp_paint_scratch    // $A474
-                           bmi  l_1    // $A476  zp_paint_scratch had bit 7 set?
+                           bmi  l_1    // $A476  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $A478
                            sta  screen_ram + $32D    // $A47A
-                           bne  l_2    // $A47D  vic_sprite_init_internal_$5 was non-zero?
+                           bne  l_2    // $A47D  always taken
 l_1:                       lax  (zp_decoder_dest_lo),y    // $A47F
                            lda  hex_digit_hi_lut,x    // $A481
                            sta  screen_ram + $32D    // $A484
@@ -12429,12 +12341,12 @@ l_1:                       lax  (zp_decoder_dest_lo),y    // $A47F
 l_2:                       sta  screen_ram + $32E    // $A48A
                            iny    // $A48D
                            asl  zp_paint_scratch    // $A48E
-                           bmi  l_3    // $A490  zp_paint_scratch had bit 7 set?
+                           bmi  l_3    // $A490  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $A492
                            sta  screen_ram + $330    // $A494
                            sta  screen_ram + $331    // $A497
                            lda  #$20    // $A49A
-                           bne  l_4    // $A49C  vic_sprite_init_internal_$27 was non-zero?
+                           bne  l_4    // $A49C  always taken
 l_3:                       lax  (zp_decoder_dest_lo),y    // $A49E
                            lda  seqED_color_lut,x    // $A4A0
                            sta  screen_ram + $330    // $A4A3
@@ -12451,7 +12363,7 @@ l_4:                       sta  screen_ram + $332    // $A4AF
                            txa    // $A4BF
                            bpl  l_5    // $A4C0  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $A4C2
-                           bne  l_6    // $A4C4  vic_sprite_init_internal_$4F was non-zero?
+                           bne  l_6    // $A4C4  always taken
 l_5:                       ldx  #$03    // $A4C6
 l_6:                       stx  COLOR_RAM + $334    // $A4C8
                            stx  COLOR_RAM + $335    // $A4CB
@@ -12461,7 +12373,7 @@ l_6:                       stx  COLOR_RAM + $334    // $A4C8
                            bmi  l_7    // $A4D2  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $A4D4
                            sta  screen_ram + $334    // $A4D6
-                           bne  l_8    // $A4D9  vic_sprite_init_internal_$61 was non-zero?
+                           bne  l_8    // $A4D9  always taken
 l_7:                       lax  (zp_scratch_9e),y    // $A4DB
                            lda  hex_digit_hi_lut,x    // $A4DD
                            sta  screen_ram + $334    // $A4E0
@@ -12469,10 +12381,10 @@ l_7:                       lax  (zp_scratch_9e),y    // $A4DB
 l_8:                       sta  screen_ram + $335    // $A4E6
                            iny    // $A4E9
                            asl  zp_paint_scratch    // $A4EA
-                           bmi  l_9    // $A4EC  zp_paint_scratch had bit 7 set?
+                           bmi  l_9    // $A4EC  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $A4EE
                            sta  screen_ram + $336    // $A4F0
-                           bne  l_10    // $A4F3  vic_sprite_init_internal_$7B was non-zero?
+                           bne  l_10    // $A4F3  always taken
 l_9:                       lax  (zp_scratch_9e),y    // $A4F5
                            lda  hex_digit_hi_lut,x    // $A4F7
                            sta  screen_ram + $336    // $A4FA
@@ -12480,12 +12392,12 @@ l_9:                       lax  (zp_scratch_9e),y    // $A4F5
 l_10:                      sta  screen_ram + $337    // $A500
                            iny    // $A503
                            asl  zp_paint_scratch    // $A504
-                           bmi  l_11    // $A506  zp_paint_scratch had bit 7 set?
+                           bmi  l_11    // $A506  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $A508
                            sta  screen_ram + $339    // $A50A
                            sta  screen_ram + $33A    // $A50D
                            lda  #$20    // $A510
-                           bne  l_12    // $A512  vic_sprite_init_internal_$9D was non-zero?
+                           bne  l_12    // $A512  always taken
 l_11:                      lax  (zp_scratch_9e),y    // $A514
                            lda  seqED_color_lut,x    // $A516
                            sta  screen_ram + $339    // $A519
@@ -12494,10 +12406,7 @@ l_11:                      lax  (zp_scratch_9e),y    // $A514
                            lda  seqED_checkerboard_lut,x    // $A522
 l_12:                      sta  screen_ram + $33B    // $A525
                            iny    // $A528
-//   step-idiom: source = paint_page_smc_af_aa_c8_$1BDB  (= $A43E)
-//               decremented 4× via DEX/DEY/DEC     ; final step @ $A528
-//               test     = BPL "had bit 7 clear?"
-                           bpl  l_13    // $A529  paint_page_smc_af_aa_c8_$1BDB stepped 4 and had bit 7 clear?
+                           bpl  l_13    // $A529  (paint_page_smc_af_aa_c8_$1BDB + 4) had bit 7 clear?
                            ldy  page_pair_counter    // $A52B
                            iny    // $A52E
                            jsr  pat_base_resolve_v012    // $A52F
@@ -12518,17 +12427,17 @@ l_13:                      lda  seqED_status_ruler_template,y    // $A534
                            txa    // $A556
                            bpl  l_14    // $A557  (zp_ptr1_lo),Y had bit 7 clear?
                            ldx  #$02    // $A559
-                           bne  l_15    // $A55B  vic_sprite_init_internal_$E6 was non-zero?
+                           bne  l_15    // $A55B  always taken
 l_14:                      ldx  #$03    // $A55D
 l_15:                      stx  COLOR_RAM + $34A    // $A55F
                            stx  COLOR_RAM + $34B    // $A562
                            iny    // $A565
                            asl    // $A566
                            sta  zp_paint_scratch    // $A567
-                           bmi  l_16    // $A569  (zp_ptr1_lo),Y had bit 7 set?
+                           bmi  l_16    // $A569  (zp_ptr1_lo),Y had bit 6 set?
                            lda  #$2E    // $A56B
                            sta  screen_ram + $34A    // $A56D
-                           bne  l_17    // $A570  vic_sprite_init_internal_$F8 was non-zero?
+                           bne  l_17    // $A570  always taken
 l_16:                      lax  (zp_ptr1_lo),y    // $A572
                            lda  hex_digit_hi_lut,x    // $A574
                            sta  screen_ram + $34A    // $A577
@@ -12536,10 +12445,10 @@ l_16:                      lax  (zp_ptr1_lo),y    // $A572
 l_17:                      sta  screen_ram + $34B    // $A57D
                            iny    // $A580
                            asl  zp_paint_scratch    // $A581
-                           bmi  l_18    // $A583  zp_paint_scratch had bit 7 set?
+                           bmi  l_18    // $A583  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $A585
                            sta  screen_ram + $34C    // $A587
-                           bne  l_19    // $A58A  vic_sprite_init_internal_$112 was non-zero?
+                           bne  l_19    // $A58A  always taken
 l_18:                      lax  (zp_ptr1_lo),y    // $A58C
                            lda  hex_digit_hi_lut,x    // $A58E
                            sta  screen_ram + $34C    // $A591
@@ -12547,12 +12456,12 @@ l_18:                      lax  (zp_ptr1_lo),y    // $A58C
 l_19:                      sta  screen_ram + $34D    // $A597
                            iny    // $A59A
                            asl  zp_paint_scratch    // $A59B
-                           bmi  l_20    // $A59D  zp_paint_scratch had bit 7 set?
+                           bmi  l_20    // $A59D  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $A59F
                            sta  screen_ram + $34F    // $A5A1
                            sta  screen_ram + $350    // $A5A4
                            lda  #$20    // $A5A7
-                           bne  l_21    // $A5A9  vic_sprite_init_internal_$134 was non-zero?
+                           bne  l_21    // $A5A9  always taken
 l_20:                      lax  (zp_ptr1_lo),y    // $A5AB
                            lda  seqED_color_lut,x    // $A5AD
                            sta  screen_ram + $34F    // $A5B0
@@ -12569,7 +12478,7 @@ l_21:                      sta  screen_ram + $351    // $A5BC
                            txa    // $A5CB
                            bpl  l_22    // $A5CC  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $A5CE
-                           bne  l_23    // $A5D0  vic_sprite_init_internal_$15B was non-zero?
+                           bne  l_23    // $A5D0  always taken
 l_22:                      ldx  #$03    // $A5D2
 l_23:                      stx  COLOR_RAM + $353    // $A5D4
                            stx  COLOR_RAM + $354    // $A5D7
@@ -12579,7 +12488,7 @@ l_23:                      stx  COLOR_RAM + $353    // $A5D4
                            bmi  l_24    // $A5DE  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $A5E0
                            sta  screen_ram + $353    // $A5E2
-                           bne  l_25    // $A5E5  vic_sprite_init_internal_$16D was non-zero?
+                           bne  l_25    // $A5E5  always taken
 l_24:                      lax  (zp_decoder_dest_lo),y    // $A5E7
                            lda  hex_digit_hi_lut,x    // $A5E9
                            sta  screen_ram + $353    // $A5EC
@@ -12587,10 +12496,10 @@ l_24:                      lax  (zp_decoder_dest_lo),y    // $A5E7
 l_25:                      sta  screen_ram + $354    // $A5F2
                            iny    // $A5F5
                            asl  zp_paint_scratch    // $A5F6
-                           bmi  l_26    // $A5F8  zp_paint_scratch had bit 7 set?
+                           bmi  l_26    // $A5F8  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $A5FA
                            sta  screen_ram + $355    // $A5FC
-                           bne  l_27    // $A5FF  vic_sprite_init_internal_$187 was non-zero?
+                           bne  l_27    // $A5FF  always taken
 l_26:                      lax  (zp_decoder_dest_lo),y    // $A601
                            lda  hex_digit_hi_lut,x    // $A603
                            sta  screen_ram + $355    // $A606
@@ -12598,12 +12507,12 @@ l_26:                      lax  (zp_decoder_dest_lo),y    // $A601
 l_27:                      sta  screen_ram + $356    // $A60C
                            iny    // $A60F
                            asl  zp_paint_scratch    // $A610
-                           bmi  l_28    // $A612  zp_paint_scratch had bit 7 set?
+                           bmi  l_28    // $A612  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $A614
                            sta  screen_ram + $358    // $A616
                            sta  screen_ram + $359    // $A619
                            lda  #$20    // $A61C
-                           bne  l_29    // $A61E  vic_sprite_init_internal_$1A9 was non-zero?
+                           bne  l_29    // $A61E  always taken
 l_28:                      lax  (zp_decoder_dest_lo),y    // $A620
                            lda  seqED_color_lut,x    // $A622
                            sta  screen_ram + $358    // $A625
@@ -12620,7 +12529,7 @@ l_29:                      sta  screen_ram + $35A    // $A631
                            txa    // $A641
                            bpl  l_30    // $A642  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $A644
-                           bne  l_31    // $A646  vic_sprite_init_internal_$1D1 was non-zero?
+                           bne  l_31    // $A646  always taken
 l_30:                      ldx  #$03    // $A648
 l_31:                      stx  COLOR_RAM + $35C    // $A64A
                            stx  COLOR_RAM + $35D    // $A64D
@@ -12630,7 +12539,7 @@ l_31:                      stx  COLOR_RAM + $35C    // $A64A
                            bmi  l_32    // $A654  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $A656
                            sta  screen_ram + $35C    // $A658
-                           bne  l_33    // $A65B  vic_sprite_init_internal_$1E3 was non-zero?
+                           bne  l_33    // $A65B  always taken
 l_32:                      lax  (zp_scratch_9e),y    // $A65D
                            lda  hex_digit_hi_lut,x    // $A65F
                            sta  screen_ram + $35C    // $A662
@@ -12638,10 +12547,10 @@ l_32:                      lax  (zp_scratch_9e),y    // $A65D
 l_33:                      sta  screen_ram + $35D    // $A668
                            iny    // $A66B
                            asl  zp_paint_scratch    // $A66C
-                           bmi  l_34    // $A66E  zp_paint_scratch had bit 7 set?
+                           bmi  l_34    // $A66E  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $A670
                            sta  screen_ram + $35E    // $A672
-                           bne  l_35    // $A675  vic_sprite_init_internal_$1FD was non-zero?
+                           bne  l_35    // $A675  always taken
 l_34:                      lax  (zp_scratch_9e),y    // $A677
                            lda  hex_digit_hi_lut,x    // $A679
                            sta  screen_ram + $35E    // $A67C
@@ -12649,12 +12558,12 @@ l_34:                      lax  (zp_scratch_9e),y    // $A677
 l_35:                      sta  screen_ram + $35F    // $A682
                            iny    // $A685
                            asl  zp_paint_scratch    // $A686
-                           bmi  l_36    // $A688  zp_paint_scratch had bit 7 set?
+                           bmi  l_36    // $A688  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $A68A
                            sta  screen_ram + $361    // $A68C
                            sta  screen_ram + $362    // $A68F
                            lda  #$20    // $A692
-                           bne  l_37    // $A694  vic_sprite_init_internal_$21F was non-zero?
+                           bne  l_37    // $A694  always taken
 l_36:                      lax  (zp_scratch_9e),y    // $A696
                            lda  seqED_color_lut,x    // $A698
                            sta  screen_ram + $361    // $A69B
@@ -12663,10 +12572,7 @@ l_36:                      lax  (zp_scratch_9e),y    // $A696
                            lda  seqED_checkerboard_lut,x    // $A6A4
 l_37:                      sta  screen_ram + $363    // $A6A7
                            iny    // $A6AA
-//   step-idiom: source = vic_sprite_init_internal_$14C  (= $A5C0)
-//               decremented 4× via DEX/DEY/DEC     ; final step @ $A6AA
-//               test     = BPL "had bit 7 clear?"
-                           bpl  l_38    // $A6AB  vic_sprite_init_internal_$14C stepped 4 and had bit 7 clear?
+                           bpl  l_38    // $A6AB  (vic_sprite_init_internal_$14C + 4) had bit 7 clear?
                            ldy  page_pair_counter    // $A6AD
                            iny    // $A6B0
                            jsr  pat_base_resolve_v012    // $A6B1
@@ -12687,17 +12593,17 @@ l_38:                      lda  seqED_status_ruler_template,y    // $A6B6
                            txa    // $A6D8
                            bpl  l_39    // $A6D9  (zp_ptr1_lo),Y had bit 7 clear?
                            ldx  #$02    // $A6DB
-                           bne  l_40    // $A6DD  vic_sprite_init_internal_$268 was non-zero?
+                           bne  l_40    // $A6DD  always taken
 l_39:                      ldx  #$03    // $A6DF
 l_40:                      stx  COLOR_RAM + $372    // $A6E1
                            stx  COLOR_RAM + $373    // $A6E4
                            iny    // $A6E7
                            asl    // $A6E8
                            sta  zp_paint_scratch    // $A6E9
-                           bmi  l_41    // $A6EB  (zp_ptr1_lo),Y had bit 7 set?
+                           bmi  l_41    // $A6EB  (zp_ptr1_lo),Y had bit 6 set?
                            lda  #$2E    // $A6ED
                            sta  screen_ram + $372    // $A6EF
-                           bne  l_42    // $A6F2  vic_sprite_init_internal_$27A was non-zero?
+                           bne  l_42    // $A6F2  always taken
 l_41:                      lax  (zp_ptr1_lo),y    // $A6F4
                            lda  hex_digit_hi_lut,x    // $A6F6
                            sta  screen_ram + $372    // $A6F9
@@ -12705,10 +12611,10 @@ l_41:                      lax  (zp_ptr1_lo),y    // $A6F4
 l_42:                      sta  screen_ram + $373    // $A6FF
                            iny    // $A702
                            asl  zp_paint_scratch    // $A703
-                           bmi  l_43    // $A705  zp_paint_scratch had bit 7 set?
+                           bmi  l_43    // $A705  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $A707
                            sta  screen_ram + $374    // $A709
-                           bne  l_44    // $A70C  vic_sprite_init_internal_$294 was non-zero?
+                           bne  l_44    // $A70C  always taken
 l_43:                      lax  (zp_ptr1_lo),y    // $A70E
                            lda  hex_digit_hi_lut,x    // $A710
                            sta  screen_ram + $374    // $A713
@@ -12716,12 +12622,12 @@ l_43:                      lax  (zp_ptr1_lo),y    // $A70E
 l_44:                      sta  screen_ram + $375    // $A719
                            iny    // $A71C
                            asl  zp_paint_scratch    // $A71D
-                           bmi  l_45    // $A71F  zp_paint_scratch had bit 7 set?
+                           bmi  l_45    // $A71F  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $A721
                            sta  screen_ram + $377    // $A723
                            sta  screen_ram + $378    // $A726
                            lda  #$20    // $A729
-                           bne  l_46    // $A72B  vic_sprite_init_internal_$2B6 was non-zero?
+                           bne  l_46    // $A72B  always taken
 l_45:                      lax  (zp_ptr1_lo),y    // $A72D
                            lda  seqED_color_lut,x    // $A72F
                            sta  screen_ram + $377    // $A732
@@ -12738,7 +12644,7 @@ l_46:                      sta  screen_ram + $379    // $A73E
                            txa    // $A74D
                            bpl  l_47    // $A74E  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $A750
-                           bne  l_48    // $A752  vic_sprite_init_internal_$2DD was non-zero?
+                           bne  l_48    // $A752  always taken
 l_47:                      ldx  #$03    // $A754
 l_48:                      stx  COLOR_RAM + $37B    // $A756
                            stx  COLOR_RAM + $37C    // $A759
@@ -12748,7 +12654,7 @@ l_48:                      stx  COLOR_RAM + $37B    // $A756
                            bmi  l_49    // $A760  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $A762
                            sta  screen_ram + $37B    // $A764
-                           bne  l_50    // $A767  vic_sprite_init_internal_$2EF was non-zero?
+                           bne  l_50    // $A767  always taken
 l_49:                      lax  (zp_decoder_dest_lo),y    // $A769
                            lda  hex_digit_hi_lut,x    // $A76B
                            sta  screen_ram + $37B    // $A76E
@@ -12756,10 +12662,10 @@ l_49:                      lax  (zp_decoder_dest_lo),y    // $A769
 l_50:                      sta  screen_ram + $37C    // $A774
                            iny    // $A777
                            asl  zp_paint_scratch    // $A778
-                           bmi  l_51    // $A77A  zp_paint_scratch had bit 7 set?
+                           bmi  l_51    // $A77A  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $A77C
                            sta  screen_ram + $37D    // $A77E
-                           bne  l_52    // $A781  vic_sprite_init_internal_$309 was non-zero?
+                           bne  l_52    // $A781  always taken
 l_51:                      lax  (zp_decoder_dest_lo),y    // $A783
                            lda  hex_digit_hi_lut,x    // $A785
                            sta  screen_ram + $37D    // $A788
@@ -12767,12 +12673,12 @@ l_51:                      lax  (zp_decoder_dest_lo),y    // $A783
 l_52:                      sta  screen_ram + $37E    // $A78E
                            iny    // $A791
                            asl  zp_paint_scratch    // $A792
-                           bmi  l_53    // $A794  zp_paint_scratch had bit 7 set?
+                           bmi  l_53    // $A794  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $A796
                            sta  screen_ram + $380    // $A798
                            sta  screen_ram + $381    // $A79B
                            lda  #$20    // $A79E
-                           bne  l_54    // $A7A0  vic_sprite_init_internal_$32B was non-zero?
+                           bne  l_54    // $A7A0  always taken
 l_53:                      lax  (zp_decoder_dest_lo),y    // $A7A2
                            lda  seqED_color_lut,x    // $A7A4
                            sta  screen_ram + $380    // $A7A7
@@ -12789,7 +12695,7 @@ l_54:                      sta  screen_ram + $382    // $A7B3
                            txa    // $A7C3
                            bpl  l_55    // $A7C4  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $A7C6
-                           bne  l_56    // $A7C8  vic_sprite_init_internal_$353 was non-zero?
+                           bne  l_56    // $A7C8  always taken
 l_55:                      ldx  #$03    // $A7CA
 l_56:                      stx  COLOR_RAM + $384    // $A7CC
                            stx  COLOR_RAM + $385    // $A7CF
@@ -12799,7 +12705,7 @@ l_56:                      stx  COLOR_RAM + $384    // $A7CC
                            bmi  l_57    // $A7D6  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $A7D8
                            sta  screen_ram + $384    // $A7DA
-                           bne  l_58    // $A7DD  vic_sprite_init_internal_$365 was non-zero?
+                           bne  l_58    // $A7DD  always taken
 l_57:                      lax  (zp_scratch_9e),y    // $A7DF
                            lda  hex_digit_hi_lut,x    // $A7E1
                            sta  screen_ram + $384    // $A7E4
@@ -12807,10 +12713,10 @@ l_57:                      lax  (zp_scratch_9e),y    // $A7DF
 l_58:                      sta  screen_ram + $385    // $A7EA
                            iny    // $A7ED
                            asl  zp_paint_scratch    // $A7EE
-                           bmi  l_59    // $A7F0  zp_paint_scratch had bit 7 set?
+                           bmi  l_59    // $A7F0  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $A7F2
                            sta  screen_ram + $386    // $A7F4
-                           bne  l_60    // $A7F7  vic_sprite_init_internal_$37F was non-zero?
+                           bne  l_60    // $A7F7  always taken
 l_59:                      lax  (zp_scratch_9e),y    // $A7F9
                            lda  hex_digit_hi_lut,x    // $A7FB
                            sta  screen_ram + $386    // $A7FE
@@ -12818,12 +12724,12 @@ l_59:                      lax  (zp_scratch_9e),y    // $A7F9
 l_60:                      sta  screen_ram + $387    // $A804
                            iny    // $A807
                            asl  zp_paint_scratch    // $A808
-                           bmi  l_61    // $A80A  zp_paint_scratch had bit 7 set?
+                           bmi  l_61    // $A80A  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $A80C
                            sta  screen_ram + $389    // $A80E
                            sta  screen_ram + $38A    // $A811
                            lda  #$20    // $A814
-                           bne  l_62    // $A816  vic_sprite_init_internal_$3A1 was non-zero?
+                           bne  l_62    // $A816  always taken
 l_61:                      lax  (zp_scratch_9e),y    // $A818
                            lda  seqED_color_lut,x    // $A81A
                            sta  screen_ram + $389    // $A81D
@@ -12832,10 +12738,7 @@ l_61:                      lax  (zp_scratch_9e),y    // $A818
                            lda  seqED_checkerboard_lut,x    // $A826
 l_62:                      sta  screen_ram + $38B    // $A829
                            iny    // $A82C
-//   step-idiom: source = vic_sprite_init_internal_$2CE  (= $A742)
-//               decremented 4× via DEX/DEY/DEC     ; final step @ $A82C
-//               test     = BPL "had bit 7 clear?"
-                           bpl  l_63    // $A82D  vic_sprite_init_internal_$2CE stepped 4 and had bit 7 clear?
+                           bpl  l_63    // $A82D  (vic_sprite_init_internal_$2CE + 4) had bit 7 clear?
                            ldy  page_pair_counter    // $A82F
                            iny    // $A832
                            jsr  pat_base_resolve_v012    // $A833
@@ -12856,17 +12759,17 @@ l_63:                      lda  seqED_status_ruler_template,y    // $A838
                            txa    // $A85A
                            bpl  l_64    // $A85B  (zp_ptr1_lo),Y had bit 7 clear?
                            ldx  #$02    // $A85D
-                           bne  l_65    // $A85F  vic_sprite_init_internal_$3EA was non-zero?
+                           bne  l_65    // $A85F  always taken
 l_64:                      ldx  #$03    // $A861
 l_65:                      stx  COLOR_RAM + $39A    // $A863
                            stx  COLOR_RAM + $39B    // $A866
                            iny    // $A869
                            asl    // $A86A
                            sta  zp_paint_scratch    // $A86B
-                           bmi  l_66    // $A86D  (zp_ptr1_lo),Y had bit 7 set?
+                           bmi  l_66    // $A86D  (zp_ptr1_lo),Y had bit 6 set?
                            lda  #$2E    // $A86F
                            sta  screen_ram + $39A    // $A871
-                           bne  l_67    // $A874  vic_sprite_init_internal_$3FC was non-zero?
+                           bne  l_67    // $A874  always taken
 l_66:                      lax  (zp_ptr1_lo),y    // $A876
                            lda  hex_digit_hi_lut,x    // $A878
                            sta  screen_ram + $39A    // $A87B
@@ -12874,10 +12777,10 @@ l_66:                      lax  (zp_ptr1_lo),y    // $A876
 l_67:                      sta  screen_ram + $39B    // $A881
                            iny    // $A884
                            asl  zp_paint_scratch    // $A885
-                           bmi  l_68    // $A887  zp_paint_scratch had bit 7 set?
+                           bmi  l_68    // $A887  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $A889
                            sta  screen_ram + $39C    // $A88B
-                           bne  l_69    // $A88E  vic_sprite_init_internal_$416 was non-zero?
+                           bne  l_69    // $A88E  always taken
 l_68:                      lax  (zp_ptr1_lo),y    // $A890
                            lda  hex_digit_hi_lut,x    // $A892
                            sta  screen_ram + $39C    // $A895
@@ -12885,12 +12788,12 @@ l_68:                      lax  (zp_ptr1_lo),y    // $A890
 l_69:                      sta  screen_ram + $39D    // $A89B
                            iny    // $A89E
                            asl  zp_paint_scratch    // $A89F
-                           bmi  l_70    // $A8A1  zp_paint_scratch had bit 7 set?
+                           bmi  l_70    // $A8A1  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $A8A3
                            sta  screen_ram + $39F    // $A8A5
                            sta  screen_ram + $3A0    // $A8A8
                            lda  #$20    // $A8AB
-                           bne  l_71    // $A8AD  vic_sprite_init_internal_$438 was non-zero?
+                           bne  l_71    // $A8AD  always taken
 l_70:                      lax  (zp_ptr1_lo),y    // $A8AF
                            lda  seqED_color_lut,x    // $A8B1
                            sta  screen_ram + $39F    // $A8B4
@@ -12907,7 +12810,7 @@ l_71:                      sta  screen_ram + $3A1    // $A8C0
                            txa    // $A8CF
                            bpl  l_72    // $A8D0  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $A8D2
-                           bne  l_73    // $A8D4  vic_sprite_init_internal_$45F was non-zero?
+                           bne  l_73    // $A8D4  always taken
 l_72:                      ldx  #$03    // $A8D6
 l_73:                      stx  COLOR_RAM + $3A3    // $A8D8
                            stx  COLOR_RAM + $3A4    // $A8DB
@@ -12917,7 +12820,7 @@ l_73:                      stx  COLOR_RAM + $3A3    // $A8D8
                            bmi  l_74    // $A8E2  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $A8E4
                            sta  screen_ram + $3A3    // $A8E6
-                           bne  l_75    // $A8E9  vic_sprite_init_internal_$471 was non-zero?
+                           bne  l_75    // $A8E9  always taken
 l_74:                      lax  (zp_decoder_dest_lo),y    // $A8EB
                            lda  hex_digit_hi_lut,x    // $A8ED
                            sta  screen_ram + $3A3    // $A8F0
@@ -12925,10 +12828,10 @@ l_74:                      lax  (zp_decoder_dest_lo),y    // $A8EB
 l_75:                      sta  screen_ram + $3A4    // $A8F6
                            iny    // $A8F9
                            asl  zp_paint_scratch    // $A8FA
-                           bmi  l_76    // $A8FC  zp_paint_scratch had bit 7 set?
+                           bmi  l_76    // $A8FC  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $A8FE
                            sta  screen_ram + $3A5    // $A900
-                           bne  l_77    // $A903  vic_sprite_init_internal_$48B was non-zero?
+                           bne  l_77    // $A903  always taken
 l_76:                      lax  (zp_decoder_dest_lo),y    // $A905
                            lda  hex_digit_hi_lut,x    // $A907
                            sta  screen_ram + $3A5    // $A90A
@@ -12936,12 +12839,12 @@ l_76:                      lax  (zp_decoder_dest_lo),y    // $A905
 l_77:                      sta  screen_ram + $3A6    // $A910
                            iny    // $A913
                            asl  zp_paint_scratch    // $A914
-                           bmi  l_78    // $A916  zp_paint_scratch had bit 7 set?
+                           bmi  l_78    // $A916  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $A918
                            sta  screen_ram + $3A8    // $A91A
                            sta  screen_ram + $3A9    // $A91D
                            lda  #$20    // $A920
-                           bne  l_79    // $A922  vic_sprite_init_internal_$4AD was non-zero?
+                           bne  l_79    // $A922  always taken
 l_78:                      lax  (zp_decoder_dest_lo),y    // $A924
                            lda  seqED_color_lut,x    // $A926
                            sta  screen_ram + $3A8    // $A929
@@ -12958,7 +12861,7 @@ l_79:                      sta  screen_ram + $3AA    // $A935
                            txa    // $A945
                            bpl  l_80    // $A946  paint cell src byte bit 7 clear (positive value, default color path)
                            ldx  #$02    // $A948
-                           bne  l_81    // $A94A  vic_sprite_init_internal_$4D5 was non-zero?
+                           bne  l_81    // $A94A  always taken
 l_80:                      ldx  #$03    // $A94C
 l_81:                      stx  COLOR_RAM + $3AC    // $A94E
                            stx  COLOR_RAM + $3AD    // $A951
@@ -12968,7 +12871,7 @@ l_81:                      stx  COLOR_RAM + $3AC    // $A94E
                            bmi  l_82    // $A958  paint cell src byte bit 6 set after ASL (render digit, skip placeholder)
                            lda  #$2E    // $A95A
                            sta  screen_ram + $3AC    // $A95C
-                           bne  l_83    // $A95F  vic_sprite_init_internal_$4E7 was non-zero?
+                           bne  l_83    // $A95F  always taken
 l_82:                      lax  (zp_scratch_9e),y    // $A961
                            lda  hex_digit_hi_lut,x    // $A963
                            sta  screen_ram + $3AC    // $A966
@@ -12976,10 +12879,10 @@ l_82:                      lax  (zp_scratch_9e),y    // $A961
 l_83:                      sta  screen_ram + $3AD    // $A96C
                            iny    // $A96F
                            asl  zp_paint_scratch    // $A970
-                           bmi  l_84    // $A972  zp_paint_scratch had bit 7 set?
+                           bmi  l_84    // $A972  zp_paint_scratch had bit 6 set?
                            lda  #$2E    // $A974
                            sta  screen_ram + $3AE    // $A976
-                           bne  l_85    // $A979  vic_sprite_init_internal_$501 was non-zero?
+                           bne  l_85    // $A979  always taken
 l_84:                      lax  (zp_scratch_9e),y    // $A97B
                            lda  hex_digit_hi_lut,x    // $A97D
                            sta  screen_ram + $3AE    // $A980
@@ -12987,12 +12890,12 @@ l_84:                      lax  (zp_scratch_9e),y    // $A97B
 l_85:                      sta  screen_ram + $3AF    // $A986
                            iny    // $A989
                            asl  zp_paint_scratch    // $A98A
-                           bmi  l_86    // $A98C  zp_paint_scratch had bit 7 set?
+                           bmi  l_86    // $A98C  zp_paint_scratch had bit 6 set?
                            lda  #$2D    // $A98E
                            sta  screen_ram + $3B1    // $A990
                            sta  screen_ram + $3B2    // $A993
                            lda  #$20    // $A996
-                           bne  l_87    // $A998  vic_sprite_init_internal_$523 was non-zero?
+                           bne  l_87    // $A998  always taken
 l_86:                      lax  (zp_scratch_9e),y    // $A99A
                            lda  seqED_color_lut,x    // $A99C
                            sta  screen_ram + $3B1    // $A99F
@@ -13001,10 +12904,7 @@ l_86:                      lax  (zp_scratch_9e),y    // $A99A
                            lda  seqED_checkerboard_lut,x    // $A9A8
 l_87:                      sta  screen_ram + $3B3    // $A9AB
                            iny    // $A9AE
-//   step-idiom: source = vic_sprite_init_internal_$450  (= $A8C4)
-//               decremented 4× via DEX/DEY/DEC     ; final step @ $A9AE
-//               test     = BPL "had bit 7 clear?"
-                           bpl  l_88    // $A9AF  vic_sprite_init_internal_$450 stepped 4 and had bit 7 clear?
+                           bpl  l_88    // $A9AF  (vic_sprite_init_internal_$450 + 4) had bit 7 clear?
                            ldy  page_pair_counter    // $A9B1
                            iny    // $A9B4
                            jsr  pat_base_resolve_v012    // $A9B5
@@ -13053,7 +12953,7 @@ l_1:                       lda  statusline_buffer,x    // $A9F6
                            ora  #$80    // $A9F9
                            sta  screen_ram + $3C2,x    // $A9FB
                            dex    // $A9FE
-                           bpl  l_1    // $A9FF  $0D walked back 1 and had bit 7 clear?
+                           bpl  l_1    // $A9FF  (X − 1) had bit 7 clear?
                            rts    // $AA01
 }
 
@@ -13163,7 +13063,7 @@ l_1:                       ldy  #$02    // $AAC9
                            lda  #$20    // $AACB
 l_2:                       sta  VEC_IRQ_HI,y    // $AACD
                            dey    // $AAD0
-                           bpl  l_2    // $AAD1  $02 walked back 1 and had bit 7 clear?
+                           bpl  l_2    // $AAD1  (Y − 1) had bit 7 clear?
                            lda  seqED_paint_end_byte_a    // $AAD3
                            clc    // $AAD6
                            adc  #$28    // $AAD7
@@ -13172,7 +13072,7 @@ l_2:                       sta  VEC_IRQ_HI,y    // $AACD
                            adc  #$00    // $AADF
                            sta  seqED_paint_end_byte_b    // $AAE1
                            dex    // $AAE4
-                           bne  l_1    // $AAE5  ($18 − 1) was non-zero?
+                           bne  l_1    // $AAE5  (X − 1) was non-zero?
                            ldx  #$27    // $AAE7
 l_3:                       lda  seqED_header_color_template,x    // $AAE9
                            sta  color_ram_row02,x    // $AAEC
@@ -13202,7 +13102,7 @@ l_3:                       lda  seqED_header_color_template,x    // $AAE9
                            sta  color_ram_row01,x    // $AB33
                            sta  color_ram_row24,x    // $AB36
                            dex    // $AB39
-                           bpl  l_3    // $AB3A  $27 walked back 1 and had bit 7 clear?
+                           bpl  l_3    // $AB3A  (X − 1) had bit 7 clear?
                            ldx  #$27    // $AB3C
 l_4:                       lda  seqED_header_color_template + $50,x    // $AB3E
                            sta  screen_ram,x    // $AB41
@@ -13211,7 +13111,7 @@ l_4:                       lda  seqED_header_color_template + $50,x    // $AB3E
                            lda  seqED_header_color_template + $28,x    // $AB49
                            sta  screen_ram_row01,x    // $AB4C
                            dex    // $AB4F
-                           bpl  l_4    // $AB50  $27 walked back 1 and had bit 7 clear?
+                           bpl  l_4    // $AB50  (X − 1) had bit 7 clear?
                            jsr  chip_view_voice_cells_paint    // $AB52
                            rts    // $AB55
 }
@@ -13327,7 +13227,7 @@ seqED_handler: {
 //   compare X=$00 (no modifier) / bne → seqED_clear_arm ctrl/cbm/shift dispatch; else cascade through bare-key arms (CRSR keys, note-keys, SPACE clear-advance, INSTDEL clear, etc.).
 seqED_dispatch: {
                            cpx  #$00    // $AE85
-                           beq  l_1    // $AE87  kbd_modifiers was $00?
+                           beq  l_1    // $AE87  kbd_modifiers was zero?
                            jmp  seqED_clear_arm.l_5    // $AE89
 l_1:                       cpy  #KEY_CRSRUD    // $AE8C
                            bne  seqED_CRSRUD_bare_arm.l_1    // $AE8E  kbd_decoded_key was not KEY_CRSRUD?
@@ -13401,6 +13301,12 @@ seqED_clear_advance_arm: {
                            ldy  #$B3    // $AECC
                            jsr  field_writer_dispatcher    // $AECE
                            jmp  seqED_auto_advance    // $AED1
+// ─── switch (kbd_decoded_key) — 4 cases ───
+//     case KEY_INSTDEL            → seqED_clear_arm
+//     case KEY_PERIOD             → $AEE3
+//     case KEY_COMMA              → $AEEE
+//     case KEY_RETURN             → $AEF9
+//     default                     → seqED_clear_arm_4
 l_1:                       cpy  #KEY_INSTDEL    // $AED4
                            bne  seqED_clear_arm.l_1    // $AED6  kbd_decoded_key was not KEY_INSTDEL?
 }
@@ -14025,11 +13931,11 @@ seqED_step_cursor_increment: {
                            adc  step_cursor    // $B268
 //     compare = $20 → →skip when no-carry.
                            cmp  #$20    // $B26B
-                           bcc  l_1    // $B26D  A was below $20?
+                           bcc  l_1    // $B26D  (page_offset + step_cursor) was below $20?
 //     increment Y (wrap to next page) / compare Y = page_offset (page limit) / →skip when zero-inc.
                            iny    // $B26F
 l_1:                       cpy  super_cmd_state_71d0    // $B270
-                           beq  l_2    // $B273  page_pair_counter was super_cmd_state_71d0?
+                           beq  l_2    // $B273  (page_pair_counter or (page_pair_counter + 1)) was super_cmd_state_71d0?
 //     increment editor_col_delta (arranger row counter — only increment when we did not wrap at the page boundary).
                            inc  editor_col_delta    // $B275
 //     A ← Y / write page_offset / return.
@@ -14111,7 +14017,7 @@ l_1:                       lda  voice_selector    // $B2CA
                            clc    // $B2CD
                            adc  #$09    // $B2CE
                            cmp  #$1D    // $B2D0
-                           bcs  post_write_paint_tail.l_1    // $B2D2  A was $1D or above?
+                           bcs  post_write_paint_tail.l_1    // $B2D2  (voice_selector + $09) was $1D or above?
                            sta  voice_selector    // $B2D4
                            inc  super_cmd_state_71cf    // $B2D7
                            rts    // $B2DA
@@ -14130,7 +14036,7 @@ seqED_CRSRLR_bare_arm: {
                            lda  voice_selector    // $B2DB
                            sec    // $B2DE
                            sbc  #$09    // $B2DF
-                           bcc  l_1    // $B2E1  (voice_selector − $09) shifted-out bit was 0?
+                           bcc  l_1    // $B2E1  voice_selector − $09 borrowed?
                            sta  voice_selector    // $B2E3
                            dec  super_cmd_state_71cf    // $B2E6
 l_1:                       rts    // $B2E9
@@ -14167,12 +14073,12 @@ seqED_cursor_walk_dispatcher: {
                            adc  step_cursor    // $B31C
                            ldy  page_pair_counter    // $B31F
                            cmp  #$20    // $B322
-                           bcc  l_1    // $B324  A was below $20?
+                           bcc  l_1    // $B324  ((cursor_walk_x_offset_smc + cursor_walk_y_delta_smc) + step_cursor) was below $20?
                            iny    // $B326
 l_1:                       cpy  #$FF    // $B327
-                           bne  l_2    // $B329  page_pair_counter was not $FF?
+                           bne  l_2    // $B329  (page_pair_counter or (page_pair_counter + 1)) was not $FF?
                            cmp  #$1F    // $B32B
-                           bne  l_2    // $B32D  A was not $1F?
+                           bne  l_2    // $B32D  ((cursor_walk_x_offset_smc + cursor_walk_y_delta_smc) + step_cursor) was not $1F?
                            jsr  step_cursor_inc_wrap    // $B32F
 l_2:                       lda  cursor_walk_x_offset_smc    // $B332
                            cmp  #$08    // $B335
@@ -14223,7 +14129,7 @@ step_cursor_inc_wrap: {
                            clc    // $B36E
                            adc  #$01    // $B36F
                            cmp  #$20    // $B371
-                           bne  l_1    // $B373  A was not $20?
+                           bne  l_1    // $B373  (step_cursor + $01) was not $20?
                            inc  page_pair_counter    // $B375
                            lda  #$00    // $B378
 l_1:                       sta  step_cursor    // $B37A
@@ -14231,7 +14137,7 @@ l_1:                       sta  step_cursor    // $B37A
 l_2:                       lda  step_cursor    // $B380
                            sec    // $B383
                            sbc  #$01    // $B384
-                           bcs  l_3    // $B386  (step_cursor − $01) shifted-out bit was 1?
+                           bcs  l_3    // $B386  step_cursor − $01 did not borrow?
                            lda  page_pair_counter    // $B388
                            dec  page_pair_counter    // $B38B
                            lda  #$1F    // $B38E
@@ -14263,7 +14169,7 @@ l_1:                       ldy  #$00    // $B3A1
                            tay    // $B3AB
                            lda  digit_phase    // $B3AC
                            and  #$01    // $B3AF
-                           beq  l_2    // $B3B1  (digit_phase & $01) was DIGIT_PHASE_HIGH?
+                           beq  l_2    // $B3B1  (digit_phase & $01) was zero?
                            lda  super_arg_count    // $B3B3
                            sta  (zp_ptr1_lo),y    // $B3B6
                            rts    // $B3B8
@@ -14283,6 +14189,7 @@ l_2:                       lda  (zp_ptr1_lo),y    // $B3B9
 // ──────────────────────────────────────────────────────────────────────
 // Speed/value writer-arm dispatch (23 bytes).
 //
+//   outputs:             X
 //   registers clobbered: A, X, Y
 //
 //   code edges:          none
@@ -14363,31 +14270,327 @@ writer_speed: {
                            ora  #$FF    // $B40E  ; ← (SMC operand at $B40F, no name)
                            sta  (zp_ptr1_lo),y    // $B410
                            rts    // $B412
-        .byte $AE, $C8, $71, $F0, $4A, $A5, $02, $29, $7F, $C9, $7C, $F0, $37, $A5, $02, $18    // $B413
-        .byte $69, $04, $85, $FD, $A5, $03, $85, $FE, $A9, $78, $38, $E5, $02, $29, $7F, $A8    // $B423
-        .byte $B1, $FD, $29, $8F, $91, $FD, $B1, $02, $29, $70, $11, $FD, $91, $FD, $C8, $B1    // $B433
-        .byte $02, $91, $FD, $C8, $B1, $02, $91, $FD, $C8, $B1, $02, $91, $FD, $98, $38, $E9    // $B443
-        .byte $07, $A8, $10, $DC, $A0, $00, $B1, $02, $29, $8F, $91, $02, $CA, $D0, $B6, $60    // $B453
-        .byte $AE, $C8, $71, $F0, $4F, $A5, $02, $29, $7F, $C9, $7C, $F0, $3C, $A5, $02, $18    // $B463
-        .byte $69, $04, $85, $FD, $A5, $03, $85, $FE, $A9, $7C, $38, $E5, $02, $29, $7F, $8D    // $B473
-        .byte $A9, $B4, $8D, $AD, $B4, $A0, $00, $B1, $02, $29, $8F, $91, $02, $B1, $FD, $29    // $B483
-        .byte $70, $11, $02, $91, $02, $C8, $B1, $FD, $91, $02, $C8, $B1, $FD, $91, $02, $C8    // $B493
-        .byte $B1, $FD, $91, $02, $C8, $C0, $FF, $D0, $DE, $A0, $FF, $B1, $02, $29, $8F, $91    // $B4A3
-        .byte $02, $CA, $D0, $B1, $60, $A9, $8F, $A0, $00, $31, $02, $91, $02, $60, $AE, $C8    // $B4B3
-        .byte $71, $F0, $10, $A0, $03, $B1, $02, $18, $69, $01, $C9, $78, $B0, $02, $91, $02    // $B4C3
-        .byte $CA, $D0, $F0, $60, $AE, $C8, $71, $F0, $0E, $A0, $03, $B1, $02, $38, $E9, $01    // $B4D3
-        .byte $30, $02, $91, $02, $CA, $D0, $F2, $60, $A0, $01, $AD, $41, $0E, $C9, $20, $F0    // $B4E3
-        .byte $02, $A0, $02, $AE, $C8, $71, $F0, $0A, $B1, $02, $18, $69, $01, $91, $02, $CA    // $B4F3
-        .byte $D0, $F6, $60, $A0, $01, $AD, $41, $0E, $C9, $20, $F0, $02, $A0, $02, $AE, $C8    // $B503
-        .byte $71, $F0, $0A, $B1, $02, $38, $E9, $01, $91, $02, $CA, $D0, $F6, $60, $A0, $01    // $B513
-        .byte $AD, $41, $0E, $C9, $20, $F0, $02, $A0, $02, $8C, $3D, $B5, $AE, $C8, $71, $F0    // $B523
-        .byte $1B, $98, $48, $8A, $48, $A0, $00, $B1, $02, $A2, $FF, $1D, $E4, $71, $91, $02    // $B533
-        .byte $68, $AA, $68, $A8, $AD, $D4, $71, $91, $02, $CA, $D0, $E5, $60, $A0, $00, $AE    // $B543
-        .byte $C8, $71, $F0, $1A, $B1, $02, $29, $F0, $8D, $72, $B5, $B1, $02, $29, $0F, $18    // $B553
-        .byte $69, $01, $C9, $10, $F0, $05, $0D, $72, $B5, $91, $02, $CA, $D0, $E6, $60, $00    // $B563
-        .byte $A0, $00, $AE, $C8, $71, $F0, $1A, $B1, $02, $29, $F0, $8D, $72, $B5, $B1, $02    // $B573
-        .byte $29, $0F, $C9, $00, $F0, $0B, $38, $E9, $01, $0D, $72, $B5, $91, $02, $CA, $D0    // $B583
-        .byte $E6, $60, $60    // $B593
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// $B413  writer_step_insert
+// ──────────────────────────────────────────────────────────────────────
+// seqED writer: opens a step at the cursor, moving the rest of the pattern one step down.
+//
+//   outputs:             X
+//   registers clobbered: A, X, Y
+//
+//   Repeats super_arg times. Walks the pattern from its last step back to the cursor, copying each 4-byte step onto the next: the duration nibble and bit 7 stay with the destination, the gate bits and the three following bytes move. The step at the cursor keeps its data with its gate bits cleared. On the last step only the gate bits are cleared. Dispatched through field_writer_jsr_smc.
+writer_step_insert: {
+                           ldx  super_arg    // $B413
+                           beq  l_4    // $B416  super_arg was zero?
+l_1:                       lda  zp_ptr1_lo    // $B418
+                           and  #$7F    // $B41A
+                           cmp  #$7C    // $B41C
+                           beq  l_3    // $B41E  (zp_ptr1_lo & $7F) was $7C?
+                           lda  zp_ptr1_lo    // $B420
+                           clc    // $B422
+                           adc  #$04    // $B423
+                           sta  zp_decoder_dest_lo    // $B425
+                           lda  zp_ptr1_hi    // $B427
+                           sta  zp_decoder_dest_hi    // $B429
+                           lda  #$78    // $B42B
+                           sec    // $B42D
+                           sbc  zp_ptr1_lo    // $B42E
+                           and  #$7F    // $B430
+                           tay    // $B432
+l_2:                       lda  (zp_decoder_dest_lo),y    // $B433
+                           and  #$8F    // $B435
+                           sta  (zp_decoder_dest_lo),y    // $B437
+                           lda  (zp_ptr1_lo),y    // $B439
+                           and  #$70    // $B43B
+                           ora  (zp_decoder_dest_lo),y    // $B43D
+                           sta  (zp_decoder_dest_lo),y    // $B43F
+                           iny    // $B441
+                           lda  (zp_ptr1_lo),y    // $B442
+                           sta  (zp_decoder_dest_lo),y    // $B444
+                           iny    // $B446
+                           lda  (zp_ptr1_lo),y    // $B447
+                           sta  (zp_decoder_dest_lo),y    // $B449
+                           iny    // $B44B
+                           lda  (zp_ptr1_lo),y    // $B44C
+                           sta  (zp_decoder_dest_lo),y    // $B44E
+                           tya    // $B450
+                           sec    // $B451
+                           sbc  #$07    // $B452
+                           tay    // $B454
+                           bpl  l_2    // $B455  ((Y + 3) − $07) had bit 7 clear?
+l_3:                       ldy  #$00    // $B457
+                           lda  (zp_ptr1_lo),y    // $B459
+                           and  #$8F    // $B45B
+                           sta  (zp_ptr1_lo),y    // $B45D
+                           dex    // $B45F
+                           bne  l_1    // $B460  (X − 1) was non-zero?
+l_4:                       rts    // $B462
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// $B463  writer_step_remove
+// ──────────────────────────────────────────────────────────────────────
+// seqED writer: deletes the step at the cursor, moving the rest of the pattern one step up.
+//
+//   outputs:             X
+//   registers clobbered: A, X, Y
+//
+//   Repeats super_arg times. The inverse of writer_step_insert: each step takes the gate bits and the three following bytes of the next one and keeps its own duration nibble; the last step's gate bits are cleared. Dispatched through field_writer_jsr_smc.
+writer_step_remove: {
+                           ldx  super_arg    // $B463
+                           beq  l_4    // $B466  super_arg was zero?
+l_1:                       lda  zp_ptr1_lo    // $B468
+                           and  #$7F    // $B46A
+                           cmp  #$7C    // $B46C
+                           beq  l_3    // $B46E  (zp_ptr1_lo & $7F) was $7C?
+                           lda  zp_ptr1_lo    // $B470
+                           clc    // $B472
+                           adc  #$04    // $B473
+                           sta  zp_decoder_dest_lo    // $B475
+                           lda  zp_ptr1_hi    // $B477
+                           sta  zp_decoder_dest_hi    // $B479
+                           lda  #$7C    // $B47B
+                           sec    // $B47D
+                           sbc  zp_ptr1_lo    // $B47E
+                           and  #$7F    // $B480
+                           sta  writer_step_remove + $46    // $B482
+                           sta  writer_step_remove + $4A    // $B485
+                           ldy  #$00    // $B488
+l_2:                       lda  (zp_ptr1_lo),y    // $B48A
+                           and  #$8F    // $B48C
+                           sta  (zp_ptr1_lo),y    // $B48E
+                           lda  (zp_decoder_dest_lo),y    // $B490
+                           and  #$70    // $B492
+                           ora  (zp_ptr1_lo),y    // $B494
+                           sta  (zp_ptr1_lo),y    // $B496
+                           iny    // $B498
+                           lda  (zp_decoder_dest_lo),y    // $B499
+                           sta  (zp_ptr1_lo),y    // $B49B
+                           iny    // $B49D
+                           lda  (zp_decoder_dest_lo),y    // $B49E
+                           sta  (zp_ptr1_lo),y    // $B4A0
+                           iny    // $B4A2
+                           lda  (zp_decoder_dest_lo),y    // $B4A3
+                           sta  (zp_ptr1_lo),y    // $B4A5
+                           iny    // $B4A7
+                           cpy  #$FF    // $B4A8  ; ← (SMC operand at $B4A9, no name)
+                           bne  l_2    // $B4AA  (Y + 4) was not writer_step_remove_$46?
+l_3:                       ldy  #$FF    // $B4AC  ; ← (SMC operand at $B4AD, no name)
+                           lda  (zp_ptr1_lo),y    // $B4AE
+                           and  #$8F    // $B4B0
+                           sta  (zp_ptr1_lo),y    // $B4B2
+                           dex    // $B4B4
+                           bne  l_1    // $B4B5  (X − 1) was non-zero?
+l_4:                       rts    // $B4B7
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// $B4B8  writer_step_clear_gates
+// ──────────────────────────────────────────────────────────────────────
+// seqED writer: clears the gate bits of the step at the cursor, keeping bit 7 and the duration nibble.
+//
+//   registers clobbered: A, Y
+writer_step_clear_gates: {
+                           lda  #$8F    // $B4B8
+                           ldy  #$00    // $B4BA
+                           and  (zp_ptr1_lo),y    // $B4BC
+                           sta  (zp_ptr1_lo),y    // $B4BE
+                           rts    // $B4C0
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// $B4C1  writer_note_inc
+// ──────────────────────────────────────────────────────────────────────
+// seqED writer: raises the note at the cursor by a semitone, super_arg times.
+//
+//   outputs:             X
+//   registers clobbered: A, X, Y
+//
+//   Stops below the top of the note range; the pointer does not advance between repeats.
+writer_note_inc: {
+                           ldx  super_arg    // $B4C1
+                           beq  l_3    // $B4C4  super_arg was zero?
+l_1:                       ldy  #$03    // $B4C6
+                           lda  (zp_ptr1_lo),y    // $B4C8
+                           clc    // $B4CA
+                           adc  #$01    // $B4CB
+                           cmp  #$78    // $B4CD
+                           bcs  l_2    // $B4CF  ((zp_ptr1_lo),Y + $01) was $78 or above?
+                           sta  (zp_ptr1_lo),y    // $B4D1
+l_2:                       dex    // $B4D3
+                           bne  l_1    // $B4D4  (X − 1) was non-zero?
+l_3:                       rts    // $B4D6
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// $B4D7  writer_note_dec
+// ──────────────────────────────────────────────────────────────────────
+// seqED writer: lowers the note at the cursor by a semitone, super_arg times.
+//
+//   outputs:             X
+//   registers clobbered: A, X, Y
+//
+//   Stops at the bottom of the note range; the pointer does not advance between repeats.
+writer_note_dec: {
+                           ldx  super_arg    // $B4D7
+                           beq  l_3    // $B4DA  super_arg was zero?
+l_1:                       ldy  #$03    // $B4DC
+                           lda  (zp_ptr1_lo),y    // $B4DE
+                           sec    // $B4E0
+                           sbc  #$01    // $B4E1
+                           bmi  l_2    // $B4E3  ((zp_ptr1_lo),Y − $01) had bit 7 set?
+                           sta  (zp_ptr1_lo),y    // $B4E5
+l_2:                       dex    // $B4E7
+                           bne  l_1    // $B4E8  (X − 1) was non-zero?
+l_3:                       rts    // $B4EA
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// $B4EB  writer_slot_inc
+// ──────────────────────────────────────────────────────────────────────
+// seqED writer: raises a sidCALL number of the step at the cursor, super_arg times.
+//
+//   outputs:             X
+//   registers clobbered: A, X, Y
+//
+//   With the C= key alone it acts on slot_a, with any other modifiers on slot_b.
+writer_slot_inc: {
+                           ldy  #$01    // $B4EB
+                           lda  kbd_modifiers    // $B4ED
+                           cmp  #KBD_MOD_CBM    // $B4F0
+                           beq  l_1    // $B4F2  kbd_modifiers was KBD_MOD_CBM?
+                           ldy  #$02    // $B4F4
+l_1:                       ldx  super_arg    // $B4F6
+                           beq  l_3    // $B4F9  super_arg was zero?
+l_2:                       lda  (zp_ptr1_lo),y    // $B4FB
+                           clc    // $B4FD
+                           adc  #$01    // $B4FE
+                           sta  (zp_ptr1_lo),y    // $B500
+                           dex    // $B502
+                           bne  l_2    // $B503  (X − 1) was non-zero?
+l_3:                       rts    // $B505
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// $B506  writer_slot_dec
+// ──────────────────────────────────────────────────────────────────────
+// seqED writer: lowers a sidCALL number of the step at the cursor, super_arg times.
+//
+//   outputs:             X
+//   registers clobbered: A, X, Y
+//
+//   Picks the slot as writer_slot_inc does.
+writer_slot_dec: {
+                           ldy  #$01    // $B506
+                           lda  kbd_modifiers    // $B508
+                           cmp  #KBD_MOD_CBM    // $B50B
+                           beq  l_1    // $B50D  kbd_modifiers was KBD_MOD_CBM?
+                           ldy  #$02    // $B50F
+l_1:                       ldx  super_arg    // $B511
+                           beq  l_3    // $B514  super_arg was zero?
+l_2:                       lda  (zp_ptr1_lo),y    // $B516
+                           sec    // $B518
+                           sbc  #$01    // $B519
+                           sta  (zp_ptr1_lo),y    // $B51B
+                           dex    // $B51D
+                           bne  l_2    // $B51E  (X − 1) was non-zero?
+l_3:                       rts    // $B520
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// $B521  writer_slot_set
+// ──────────────────────────────────────────────────────────────────────
+// seqED writer: sets a sidCALL number of the step at the cursor and its gate bit, super_arg times.
+//
+//   outputs:             X
+//   registers clobbered: A, X, Y
+//
+//   Picks the slot as writer_slot_inc does and patches its index into the gate-bit lookup's X load.
+writer_slot_set: {
+                           ldy  #$01    // $B521
+                           lda  kbd_modifiers    // $B523
+                           cmp  #KBD_MOD_CBM    // $B526
+                           beq  l_1    // $B528  kbd_modifiers was KBD_MOD_CBM?
+                           ldy  #$02    // $B52A
+l_1:                       sty  writer_slot_set + $1C    // $B52C
+                           ldx  super_arg    // $B52F
+                           beq  l_3    // $B532  super_arg was zero?
+l_2:                       tya    // $B534
+                           pha    // $B535
+                           txa    // $B536
+                           pha    // $B537
+                           ldy  #$00    // $B538
+                           lda  (zp_ptr1_lo),y    // $B53A
+                           ldx  #$FF    // $B53C  ; ← (SMC operand at $B53D, no name)
+                           ora  voice_selector_lut_modifier_class,x    // $B53E
+                           sta  (zp_ptr1_lo),y    // $B541
+                           pla    // $B543
+                           tax    // $B544
+                           pla    // $B545
+                           tay    // $B546
+                           lda  super_cmd_writer_arm_state    // $B547
+                           sta  (zp_ptr1_lo),y    // $B54A
+                           dex    // $B54C
+                           bne  l_2    // $B54D  (X − 1) was non-zero?
+l_3:                       rts    // $B54F
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// $B550  writer_duration_inc
+// ──────────────────────────────────────────────────────────────────────
+// seqED writer: raises the duration nibble of the step at the cursor, super_arg times, stopping at its maximum.
+//
+//   outputs:             X
+//   registers clobbered: A, X, Y
+writer_duration_inc: {
+                           ldy  #$00    // $B550
+                           ldx  super_arg    // $B552
+                           beq  l_3    // $B555  super_arg was zero?
+l_1:                       lda  (zp_ptr1_lo),y    // $B557
+                           and  #$F0    // $B559
+                           sta  writer_duration_flags    // $B55B
+                           lda  (zp_ptr1_lo),y    // $B55E
+                           and  #$0F    // $B560
+                           clc    // $B562
+                           adc  #$01    // $B563
+                           cmp  #$10    // $B565
+                           beq  l_2    // $B567  (((zp_ptr1_lo),Y & $0F) + $01) was $10?
+                           ora  writer_duration_flags    // $B569
+                           sta  (zp_ptr1_lo),y    // $B56C
+l_2:                       dex    // $B56E
+                           bne  l_1    // $B56F  (X − 1) was non-zero?
+l_3:                       rts    // $B571
+        .byte $00    // $B572
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// $B573  writer_duration_dec
+// ──────────────────────────────────────────────────────────────────────
+// seqED writer: lowers the duration nibble of the step at the cursor, super_arg times, stopping at zero.
+//
+//   outputs:             X
+//   registers clobbered: A, X, Y
+writer_duration_dec: {
+                           ldy  #$00    // $B573
+                           ldx  super_arg    // $B575
+                           beq  l_2    // $B578  super_arg was zero?
+l_1:                       lda  (zp_ptr1_lo),y    // $B57A
+                           and  #$F0    // $B57C
+                           sta  writer_duration_flags    // $B57E
+                           lda  (zp_ptr1_lo),y    // $B581
+                           and  #$0F    // $B583
+                           cmp  #$00    // $B585
+                           beq  l_2    // $B587  ((zp_ptr1_lo),Y & $0F) was zero?
+                           sec    // $B589
+                           sbc  #$01    // $B58A
+                           ora  writer_duration_flags    // $B58C
+                           sta  (zp_ptr1_lo),y    // $B58F
+                           dex    // $B591
+                           bne  l_1    // $B592  (X − 1) was non-zero?
+l_2:                       rts    // $B594
+        .byte $60    // $B595
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -14403,7 +14606,7 @@ seqed_scratch_clear: {
                            lda  #$00    // $B598
 l_1:                       sta  seqed_scratch_buffer,x    // $B59A
                            dex    // $B59D
-                           bpl  l_1    // $B59E  $80 walked back 1 and had bit 7 clear?
+                           bpl  l_1    // $B59E  (X − 1) had bit 7 clear?
                            rts    // $B5A0
 }
 
@@ -14672,27 +14875,27 @@ l_1:                       lda  screen_row_addr_hi,x    // $B68B
                            ldy  #$24    // $B6B4
 l_2:                       sta  (zp_scratch_9e),y    // $B6B6
 l_3:                       dey    // $B6B8
-                           beq  l_2    // $B6B9  (($24 − 1) − 1) was zero?
+                           beq  l_2    // $B6B9  (Y − 1) was zero?
                            cpy  #$01    // $B6BB
-                           beq  l_2    // $B6BD  ($24 − 1) was $01?
+                           beq  l_2    // $B6BD  (Y − 1) was $01?
                            cpy  #$1A    // $B6BF
-                           beq  l_3    // $B6C1  ($24 − 1) was $1A?
+                           beq  l_3    // $B6C1  (Y − 1) was $1A?
                            cpy  #$15    // $B6C3
-                           beq  l_3    // $B6C5  ($24 − 1) was $15?
+                           beq  l_3    // $B6C5  (Y − 1) was $15?
                            cpy  #$08    // $B6C7
-                           beq  l_3    // $B6C9  ($24 − 1) was $08?
+                           beq  l_3    // $B6C9  (Y − 1) was $08?
                            cpy  #$05    // $B6CB
-                           beq  l_3    // $B6CD  ($24 − 1) was $05?
+                           beq  l_3    // $B6CD  (Y − 1) was $05?
                            cpy  #$04    // $B6CF
-                           beq  l_3    // $B6D1  ($24 − 1) was $04?
+                           beq  l_3    // $B6D1  (Y − 1) was $04?
                            cpy  #$03    // $B6D3
-                           beq  l_3    // $B6D5  ($24 − 1) was $03?
+                           beq  l_3    // $B6D5  (Y − 1) was $03?
                            cpy  #$02    // $B6D7
-                           beq  l_4    // $B6D9  ($24 − 1) was $02?
+                           beq  l_4    // $B6D9  (Y − 1) was $02?
                            jmp  l_2    // $B6DB
 l_4:                       lda  seqED_writer_state_b696    // $B6DE
                            and  seqlist_cursor_aux1    // $B6E1
-                           bne  l_5    // $B6E4  A & seqlist_cursor_aux1 ≠ 0
+                           bne  l_5    // $B6E4  (seqED_writer_state_b696 & seqlist_cursor_aux1) was non-zero?
                            lda  #$AB    // $B6E6
                            jmp  l_6    // $B6E8
 l_5:                       lda  #$2B    // $B6EB
@@ -14706,7 +14909,7 @@ l_7:                       sta  zp_ptr1_hi    // $B6F6
                            sta  zp_ptr1_lo    // $B6FB
                            txa    // $B6FD
                            and  seqlist_cursor_aux1    // $B6FE
-                           bne  l_8    // $B701  A & seqlist_cursor_aux1 ≠ 0
+                           bne  l_8    // $B701  (seqED_writer_state_b696 & seqlist_cursor_aux1) was non-zero?
                            sty  super_cmd_page_commit + $9B    // $B703
                            lda  hex_digit_hi_lut,x    // $B706
                            ora  #$80    // $B709
@@ -14734,7 +14937,7 @@ l_9:                       lda  dl_per_step_counters,x    // $B72E
                            iny    // $B739
                            lda  #$14    // $B73A
                            sta  (zp_scratch_9e),y    // $B73C
-                           bne  l_11    // $B73E  super_cmd_page_commit_$BE was non-zero?
+                           bne  l_11    // $B73E  always taken
 l_10:                      tax    // $B740
                            sty  super_cmd_page_commit + $D5    // $B741
                            lda  hex_digit_hi_lut,x    // $B744
@@ -14753,7 +14956,7 @@ l_11:                      lda  #$2B    // $B753
                            lda  (zp_ptr1_lo),y    // $B75E
                            asl    // $B760
                            sta  zp_decoder_dest_lo    // $B761
-                           bpl  l_12    // $B763  (zp_ptr1_lo),Y had bit 7 clear?
+                           bpl  l_12    // $B763  (zp_ptr1_lo),Y had bit 6 clear?
                            iny    // $B765
                            lax  (zp_ptr1_lo),y    // $B766
                            sty  super_cmd_page_commit + $FC    // $B768
@@ -14899,7 +15102,7 @@ l_25:                      iny    // $B88D
                            lda  (zp_ptr1_lo),y    // $B88E
                            asl    // $B890
                            sta  zp_decoder_dest_lo    // $B891
-                           bcc  l_26    // $B893  (zp_ptr1_lo),Y shifted-out bit was 0?
+                           bcc  l_26    // $B893  (zp_ptr1_lo),Y had bit 7 clear?
                            iny    // $B895
                            lax  (zp_ptr1_lo),y    // $B896
                            sty  super_cmd_page_commit + $22C    // $B898
@@ -14919,7 +15122,7 @@ l_26:                      sty  super_cmd_page_commit + $23D    // $B8AD
                            sta  (zp_scratch_9e),y    // $B8B7
                            ldy  #$FF    // $B8B9  ; ← (SMC operand at $B8BA, no name)
 l_27:                      asl  zp_decoder_dest_lo    // $B8BB
-                           bcc  l_28    // $B8BD  zp_decoder_dest_lo shifted-out bit was 0?
+                           bcc  l_28    // $B8BD  zp_decoder_dest_lo had bit 7 clear?
                            iny    // $B8BF
                            lax  (zp_ptr1_lo),y    // $B8C0
                            sty  super_cmd_page_commit + $256    // $B8C2
@@ -14939,7 +15142,7 @@ l_28:                      sty  super_cmd_page_commit + $267    // $B8D7
                            sta  (zp_scratch_9e),y    // $B8E1
                            ldy  #$FF    // $B8E3  ; ← (SMC operand at $B8E4, no name)
 l_29:                      asl  zp_decoder_dest_lo    // $B8E5
-                           bcc  l_30    // $B8E7  zp_decoder_dest_lo shifted-out bit was 0?
+                           bcc  l_30    // $B8E7  zp_decoder_dest_lo had bit 7 clear?
                            iny    // $B8E9
                            lax  (zp_ptr1_lo),y    // $B8EA
                            sty  super_cmd_page_commit + $280    // $B8EC
@@ -14959,7 +15162,7 @@ l_30:                      sty  super_cmd_page_commit + $291    // $B901
                            sta  (zp_scratch_9e),y    // $B90B
                            ldy  #$FF    // $B90D  ; ← (SMC operand at $B90E, no name)
 l_31:                      asl  zp_decoder_dest_lo    // $B90F
-                           bcc  l_32    // $B911  zp_decoder_dest_lo shifted-out bit was 0?
+                           bcc  l_32    // $B911  zp_decoder_dest_lo had bit 7 clear?
                            iny    // $B913
                            lax  (zp_ptr1_lo),y    // $B914
                            sty  super_cmd_page_commit + $2AA    // $B916
@@ -14979,7 +15182,7 @@ l_32:                      sty  super_cmd_page_commit + $2BB    // $B92B
                            sta  (zp_scratch_9e),y    // $B935
                            ldy  #$FF    // $B937  ; ← (SMC operand at $B938, no name)
 l_33:                      asl  zp_decoder_dest_lo    // $B939
-                           bcc  l_34    // $B93B  zp_decoder_dest_lo shifted-out bit was 0?
+                           bcc  l_34    // $B93B  zp_decoder_dest_lo had bit 7 clear?
                            iny    // $B93D
                            lax  (zp_ptr1_lo),y    // $B93E
                            sty  super_cmd_page_commit + $2D4    // $B940
@@ -15020,14 +15223,14 @@ l_35:                      lda  seqED_writer_state_b696    // $B986
                            inc  seqED_writer_state_b696    // $B98C
                            ldx  #$FF    // $B98F  ; ← (SMC operand at $B990, no name)
                            cpx  #$12    // $B991
-                           beq  l_36    // $B993  $FF was $12?
+                           beq  l_36    // $B993  super_cmd_page_commit_$313 was $12?
                            jmp  l_1    // $B995
 l_36:                      inc  seqlist_cursor_aux1    // $B998
                            ldx  #$0D    // $B99B
 l_37:                      lda  statusline_buffer,x    // $B99D
                            sta  screen_ram_row19,x    // $B9A0
                            dex    // $B9A3
-                           bpl  l_37    // $B9A4  $0D walked back 1 and had bit 7 clear?
+                           bpl  l_37    // $B9A4  (X − 1) had bit 7 clear?
                            ldx  seqlist_cursor_aux1    // $B9A6
                            lda  hex_digit_hi_lut,x    // $B9A9
                            sta  screen_ram + $2CE    // $B9AC
@@ -15078,7 +15281,7 @@ l_40:                      sta  screen_ram + $74,x    // $BA55
                            sta  screen_ram + $2A4,x    // $BA7F
                            sta  screen_ram + $2CC,x    // $BA82
                            dex    // $BA85
-                           bpl  l_40    // $BA86  $03 walked back 1 and had bit 7 clear?
+                           bpl  l_40    // $BA86  (X − 1) had bit 7 clear?
                            ldx  #$27    // $BA88
 l_41:                      lda  seqED_arm_dispatch_lut,x    // $BA8A
                            sta  COLOR_RAM,x    // $BA8D
@@ -15102,7 +15305,7 @@ l_41:                      lda  seqED_arm_dispatch_lut,x    // $BA8A
                            sta  color_ram_row01,x    // $BAC2
                            sta  color_ram_row18,x    // $BAC5
                            dex    // $BAC8
-                           bpl  l_41    // $BAC9  $27 walked back 1 and had bit 7 clear?
+                           bpl  l_41    // $BAC9  (X − 1) had bit 7 clear?
                            ldx  #$27    // $BACB
 l_42:                      lda  #$03    // $BACD
                            sta  color_ram_disk_menu_offset,x    // $BACF
@@ -15117,7 +15320,7 @@ l_42:                      lda  #$03    // $BACD
                            lda  #$06    // $BAE6
                            sta  color_ram_row24,x    // $BAE8
                            dex    // $BAEB
-                           bpl  l_42    // $BAEC  $27 walked back 1 and had bit 7 clear?
+                           bpl  l_42    // $BAEC  (X − 1) had bit 7 clear?
                            lda  #$50    // $BAEE
                            sta  zp_ptr1_lo    // $BAF0
                            lda  #$04    // $BAF2
@@ -15149,10 +15352,10 @@ sidTAB_handler_band: {
                            clc    // $BB10
                            adc  #$28    // $BB11
                            sta  zp_ptr1_lo    // $BB13
-                           bcc  l_1    // $BB15  (zp_ptr1_lo + $28) shifted-out bit was 0?
+                           bcc  l_1    // $BB15  zp_ptr1_lo + $28 did not carry?
                            inc  zp_ptr1_hi    // $BB17
 l_1:                       dex    // $BB19
-                           bpl  super_cmd_page_commit.l_43    // $BB1A  $10 walked back 1 and had bit 7 clear?
+                           bpl  super_cmd_page_commit.l_43    // $BB1A  (X − 1) had bit 7 clear?
                            lda  #$5D    // $BB1C
                            sta  screen_ram + $2CD    // $BB1E
                            lda  #$55    // $BB21
@@ -15169,7 +15372,7 @@ l_2:                       lda  seqED_arm_dispatch_lut + $28,x    // $BB38
                            lda  seqED_arm_dispatch_lut + $50,x    // $BB3E
                            sta  screen_ram_row01,x    // $BB41
                            dex    // $BB44
-                           bpl  l_2    // $BB45  $27 walked back 1 and had bit 7 clear?
+                           bpl  l_2    // $BB45  (X − 1) had bit 7 clear?
                            ldx  #$27    // $BB47
 l_3:                       lda  sidtab_dispatch_lut0,x    // $BB49
                            sta  screen_ram_row18,x    // $BB4C
@@ -15186,12 +15389,12 @@ l_3:                       lda  sidtab_dispatch_lut0,x    // $BB49
                            lda  sidtab_dispatch_lut6,x    // $BB6D
                            sta  screen_ram_row24,x    // $BB70
                            dex    // $BB73
-                           bpl  l_3    // $BB74  $27 walked back 1 and had bit 7 clear?
+                           bpl  l_3    // $BB74  (X − 1) had bit 7 clear?
                            ldx  #$0D    // $BB76
                            lda  #$05    // $BB78
 l_4:                       sta  color_ram_disk_menu_offset,x    // $BB7A
                            dex    // $BB7D
-                           bpl  l_4    // $BB7E  $0D walked back 1 and had bit 7 clear?
+                           bpl  l_4    // $BB7E  (X − 1) had bit 7 clear?
                            jsr  chip_view_voice_glyph    // $BB80
                            rts    // $BB83
 }
@@ -15215,7 +15418,7 @@ l_1:                       lda  kbd_voice_mute_mirror,x    // $BB8B
 l_2:                       lda  #$D1    // $BB95
 l_3:                       sta  SCREEN_RAM_SIDTAB_GLYPH,x    // $BB97
                            dex    // $BB9A
-                           bpl  l_1    // $BB9B  $02 walked back 1 and had bit 7 clear?
+                           bpl  l_1    // $BB9B  (X − 1) had bit 7 clear?
                            jmp  l_8    // $BB9D
 l_4:                       ldx  #$02    // $BBA0
 l_5:                       lda  cursor_state_cluster,x    // $BBA2
@@ -15225,7 +15428,7 @@ l_5:                       lda  cursor_state_cluster,x    // $BBA2
 l_6:                       lda  #$D1    // $BBAC
 l_7:                       sta  SCREEN_RAM_SIDTAB_GLYPH,x    // $BBAE
                            dex    // $BBB1
-                           bpl  l_5    // $BBB2  $02 walked back 1 and had bit 7 clear?
+                           bpl  l_5    // $BBB2  (X − 1) had bit 7 clear?
 l_8:                       rts    // $BBB4
 }
 
@@ -15261,7 +15464,7 @@ sidTAB_handler: {
 //   Branches on modifier byte X: no-mod (X=$00) takes the hex-letter arm; otherwise (any modifier) falls into the CBM/LSHIFT cascade. Reached from sidTAB_handler via jsr.
 sidtab_cascade: {
                            cpx  #$00    // $BBC2
-                           beq  sidtab_cascade_nomod_hex_letter_arm    // $BBC4  kbd_modifiers was $00?
+                           beq  sidtab_cascade_nomod_hex_letter_arm    // $BBC4  kbd_modifiers was zero?
                            jmp  sidtab_cascade_cbm_entry    // $BBC6
 }
 
@@ -15323,6 +15526,17 @@ sidtab_cascade_nomod_hex_digit_arm: {
 //
 //   Decoded $6F per kbd_scancode_lut LUT row-0 bit-0.
 sidtab_cascade_nomod_instdel_arm: {
+// ─── switch (kbd_decoded_key) — 9 cases ───
+//     case KEY_CRSRUD             → $BBF1
+//     case KEY_CRSRLR             → $BBF8
+//     case KEY_LEFTARROW          → $BBFF
+//     case KEY_SPACE              → $BC0C
+//     case KEY_PERIOD             → $BC1A
+//     case KEY_COMMA              → $BC25
+//     case KEY_RETURN             → $BC30
+//     case KEY_STOP               → $BC40
+//     case KEY_SLASH              → $BC4C
+//     default                     → sidtab_cascade_nomod_slash_arm_1
                            cpy  #KEY_CRSRUD    // $BBED
                            bne  sidtab_cascade_nomod_f3_arm    // $BBEF  kbd_decoded_key was not KEY_CRSRUD?
                            jmp  chipview_step_down    // $BBF1
@@ -15538,6 +15752,13 @@ sidtab_cascade_cbm_hex_digit_arm: {
 //   outputs:             X, Y
 //   registers clobbered: A, X, Y
 sidtab_cascade_cbm_instdel_arm: {
+// ─── switch (kbd_decoded_key) — 5 cases ───
+//     case KEY_CRSRUD             → $BC82
+//     case KEY_SPACE              → $BC89
+//     case KEY_LEFTARROW          → sidtab_cascade_cbm_leftarrow_arm_1
+//     case KEY_RETURN             → $BCA3
+//     case KEY_SLASH              → $BCAE
+//     default                     → sidtab_cascade_cbm_slash_arm_1
                            cpy  #KEY_CRSRUD    // $BC7E
                            bne  sidtab_cascade_cbm_space_arm    // $BC80  kbd_decoded_key was not KEY_CRSRUD?
                            jmp  cursor_redraw_request.l_1    // $BC82
@@ -15648,7 +15869,7 @@ l_1:                       ldx  #$5F    // $BCC7
                            ldy  #$C1    // $BCC9
                            jsr  field_writer_dispatcher    // $BCCB
                            jsr  sidTAB_shifted_helper    // $BCCE
-                           bmi  l_2    // $BCD1  sidTAB_shifted_helper result had bit 7 set?
+                           bmi  l_2    // $BCD1  sidTAB_shifted_helper returned negative?
                            jmp  chipview_step_right    // $BCD3
 l_2:                       jsr  chipview_step_left    // $BCD6
                            jmp  chipview_step_down    // $BCD9
@@ -15683,6 +15904,14 @@ sidtab_cascade_lshift_hex_digit_arm: {
 //   outputs:             X, Y
 //   registers clobbered: A, X, Y
 sidtab_cascade_lshift_instdel_arm: {
+// ─── switch (kbd_decoded_key) — 6 cases ───
+//     case KEY_CRSRUD             → $BCEE
+//     case KEY_CRSRLR             → $BCF5
+//     case KEY_SPACE              → $BCFC
+//     case KEY_LEFTARROW          → $BD0A
+//     case KEY_RETURN             → $BD11
+//     case KEY_SLASH              → $BD1C
+//     default                     → sidtab_cascade_lshift_slash_arm_1
                            cpy  #KEY_CRSRUD    // $BCEA
                            bne  sidtab_cascade_lshift_f3_arm    // $BCEC  kbd_decoded_key was not KEY_CRSRUD?
                            jmp  chipview_step_up    // $BCEE
@@ -15795,6 +16024,11 @@ sidtab_cascade_cbmlshift_entry: {
 //
 //   code edges:          fall-through from $BD24 in sidtab_cascade_cbmlshift_entry (2 bytes earlier)
 sidtab_cascade_cbmlshift_instdel_arm: {
+// ─── switch (kbd_decoded_key) — 3 cases ───
+//     case KEY_CRSRUD             → $BD2A
+//     case KEY_SPACE              → $BD31
+//     case KEY_RETURN             → $BD3C
+//     default                     → sidtab_cascade_cbmlshift_f5_arm_1
                            cpy  #KEY_CRSRUD    // $BD26
                            bne  sidtab_cascade_cbmlshift_space_arm    // $BD28  kbd_decoded_key was not KEY_CRSRUD?
                            jmp  cursor_redraw_request.l_2    // $BD2A
@@ -15962,7 +16196,7 @@ sidtab_cascade_ctrl_lshift_instdel_arm: {
                            lda  sidtab_scroll    // $BD8C
                            sec    // $BD8F
                            sbc  #$08    // $BD90
-                           bcs  l_1    // $BD92  (sidtab_scroll − $08) shifted-out bit was 1?
+                           bcs  l_1    // $BD92  sidtab_scroll − $08 did not borrow?
                            lda  #$00    // $BD94
 l_1:                       sta  sidtab_scroll    // $BD96
                            jmp  cursor_redraw_request    // $BD99
@@ -16146,11 +16380,11 @@ sidtab_row_decoder: {
 //   during the decode window.
 pitch_lut_generator_inner_loop: {
                            adc  #$0F    // $BE53
-                           bcc  l_1    // $BE55  (A + $0F) shifted-out bit was 0?
+                           bcc  l_1    // $BE55  A + $0F with carry did not carry?
                            inc  zp_ptr1_hi    // $BE57
                            clc    // $BE59
 l_1:                       dex    // $BE5A
-                           bne  pitch_lut_generator_inner_loop    // $BE5B  (sidTAB_staging_prefix − 1) was non-zero?
+                           bne  pitch_lut_generator_inner_loop    // $BE5B  (X − 1) was non-zero?
 l_2:                       sta  zp_ptr1_lo    // $BE5D
                            ldx  #$FF    // $BE5F  ; ← (SMC operand at $BE60, no name)
                            rts    // $BE61
@@ -16168,7 +16402,7 @@ sidtab_row_ptr_next: {
                            clc    // $BE64
                            adc  #$0F    // $BE65
                            sta  zp_ptr1_lo    // $BE67
-                           bcc  l_1    // $BE69  (zp_ptr1_lo + $0F) shifted-out bit was 0?
+                           bcc  l_1    // $BE69  zp_ptr1_lo + $0F did not carry?
                            inc  zp_ptr1_hi    // $BE6B
 l_1:                       rts    // $BE6D
 }
@@ -16185,7 +16419,7 @@ sidtab_row_ptr_prev: {
                            sec    // $BE70
                            sbc  #$0F    // $BE71
                            sta  zp_ptr1_lo    // $BE73
-                           bcs  l_1    // $BE75  (zp_ptr1_lo − $0F) shifted-out bit was 1?
+                           bcs  l_1    // $BE75  zp_ptr1_lo − $0F did not borrow?
                            dec  zp_ptr1_hi    // $BE77
 l_1:                       rts    // $BE79
 }
@@ -16202,7 +16436,7 @@ sidtab_staging_clear: {
                            ldy  #$0E    // $BE7C
 l_1:                       sta  sidTAB_staging,y    // $BE7E
                            dey    // $BE81
-                           bpl  l_1    // $BE82  $0E walked back 1 and had bit 7 clear?
+                           bpl  l_1    // $BE82  (Y − 1) had bit 7 clear?
                            rts    // $BE84
 }
 
@@ -16234,11 +16468,11 @@ l_1:                       lda  dl_per_step_counters,y    // $BEA2
                            sta  sidtab_staging_field1    // $BEAC
                            asl    // $BEAF
                            sta  zp_decoder_dest_lo    // $BEB0
-                           bpl  l_2    // $BEB2  (zp_ptr1_lo),Y had bit 7 clear?
+                           bpl  l_2    // $BEB2  (zp_ptr1_lo),Y had bit 6 clear?
                            iny    // $BEB4
                            lda  (zp_ptr1_lo),y    // $BEB5
                            sta  sidTAB_staging_buffer_ext + $01    // $BEB7
-l_2:                       bcc  l_3    // $BEBA  (zp_ptr1_lo),Y shifted-out bit was 0?
+l_2:                       bcc  l_3    // $BEBA  (zp_ptr1_lo),Y had bit 7 clear?
                            iny    // $BEBC
                            lda  (zp_ptr1_lo),y    // $BEBD
                            sta  sidTAB_staging_buffer_ext + $02    // $BEBF
@@ -16276,27 +16510,27 @@ l_8:                       iny    // $BEFC
                            sta  sidtab_staging_field2    // $BEFF
                            asl    // $BF02
                            sta  zp_decoder_dest_lo    // $BF03
-                           bcc  l_9    // $BF05  (zp_ptr1_lo),Y shifted-out bit was 0?
+                           bcc  l_9    // $BF05  (zp_ptr1_lo),Y had bit 7 clear?
                            iny    // $BF07
                            lda  (zp_ptr1_lo),y    // $BF08
                            sta  sidTAB_staging_buffer_ext + $08    // $BF0A
 l_9:                       asl  zp_decoder_dest_lo    // $BF0D
-                           bcc  l_10    // $BF0F  zp_decoder_dest_lo shifted-out bit was 0?
+                           bcc  l_10    // $BF0F  zp_decoder_dest_lo had bit 7 clear?
                            iny    // $BF11
                            lda  (zp_ptr1_lo),y    // $BF12
                            sta  sidTAB_staging_buffer_ext + $09    // $BF14
 l_10:                      asl  zp_decoder_dest_lo    // $BF17
-                           bcc  l_11    // $BF19  zp_decoder_dest_lo shifted-out bit was 0?
+                           bcc  l_11    // $BF19  zp_decoder_dest_lo had bit 7 clear?
                            iny    // $BF1B
                            lda  (zp_ptr1_lo),y    // $BF1C
                            sta  sidTAB_staging_buffer_ext + $0A    // $BF1E
 l_11:                      asl  zp_decoder_dest_lo    // $BF21
-                           bcc  l_12    // $BF23  zp_decoder_dest_lo shifted-out bit was 0?
+                           bcc  l_12    // $BF23  zp_decoder_dest_lo had bit 7 clear?
                            iny    // $BF25
                            lda  (zp_ptr1_lo),y    // $BF26
                            sta  sidTAB_staging_buffer_ext + $0B    // $BF28
 l_12:                      asl  zp_decoder_dest_lo    // $BF2B
-                           bcc  l_13    // $BF2D  zp_decoder_dest_lo shifted-out bit was 0?
+                           bcc  l_13    // $BF2D  zp_decoder_dest_lo had bit 7 clear?
                            iny    // $BF2F
                            lda  (zp_ptr1_lo),y    // $BF30
                            sta  sidTAB_staging_buffer_ext + $0C    // $BF32
@@ -16336,11 +16570,11 @@ l_3:                       ldy  #$00    // $BF61
                            sta  (zp_ptr1_lo),y    // $BF66
                            asl    // $BF68
                            sta  zp_decoder_dest_lo    // $BF69
-                           bpl  l_4    // $BF6B  (sidtab_staging_field1 << 1) had bit 7 clear?
+                           bpl  l_4    // $BF6B  sidtab_staging_field1 had bit 6 clear?
                            iny    // $BF6D
                            lda  sidTAB_staging_buffer_ext + $01    // $BF6E
                            sta  (zp_ptr1_lo),y    // $BF71
-l_4:                       bcc  l_5    // $BF73  (sidtab_staging_field1 << 1) shifted-out bit was 0?
+l_4:                       bcc  l_5    // $BF73  sidtab_staging_field1 had bit 7 clear?
                            iny    // $BF75
                            lda  sidTAB_staging_buffer_ext + $02    // $BF76
                            sta  (zp_ptr1_lo),y    // $BF79
@@ -16378,27 +16612,27 @@ l_10:                      iny    // $BFB5
                            sta  (zp_ptr1_lo),y    // $BFB9
                            asl    // $BFBB
                            sta  zp_decoder_dest_lo    // $BFBC
-                           bcc  l_11    // $BFBE  (sidtab_staging_field2 << 1) shifted-out bit was 0?
+                           bcc  l_11    // $BFBE  sidtab_staging_field2 had bit 7 clear?
                            iny    // $BFC0
                            lda  sidTAB_staging_buffer_ext + $08    // $BFC1
                            sta  (zp_ptr1_lo),y    // $BFC4
 l_11:                      asl  zp_decoder_dest_lo    // $BFC6
-                           bcc  l_12    // $BFC8  zp_decoder_dest_lo shifted-out bit was 0?
+                           bcc  l_12    // $BFC8  zp_decoder_dest_lo had bit 7 clear?
                            iny    // $BFCA
                            lda  sidTAB_staging_buffer_ext + $09    // $BFCB
                            sta  (zp_ptr1_lo),y    // $BFCE
 l_12:                      asl  zp_decoder_dest_lo    // $BFD0
-                           bcc  l_13    // $BFD2  zp_decoder_dest_lo shifted-out bit was 0?
+                           bcc  l_13    // $BFD2  zp_decoder_dest_lo had bit 7 clear?
                            iny    // $BFD4
                            lda  sidTAB_staging_buffer_ext + $0A    // $BFD5
                            sta  (zp_ptr1_lo),y    // $BFD8
 l_13:                      asl  zp_decoder_dest_lo    // $BFDA
-                           bcc  l_14    // $BFDC  zp_decoder_dest_lo shifted-out bit was 0?
+                           bcc  l_14    // $BFDC  zp_decoder_dest_lo had bit 7 clear?
                            iny    // $BFDE
                            lda  sidTAB_staging_buffer_ext + $0B    // $BFDF
                            sta  (zp_ptr1_lo),y    // $BFE2
 l_14:                      asl  zp_decoder_dest_lo    // $BFE4
-                           bcc  l_15    // $BFE6  zp_decoder_dest_lo shifted-out bit was 0?
+                           bcc  l_15    // $BFE6  zp_decoder_dest_lo had bit 7 clear?
                            iny    // $BFE8
                            lda  sidTAB_staging_buffer_ext + $0C    // $BFE9
                            sta  (zp_ptr1_lo),y    // $BFEC
@@ -16504,10 +16738,10 @@ chipview_step_common: {
 l_1:                       lda  chipview_cursor_x_save    // $C023
                            clc    // $C026
                            adc  chipview_step_tail_zero_pad + $03    // $C027
-                           bpl  l_2    // $C02A  (chipview_cursor_x_save + $C061) had bit 7 clear?
+                           bpl  l_2    // $C02A  (chipview_cursor_x_save + chipview_step_common_$50) had bit 7 clear?
                            lda  #$21    // $C02C
 l_2:                       cmp  #$22    // $C02E
-                           bcc  l_3    // $C030  A was below $22?
+                           bcc  l_3    // $C030  ((chipview_cursor_x_save + chipview_step_common_$50) or $21) was below $22?
                            lda  #$00    // $C032
 l_3:                       sta  chipview_cursor_x_save    // $C034
                            tax    // $C037
@@ -16518,9 +16752,9 @@ l_3:                       sta  chipview_cursor_x_save    // $C034
                            clc    // $C042
                            adc  chipview_step_tail_zero_pad + $04    // $C043
                            sta  chipview_cursor_y_save    // $C046
-                           bmi  cursor_redraw_request.l_2    // $C049  (chipview_cursor_y_save + $C062) had bit 7 set?
+                           bmi  cursor_redraw_request.l_2    // $C049  (chipview_cursor_y_save + chipview_step_common_$51) had bit 7 set?
                            cmp  #$10    // $C04B
-                           bcs  cursor_redraw_request.l_1    // $C04D  A was $10 or above?
+                           bcs  cursor_redraw_request.l_1    // $C04D  (chipview_cursor_y_save + chipview_step_common_$51) was $10 or above?
                            lda  chipview_cursor_x_save    // $C04F
                            sta  chip_view_cursor_x    // $C052
                            lda  chipview_cursor_y_save    // $C055
@@ -16879,7 +17113,7 @@ l_1:                       sta  sidtab_c2d7_smc    // $C21C
                            beq  l_4    // $C240  sidtab_staging_field2 was zero?
 l_2:                       lda  seqlist_cursor_aux3    // $C242
                            cmp  #$FF    // $C245  ; ← secondary_disk_state_c246
-                           beq  l_3    // $C247  seqlist_cursor_aux3 was $FF?
+                           beq  l_3    // $C247  seqlist_cursor_aux3 was secondary_disk_state_c246?
                            sta  secondary_disk_state_c246    // $C249
                            lda  #$02    // $C24C
                            jsr  border_set_b    // $C24E
@@ -16900,7 +17134,7 @@ l_4:                       ldx  seqlist_cursor_aux3    // $C25E
                            stx  sidTAB_staging_prefix    // $C273
                            jsr  sidtab_row_decoder    // $C276
 l_5:                       cpx  #$FF    // $C279  ; ← (SMC operand at $C27A, no name)
-                           beq  l_8    // $C27B  sidtab_row_ptr_prev->X was $FF?
+                           beq  l_8    // $C27B  (sidtab_row_decoder->X or (sidtab_staging_store->X − 2)) was writer_sidtab_supercmd_$69?
                            jsr  sidtab_staging_load    // $C27D
                            lda  sidtab_staging_field3    // $C280
                            bne  l_7    // $C283  sidtab_staging_field3 was non-zero?
@@ -16910,7 +17144,7 @@ l_5:                       cpx  #$FF    // $C279  ; ← (SMC operand at $C27A, n
 // ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
 //   Patched at: $BC32
 //   BEQ writer-source inconclusive (register-sourced or chained — curate me)
-l_6:                       beq  l_7    // $C28D  sidTAB_staging was seqlist_cursor_aux3?
+l_6:                       beq  l_7    // $C28D
                            inc  sidTAB_staging    // $C28F
 l_7:                       inx    // $C292
                            stx  sidTAB_staging_prefix    // $C293
@@ -17001,7 +17235,7 @@ sidTAB_dispatch_body_3:    dex    // $C316
                            jsr  sidtab_row_ptr_prev    // $C31A
                            jsr  sidtab_staging_store    // $C31D
                            cpx  #$FF    // $C320  ; ← (SMC operand at $C321, no name)
-                           beq  sidTAB_dispatch_body_4    // $C322  sidtab_staging_store->X was $FF?
+                           beq  sidTAB_dispatch_body_4    // $C322  sidtab_staging_store->X was sidTAB_dispatch_body_$49?
                            inx    // $C324
                            stx  sidTAB_staging_prefix    // $C325
                            jsr  sidtab_row_ptr_next    // $C328
@@ -17077,7 +17311,7 @@ l_1:                       sta  sid2_writer_tail_sentinel + $01    // $C375
                            jsr  sidtab_row_decoder    // $C39F
 l_2:                       ldx  sidTAB_staging_prefix    // $C3A2
                            cpx  #$FF    // $C3A5  ; ← (SMC operand at $C3A6, no name)
-                           beq  l_5    // $C3A7  sidTAB_staging_prefix was $FF?
+                           beq  l_5    // $C3A7  sidTAB_staging_prefix was writer_sidtab_inst_row_$3C?
                            jsr  sidtab_staging_load    // $C3A9
                            jsr  sidtab_field_at_cursor    // $C3AC
                            lda  sidTAB_staging,y    // $C3AF
@@ -17091,7 +17325,7 @@ l_2:                       ldx  sidTAB_staging_prefix    // $C3A2
                            jsr  sidtab_staging_load    // $C3C1
                            jsr  sidtab_field_at_cursor    // $C3C4
                            pla    // $C3C7
-                           beq  l_3    // $C3C8
+                           beq  l_3    // $C3C8  sid2_v5_sidtab_row_apply->A was zero?
                            jsr  sid2_v3_sidtab_row_apply    // $C3CA
                            jmp  l_4    // $C3CD
 l_3:                       jsr  sid2_v4_sidtab_row_apply    // $C3D0
@@ -17156,7 +17390,7 @@ l_2:                       ldx  sidTAB_staging_prefix    // $C428
                            jsr  sidtab_staging_load    // $C44A
                            jsr  sidtab_field_at_cursor    // $C44D
                            pla    // $C450
-                           beq  l_3    // $C451
+                           beq  l_3    // $C451  sid2_v5_sidtab_row_apply->A was zero?
                            jsr  sid2_v3_sidtab_row_apply    // $C453
                            jmp  l_4    // $C456
 l_3:                       jsr  sid2_v4_sidtab_row_apply    // $C459
@@ -17165,7 +17399,7 @@ l_4:                       pla    // $C45C
                            jsr  sidtab_staging_store    // $C460
                            ldx  sidTAB_staging_prefix    // $C463
                            cpx  #$FF    // $C466  ; ← (SMC operand at $C467, no name)
-                           beq  l_5    // $C468  sidTAB_staging_prefix was $FF?
+                           beq  l_5    // $C468  sidTAB_staging_prefix was writer_sidtab_cbm_shift_b_$61?
                            inx    // $C46A
                            stx  sidTAB_staging_prefix    // $C46B
                            jsr  sidtab_row_ptr_next    // $C46E
@@ -17201,7 +17435,7 @@ secondary_disk_mode_handler: {
                            ldx  kbd_modifiers    // $C491
                            ldy  kbd_decoded_key    // $C494
                            cpx  #$00    // $C497
-                           bne  l_3    // $C499  kbd_modifiers was not $00?
+                           bne  l_3    // $C499  kbd_modifiers was non-zero?
                            cpy  #KEY_LEFTARROW    // $C49B
                            bne  l_1    // $C49D  kbd_decoded_key was not KEY_LEFTARROW?
                            jsr  set_bg_black    // $C49F
@@ -17502,7 +17736,7 @@ sid2_base_advance: {
 sid2_base_select_next: {
                            ldx  #$04    // $C655
 l_1:                       dex    // $C657
-                           bmi  l_2    // $C658  $04 walked back 2 and had bit 7 set?
+                           bmi  l_2    // $C658  (X − 1) had bit 7 set?
                            lda  sid2_base_hi    // $C65A
                            cmp  secondary_disk_key_action_lut,x    // $C65D
                            bne  l_1    // $C660  sid2_base_hi was not secondary_disk_key_action_lut,X?
@@ -17728,17 +17962,23 @@ l_5:                       stx  SID2_V3_PW_LO    // $C888
                            sta  sid2_master_volume    // $C8B2
                            lda  #$00    // $C8B5  ; ← sid2_frame_state_c8b6
                            clc    // $C8B7
+// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
+//   Patched at: $CE57, $CE68
+//   ADC can flip to: SBC
 l_6:                       adc  #$00    // $C8B8  ; ← (SMC operand at $C8B9, no name)
                            sta  sid2_frame_state_c8b6    // $C8BA
                            lda  #$00    // $C8BD  ; ← sid2_frame_state_c8be
+// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
+//   Patched at: $CE5A, $CE6B
+//   ADC can flip to: SBC
 l_7:                       adc  #$00    // $C8BF  ; ← (SMC operand at $C8C0, no name)
-                           bpl  l_8    // $C8C1  ($00 + $00) had bit 7 clear?
+                           bpl  l_8    // $C8C1  N was zero?
                            lda  sid2_v1_voice_record_slot_a    // $C8C3
 l_8:                       sta  sid2_frame_state_c8be    // $C8C6
                            adc  #$00    // $C8C9  ; ← sid2_cascade_pre_counter
-                           bmi  l_9    // $C8CB  (A + $00) had bit 7 set?
+                           bmi  l_9    // $C8CB  ((A or sid2_v1_voice_record_slot_a) + sid2_cascade_pre_counter with carry) had bit 7 set?
                            cmp  #$02    // $C8CD  ; ← sid2_v1_voice_record_slot_a
-                           bcs  l_10    // $C8CF  A was $02 or above?
+                           bcs  l_10    // $C8CF  ((A or sid2_v1_voice_record_slot_a) + sid2_cascade_pre_counter with carry) was sid2_v1_voice_record_slot_a or above?
 l_9:                       lda  sid2_v1_voice_record_slot_a    // $C8D1
 // ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
 //   Patched at: $CD1D
@@ -17750,7 +17990,7 @@ l_10:                      asl    // $C8D4
 //   Patched at: $C80C, $C813
 //   LDA can flip to: RTS
 l_11:                      lda  #$FF    // $C8D8  ; ← sid2_v1_voice_record_slot_b
-                           bpl  sid2_pattern_base_setup.l_3    // $C8DA  sid2_v1_voice_record_slot_b had bit 7 clear?
+                           bpl  sid2_pattern_base_setup.l_3    // $C8DA  N was zero?
                            and  #$0F    // $C8DC
                            sta  sid2_v1_voice_record_slot_b    // $C8DE
                            sta  sid2_v1_sc1_step_counter    // $C8E1
@@ -17762,7 +18002,7 @@ l_11:                      lda  #$FF    // $C8D8  ; ← sid2_v1_voice_record_slo
                            lda  arranger_v5_sid2,y    // $C8F1
                            beq  sid2_pattern_base_setup    // $C8F4  arranger_v5_sid2,Y was zero?
                            cpy  sid2_player_init_stride    // $C8F6
-                           beq  l_12    // $C8F9  $FF was sid2_player_init_stride?
+                           beq  l_12    // $C8F9  sid2_frame_state_slot was sid2_player_init_stride?
                            sty  sid2_player_init_stride    // $C8FB
                            sta  sid2_player_init_stride_counter    // $C8FE
                            jmp  sid2_pattern_base_setup    // $C901
@@ -17807,10 +18047,7 @@ l_3:                       ldx  #$00    // $C947
                            ldy  #$FF    // $C949  ; ← sid2_v1_sc1_step_counter
                            bmi  l_4    // $C94B  sid2_v1_sc1_step_counter had bit 7 set?
                            dec  sid2_v1_sc1_step_counter    // $C94D
-//   step-idiom: source = sid2_v1_sc1_step_counter  (= $C94A)
-//               decremented 1× via DEX/DEY/DEC     ; final step @ $C94D
-//               test     = BPL "had bit 7 clear?"
-                           bpl  sid2_v0_row_read_ldy_smc.l_1    // $C950  sid2_v1_sc1_step_counter walked back 1 and had bit 7 clear?
+                           bpl  sid2_v0_row_read_ldy_smc.l_1    // $C950  (sid2_v1_sc1_step_counter − 1) had bit 7 clear?
                            lda  sid2_filter_slot_c986    // $C952
                            sta  sid2_pattern_base_setup + $90    // $C955
                            sta  sid2_pattern_base_setup + $82    // $C958
@@ -17858,7 +18095,7 @@ l_8:                       tya    // $C9BD
                            clc    // $C9BE
                            adc  sid2_filter_slot_c986    // $C9BF
                            sta  sid2_filter_slot_c986    // $C9C2
-                           bcc  l_9    // $C9C5  sid2_filter_slot_c986 no carry
+                           bcc  l_9    // $C9C5  ($01 + 3) + sid2_filter_slot_c986 did not carry?
                            inc  sid2_filter_slot_c987    // $C9C7
 l_9:                       lda  #$0F    // $C9CA
 }
@@ -17877,10 +18114,7 @@ l_1:                       ldx  #$00    // $C9CF
                            lda  #$FF    // $C9D1  ; ← sid2_v2_sc1_step_counter
                            bmi  l_2    // $C9D3  sid2_v2_sc1_step_counter had bit 7 set?
                            dec  sid2_v2_sc1_step_counter    // $C9D5
-//   step-idiom: source = sid2_v2_sc1_step_counter  (= $C9D2)
-//               decremented 1× via DEX/DEY/DEC     ; final step @ $C9D5
-//               test     = BPL "had bit 7 clear?"
-                           bpl  sid2_row_advance_ldy_smc.l_1    // $C9D8  sid2_v2_sc1_step_counter walked back 1 and had bit 7 clear?
+                           bpl  sid2_row_advance_ldy_smc.l_1    // $C9D8  (sid2_v2_sc1_step_counter − 1) had bit 7 clear?
                            lda  sid2_filter_slot_ca0e    // $C9DA
                            sta  sid2_v0_row_read_ldy_smc + $5E    // $C9DD
                            sta  sid2_v0_row_read_ldy_smc + $50    // $C9E0
@@ -17928,7 +18162,7 @@ l_6:                       tya    // $CA45
                            clc    // $CA46
                            adc  sid2_filter_slot_ca0e    // $CA47
                            sta  sid2_filter_slot_ca0e    // $CA4A
-                           bcc  l_7    // $CA4D  sid2_filter_slot_ca0e no carry
+                           bcc  l_7    // $CA4D  ($01 + 3) + sid2_filter_slot_ca0e did not carry?
                            inc  sid2_filter_slot_ca0f    // $CA4F
 l_7:                       lda  #$0F    // $CA52
 }
@@ -17947,10 +18181,7 @@ l_1:                       ldx  #$00    // $CA57
                            lda  #$FF    // $CA59  ; ← sid2_v0_sc2_step_counter
                            bmi  l_2    // $CA5B  sid2_v0_sc2_step_counter had bit 7 set?
                            dec  sid2_v0_sc2_step_counter    // $CA5D
-//   step-idiom: source = sid2_v0_sc2_step_counter  (= $CA5A)
-//               decremented 1× via DEX/DEY/DEC     ; final step @ $CA5D
-//               test     = BPL "had bit 7 clear?"
-                           bpl  sid2_cascade_post_tick_gate    // $CA60  sid2_v0_sc2_step_counter walked back 1 and had bit 7 clear?
+                           bpl  sid2_cascade_post_tick_gate    // $CA60  (sid2_v0_sc2_step_counter − 1) had bit 7 clear?
                            lda  sid2_filter_slot_ca96    // $CA62
                            sta  sid2_row_advance_ldy_smc + $5E    // $CA65
                            sta  sid2_row_advance_ldy_smc + $50    // $CA68
@@ -17998,7 +18229,7 @@ l_6:                       tya    // $CACD
                            clc    // $CACE
                            adc  sid2_filter_slot_ca96    // $CACF
                            sta  sid2_filter_slot_ca96    // $CAD2
-                           bcc  l_7    // $CAD5  sid2_filter_slot_ca96 no carry
+                           bcc  l_7    // $CAD5  ($01 + 3) + sid2_filter_slot_ca96 did not carry?
                            inc  sid2_filter_slot_ca97    // $CAD7
 l_7:                       lda  #$0F    // $CADA
 }
@@ -18243,7 +18474,7 @@ sid2_pitch_oscillator: {
                            bpl  sid2_pitch_oscillator_post_tail.l_2    // $CC0C  sid2_v0_voice_record_slot_c,X had bit 7 clear?
                            asl    // $CC0E
                            tay    // $CC0F
-                           bpl  l_1    // $CC10  (sid2_v0_voice_record_slot_c,X << 1) had bit 7 clear?
+                           bpl  l_1    // $CC10  sid2_v0_voice_record_slot_c,X had bit 6 clear?
                            lda  sid2_voice_record_v0,x    // $CC12
                            sbc  slide_dec_lut_lo,y    // $CC15
                            sta  sid2_voice_record_v0,x    // $CC18
@@ -18349,7 +18580,7 @@ sid2_pitch_pw_clamp_commit: {
                            anc2 #$7F    // $CC9D
                            adc  sid2_v0_step_accumulator,x    // $CC9F
                            sta  sid2_v0_step_accumulator,x    // $CCA2
-                           bcc  sid2_cascade_dispatch_wrap_guard    // $CCA5  sid2_v0_step_accumulator no carry
+                           bcc  sid2_cascade_dispatch_wrap_guard    // $CCA5  (sid2_v0_voice_record_slot_b,X & $7F) + sid2_v0_step_accumulator,X with carry did not carry?
                            lda  sid2_v0_voice_record_pw_slot,x    // $CCA7
                            cmp  #$0F    // $CCAA
                            beq  l_1    // $CCAC  sid2_v0_voice_record_pw_slot,X was $0F?
@@ -18370,7 +18601,7 @@ l_2:                       lda  #$01    // $CCC2
 l_3:                       lda  sid2_v0_step_accumulator,x    // $CCD0
                            sbc  sid2_v0_voice_record_slot_b,x    // $CCD3
                            sta  sid2_v0_step_accumulator,x    // $CCD6
-                           bcs  sid2_cascade_dispatch_wrap_guard    // $CCD9  sid2_v0_voice_record_slot_b no borrow
+                           bcs  sid2_cascade_dispatch_wrap_guard    // $CCD9  sid2_v0_step_accumulator,X − sid2_v0_voice_record_slot_b,X with carry did not borrow?
                            lda  sid2_v0_voice_record_pw_slot,x    // $CCDB
                            beq  l_2    // $CCDE  sid2_v0_voice_record_pw_slot,X was zero?
                            dec  sid2_v0_voice_record_pw_slot,x    // $CCE0
@@ -18401,7 +18632,7 @@ sid2_cascade_dispatch_wrap_guard: {
 //   Reads the SID#2 stride/wrap state, branches back to sid2_pitch_oscillator if more voices to process. Companion to sid2_pitch_oscillator's body.
 sid2_pitch_oscillator_wrap_tail: {
                            axs  #$31    // $CCE4
-                           bmi  l_1    // $CCE6  X had bit 7 set?
+                           bmi  l_1    // $CCE6  ((X & X) − 49) had bit 7 set?
                            jmp  sid2_pitch_oscillator    // $CCE8
 l_1:                       rts    // $CCEB
         .byte $00, $00    // $CCEC
@@ -18433,11 +18664,11 @@ l_1:                       cmp  VIC_RASTER    // $CCF2
                            sta  save_encoder_jp_chain_walker.decoder_state_d512    // $CD04  ; decoder_state_d512 := SAW
                            lda  save_encoder_jp_chain_walker.l_3    // $CD07
                            lsr    // $CD0A
-                           bcc  l_2    // $CD0B  (save_encoder_jp_chain_walker_3 >> 1) shifted-out bit was 0?
+                           bcc  l_2    // $CD0B  (save_encoder_jp_chain_walker_$25 & $01) was zero?
                            lda  #$00    // $CD0D
                            sta  sid2_v1_voice_record_slot_a    // $CD0F
                            lda  #$0A    // $CD12
-                           bne  l_3    // $CD14  sid2_player_init_body_$25 was non-zero?
+                           bne  l_3    // $CD14  always taken
 l_2:                       lda  #$02    // $CD16
                            sta  sid2_v1_voice_record_slot_a    // $CD18
                            lda  #$EA    // $CD1B
@@ -18473,7 +18704,7 @@ sid2_main_tick: {
 //     write sid2_voice_record_v2 / sid2_silence_latch_acc / sid2_voice_record_v2 (zero the SID#2 filter-cutoff accumulator + voice control slots).
 l_1:                       sta  sid2_base_default,y    // $CD29
                            dey    // $CD2C
-                           bpl  l_1    // $CD2D  $17 walked back 1 and had bit 7 clear?
+                           bpl  l_1    // $CD2D  (Y − 1) had bit 7 clear?
                            sta  sid2_frame_state_c8b6    // $CD2F
                            sta  sid2_frame_state_c8be    // $CD32
                            sta  sid2_voice_record_v2 + $3E    // $CD35
@@ -18510,7 +18741,7 @@ l_2:                       lda  #$00    // $CD49
 //   Companion to sid2_player_init_body.
 sid2_player_init_tail: {
                            axs  #$31    // $CD6E
-                           bpl  sid2_main_tick.l_2    // $CD70  X had bit 7 clear?
+                           bpl  sid2_main_tick.l_2    // $CD70  (($FF & X) − 49) had bit 7 clear?
                            lda  #$80    // $CD72
                            sta  sid2_v1_voice_record_slot_b    // $CD74
                            rts    // $CD77
@@ -18533,11 +18764,11 @@ sid2_sidtab_row_apply: {
                            beq  l_8    // $CD7E  (zp_sidtab_row_lo),Y was zero?
                            asl    // $CD80
                            sta  zp_scratch_96    // $CD81
-                           bpl  l_1    // $CD83  (zp_sidtab_row_lo),Y had bit 7 clear?
+                           bpl  l_1    // $CD83  (zp_sidtab_row_lo),Y had bit 6 clear?
                            iny    // $CD85
                            lda  (zp_sidtab_row_lo),y    // $CD86
                            sta  sid2_v0_sid_patch_c,x    // $CD88
-l_1:                       bcc  l_2    // $CD8B  (zp_sidtab_row_lo),Y shifted-out bit was 0?
+l_1:                       bcc  l_2    // $CD8B  (zp_sidtab_row_lo),Y had bit 7 clear?
                            iny    // $CD8D
                            lda  (zp_sidtab_row_lo),y    // $CD8E
                            sta  sid2_v0_sid_patch_d,x    // $CD90
@@ -18581,14 +18812,14 @@ l_8:                       iny    // $CDDA
                            beq  sid2_sidtab_ctrl_accumulator.l_4    // $CDDD  (zp_sidtab_row_lo),Y was zero?
                            asl    // $CDDF
                            sta  zp_scratch_96    // $CDE0
-                           bcc  l_9    // $CDE2  (zp_sidtab_row_lo),Y shifted-out bit was 0?
+                           bcc  l_9    // $CDE2  (zp_sidtab_row_lo),Y had bit 7 clear?
                            iny    // $CDE4
                            lda  (zp_sidtab_row_lo),y    // $CDE5
                            sta  sid2_v0_voice_record_slot_b,x    // $CDE7
 l_9:                       lda  zp_scratch_96    // $CDEA
                            beq  sid2_sidtab_ctrl_accumulator.l_4    // $CDEC  zp_scratch_96 was zero?
                            and  #$80    // $CDEE
-                           beq  sid2_sidtab_ctrl_accumulator    // $CDF0  (zp_scratch_96 & $80) was zero?
+                           beq  sid2_sidtab_ctrl_accumulator    // $CDF0  zp_scratch_96 had bit 7 clear?
                            iny    // $CDF2
                            lda  (zp_sidtab_row_lo),y    // $CDF3
                            beq  l_10    // $CDF5  (zp_sidtab_row_lo),Y was zero?
@@ -18635,7 +18866,7 @@ sid2_sidtab_ctrl_accumulator: {
                            lax  zp_scratch_96    // $CE16
                            beq  l_4    // $CE18  zp_scratch_96 was zero?
                            and  #$40    // $CE1A
-                           beq  l_1    // $CE1C  (zp_scratch_96 & $40) was zero?
+                           beq  l_1    // $CE1C  zp_scratch_96 had bit 6 clear?
                            iny    // $CE1E
                            lda  (zp_sidtab_row_lo),y    // $CE1F
                            sta  sid2_voice_record_v2 + $34    // $CE21
@@ -18660,7 +18891,7 @@ l_2:                       txa    // $CE2F
                            sta  sid2_voice_record_v2 + $45    // $CE47
                            rts    // $CE4A
 l_3:                       asl    // $CE4B
-                           bmi  sid2_self_modifier_setup    // $CE4C  (zp_sidtab_row_lo),Y had bit 7 set?
+                           bmi  sid2_self_modifier_setup    // $CE4C  (zp_sidtab_row_lo),Y had bit 6 set?
                            stx  sid2_voice_record_v2 + $3E    // $CE4E
                            lsr    // $CE51
                            sta  sid2_voice_record_v2 + $45    // $CE52
@@ -18850,7 +19081,7 @@ l_1:                       lda  song_position_arrays_lo,x    // $CF00
                            adc  #$5F    // $CF0C
                            sta  song_position_arrays_hi,x    // $CF0E
                            dex    // $CF11
-                           bne  l_1    // $CF12  ($00 − 1) was non-zero?
+                           bne  l_1    // $CF12  (X − 1) was non-zero?
 l_2:                       lda  pat_base_lo,x    // $CF14
                            clc    // $CF17
                            adc  #$00    // $CF18
@@ -18859,7 +19090,7 @@ l_2:                       lda  pat_base_lo,x    // $CF14
                            adc  #$1F    // $CF20
                            sta  pat_base_hi,x    // $CF22
                            dex    // $CF25
-                           bne  l_2    // $CF26  (($00 − 1) − 1) was non-zero?
+                           bne  l_2    // $CF26  (X − 1) was non-zero?
                            clc    // $CF28
                            rts    // $CF29
 }
@@ -18883,7 +19114,7 @@ l_1:                       lda  song_position_arrays_hi,x    // $CF2C
                            sta  song_position_arrays_lo,x    // $CF33
                            sta  song_position_arrays_hi,x    // $CF36
 l_2:                       inx    // $CF39
-                           bne  l_1    // $CF3A  ($00 + 1) was non-zero?
+                           bne  l_1    // $CF3A  (X + 1) was non-zero?
                            lda  #$01    // $CF3C
                            sta  post_load_xform_gate    // $CF3E
                            rts    // $CF41
@@ -18919,7 +19150,7 @@ l_1:                       lda  song_position_arrays_hi,x    // $CF48
                            lda  zp_ptr1_hi    // $CF58
                            sta  song_position_arrays_hi,x    // $CF5A
 l_2:                       inx    // $CF5D
-                           bne  l_1    // $CF5E  (sidtab_row_decoder->X + 1) was non-zero?
+                           bne  l_1    // $CF5E  (X + 1) was non-zero?
                            pla    // $CF60
                            sta  sidTAB_staging_prefix    // $CF61
                            lda  #$00    // $CF64
@@ -18943,23 +19174,23 @@ save_prep_arranger_scan: {
 l_1:                       ldy  #$00    // $CF6C
 l_2:                       txa    // $CF6E
                            cmp  arranger_v0_sid1,y    // $CF6F
-                           beq  l_5    // $CF72  $00 was arranger_v0_sid1,Y?
+                           beq  l_5    // $CF72  X was arranger_v0_sid1,Y?
                            cmp  arranger_v1_sid1,y    // $CF74
-                           beq  l_5    // $CF77  $00 was arranger_v1_sid1,Y?
+                           beq  l_5    // $CF77  X was arranger_v1_sid1,Y?
                            cmp  arranger_v2_sid1,y    // $CF79
-                           beq  l_5    // $CF7C  $00 was arranger_v2_sid1,Y?
+                           beq  l_5    // $CF7C  X was arranger_v2_sid1,Y?
                            lda  stereo_enable    // $CF7E
                            beq  l_3    // $CF81  stereo_enable was STEREO_OFF?
                            txa    // $CF83
                            cmp  arranger_v3_sid2,y    // $CF84
-                           beq  l_5    // $CF87  $00 was arranger_v3_sid2,Y?
+                           beq  l_5    // $CF87  X was arranger_v3_sid2,Y?
                            cmp  arranger_v4_sid2,y    // $CF89
-                           beq  l_5    // $CF8C  $00 was arranger_v4_sid2,Y?
+                           beq  l_5    // $CF8C  X was arranger_v4_sid2,Y?
                            cmp  arranger_v5_sid2,y    // $CF8E
-                           beq  l_5    // $CF91  $00 was arranger_v5_sid2,Y?
+                           beq  l_5    // $CF91  X was arranger_v5_sid2,Y?
 l_3:                       iny    // $CF93
                            cpy  #$00    // $CF94
-                           bne  l_2    // $CF96  ($00 + 1) was not $00?
+                           bne  l_2    // $CF96  (Y + 1) was non-zero?
                            lda  pat_base_lo,x    // $CF98
                            sta  zp_ptr1_lo    // $CF9B
                            lda  pat_base_hi,x    // $CF9D
@@ -18969,10 +19200,10 @@ l_3:                       iny    // $CF93
 l_4:                       sta  (zp_ptr1_lo),y    // $CFA6
                            iny    // $CFA8
                            cpy  #$80    // $CFA9
-                           bne  l_4    // $CFAB  ($00 + 1) was not $80?
+                           bne  l_4    // $CFAB  (Y + 1) was not $80?
 l_5:                       inx    // $CFAD
                            cpx  #$80    // $CFAE
-                           bne  l_1    // $CFB0  ($00 + 1) was not $80?
+                           bne  l_1    // $CFB0  (X + 1) was not $80?
                            lda  #$01    // $CFB2
                            sta  post_load_pattern_marker_gate    // $CFB4
                            rts    // $CFB7
@@ -19010,11 +19241,11 @@ l_1:                       lda  VEC_IRQ_HI    // $CFCA
                            adc  #$80    // $CFD6
                            sta  save_prep_state_cfcb    // $CFD8
                            sta  save_prep_state_cfd0    // $CFDB
-                           bcc  l_2    // $CFDE  (save_prep_state_cfcb + $80) shifted-out bit was 0?
+                           bcc  l_2    // $CFDE  save_prep_state_cfcb + $80 did not carry?
                            inc  save_prep_state_cfcc    // $CFE0
                            inc  save_prep_state_cfd1    // $CFE3
 l_2:                       dex    // $CFE6
-                           bne  l_1    // $CFE7  ($80 − 1) was non-zero?
+                           bne  l_1    // $CFE7  (X − 1) was non-zero?
                            lda  #$00    // $CFE9
                            sta  post_load_pattern_marker_gate    // $CFEB
                            rts    // $CFEE
@@ -19038,7 +19269,7 @@ l_1:                       sta  pat_base_lo,x    // $CFF3
                            sta  pat_base_hi,x    // $CFF6
                            inx    // $CFF9
                            cpx  #$80    // $CFFA
-                           bne  l_1    // $CFFC  ($00 + 1) was not $80?
+                           bne  l_1    // $CFFC  (X + 1) was not $80?
                            lda  #$01    // $CFFE
 
 // ──────────────────────────────────────────────────────────────────────
@@ -19089,11 +19320,11 @@ VIC_SPRITE_ENABLE:         sta  pat_base_lo,x    // $D015
 VIC_MEM_PTR:               clc    // $D018
 VIC_IRQ_STATUS:            adc  #$80    // $D019  ; ← VIC_IRQ_MASK
 VIC_SPRITE_BG_PRIO:        sta  zp_ptr1_lo    // $D01B
-VIC_SPRITE_X_EXPAND:       bcc  VIC_BG0    // $D01D  (zp_ptr1_lo + $80) shifted-out bit was 0?
+VIC_SPRITE_X_EXPAND:       bcc  VIC_BG0    // $D01D  zp_ptr1_lo + $80 did not carry?
 VIC_SPRITE_SB_COLL:        inc  zp_ptr1_hi    // $D01F
 VIC_BG0:                   inx    // $D021
 VIC_BG1:                   cpx  #$80    // $D022  ; ← VIC_BG2
-VIC_BG3:                   bne  VIC_SP7_X    // $D024  ($00 + 1) was not $80?
+VIC_BG3:                   bne  VIC_SP7_X    // $D024  (X + 1) was not $80?
 VIC_SPRITE_MC1:            lda  #$00    // $D026  ; ← VIC_SP0_COL
 VIC_SP1_COL:               sta  post_load_pat_base_gate    // $D028
 VIC_SP4_COL:               rts    // $D02B
@@ -19140,7 +19371,7 @@ l_1:                       lda  song_position_arrays_hi,x    // $D06A
                            sta  song_position_arrays_hi,x    // $D07F
 l_2:                       dex    // $D082
                            cpx  #$FF    // $D083
-                           bne  l_1    // $D085  ($FF − 1) was not $FF?
+                           bne  l_1    // $D085  (X − 1) was not $FF?
                            lda  save_chain_state_lo    // $D087
                            clc    // $D08A
                            adc  sid2_self_modifier_padding + $07    // $D08B
@@ -19183,7 +19414,7 @@ save_encode_init: {
                            tay    // $D0CE
 l_1:                       sta  SCREEN_RAM_P3,y    // $D0CF
                            iny    // $D0D2
-                           bne  l_1    // $D0D3  ($00 + 1) was non-zero?
+                           bne  l_1    // $D0D3  (Y + 1) was non-zero?
 l_2:                       lda  #$01    // $D0D5
                            ldx  arranger_v0_sid1,y    // $D0D7
                            bmi  l_3    // $D0DA  arranger_v0_sid1,Y had bit 7 set?
@@ -19204,7 +19435,7 @@ l_3:                       lda  stereo_enable    // $D0EB
                            sta  SCREEN_RAM_P3,x    // $D103
 l_4:                       iny    // $D106
                            cpy  #$00    // $D107
-                           bne  l_2    // $D109  (($00 + 1) + 1) was not $00?
+                           bne  l_2    // $D109  (Y + 1) was non-zero?
                            ldy  #$00    // $D10B
 l_5:                       lda  SCREEN_RAM_P3,y    // $D10D
                            beq  l_6    // $D110  SCREEN_RAM_P3,Y was zero?
@@ -19213,7 +19444,7 @@ l_6:                       sty  decoder_main_state_d11c    // $D115
                            ldx  #$80    // $D118
 l_7:                       dex    // $D11A
                            cpx  #$FF    // $D11B  ; ← decoder_main_state_d11c
-                           bne  l_8    // $D11D  ($80 − 1) was not $FF?
+                           bne  l_8    // $D11D  (X − 1) was not decoder_main_state_d11c?
                            jmp  l_18    // $D11F
 l_8:                       lda  SCREEN_RAM_P3,x    // $D122
                            beq  l_7    // $D125  SCREEN_RAM_P3,X was zero?
@@ -19233,17 +19464,17 @@ l_9:                       lda  arranger_v0_sid1,y    // $D145
                            bmi  l_15    // $D148  arranger_v0_sid1,Y had bit 7 set?
                            txa    // $D14A
                            cmp  arranger_v0_sid1,y    // $D14B
-                           bne  l_10    // $D14E  ($80 − 1) was not arranger_v0_sid1,Y?
+                           bne  l_10    // $D14E  (X − 1) was not arranger_v0_sid1,Y?
                            lda  decoder_main_state_d11c    // $D150
                            sta  arranger_v0_sid1,y    // $D153
                            txa    // $D156
 l_10:                      cmp  arranger_v1_sid1,y    // $D157
-                           bne  l_11    // $D15A  ($80 − 1) was not arranger_v1_sid1,Y?
+                           bne  l_11    // $D15A  (X − 1) was not arranger_v1_sid1,Y?
                            lda  decoder_main_state_d11c    // $D15C
                            sta  arranger_v1_sid1,y    // $D15F
                            txa    // $D162
 l_11:                      cmp  arranger_v2_sid1,y    // $D163
-                           bne  l_12    // $D166  ($80 − 1) was not arranger_v2_sid1,Y?
+                           bne  l_12    // $D166  (X − 1) was not arranger_v2_sid1,Y?
                            lda  decoder_main_state_d11c    // $D168
                            sta  arranger_v2_sid1,y    // $D16B
                            txa    // $D16E
@@ -19251,32 +19482,32 @@ l_12:                      lda  stereo_enable    // $D16F
                            beq  l_15    // $D172  stereo_enable was STEREO_OFF?
                            txa    // $D174
                            cmp  arranger_v3_sid2,y    // $D175
-                           bne  l_13    // $D178  ($80 − 1) was not arranger_v3_sid2,Y?
+                           bne  l_13    // $D178  (X − 1) was not arranger_v3_sid2,Y?
                            lda  decoder_main_state_d11c    // $D17A
                            sta  arranger_v3_sid2,y    // $D17D
                            txa    // $D180
 l_13:                      cmp  arranger_v4_sid2,y    // $D181
-                           bne  l_14    // $D184  ($80 − 1) was not arranger_v4_sid2,Y?
+                           bne  l_14    // $D184  (X − 1) was not arranger_v4_sid2,Y?
                            lda  decoder_main_state_d11c    // $D186
                            sta  arranger_v4_sid2,y    // $D189
                            txa    // $D18C
 l_14:                      cmp  arranger_v5_sid2,y    // $D18D
-                           bne  l_15    // $D190  ($80 − 1) was not arranger_v5_sid2,Y?
+                           bne  l_15    // $D190  (X − 1) was not arranger_v5_sid2,Y?
                            lda  decoder_main_state_d11c    // $D192
                            sta  arranger_v5_sid2,y    // $D195
                            txa    // $D198
 l_15:                      iny    // $D199
                            cpy  #$00    // $D19A
-                           bne  l_9    // $D19C  ($00 + 1) was not $00?
+                           bne  l_9    // $D19C  (Y + 1) was non-zero?
                            ldy  #$7F    // $D19E
 l_16:                      lda  (zp_decoder_dest_lo),y    // $D1A0
                            sta  (zp_scratch_9e),y    // $D1A2
                            dey    // $D1A4
-                           bpl  l_16    // $D1A5  $7F walked back 1 and had bit 7 clear?
+                           bpl  l_16    // $D1A5  (Y − 1) had bit 7 clear?
                            ldy  decoder_main_state_d11c    // $D1A7
 l_17:                      iny    // $D1AA
                            cpy  #$80    // $D1AB
-                           beq  l_18    // $D1AD
+                           beq  l_18    // $D1AD  (Y + 1) was $80?
                            jmp  l_5    // $D1AF
 l_18:                      sty  save_chain_counter    // $D1B2
                            rts    // $D1B5
@@ -19443,7 +19674,7 @@ l_1:                       lda  pat_num_occupancy_table    // $D273
                            sec    // $D276
                            sbc  #$11    // $D277
                            sta  pat_num_occupancy_table    // $D279
-                           bcs  l_2    // $D27C  (pat_num_occupancy_table − $11) shifted-out bit was 1?
+                           bcs  l_2    // $D27C  pat_num_occupancy_table − $11 did not borrow?
                            dec  pat_num_occupancy_d308    // $D27E
 l_2:                       lda  pat_num_occupancy_table_d309    // $D281
                            bpl  load_decoder_continuation_d28c.load_decoder_commit_arm_1    // $D284  pat_num_occupancy_table_d309 had bit 7 clear?
@@ -19483,9 +19714,9 @@ load_decoder_commit_arm_4: inc  SCREEN_RAM_ROW0_COL1    // $D2BF
 load_decoder_commit_arm_5: lda  pat_num_occupancy_table    // $D2C5
                            sec    // $D2C8
                            sbc  #$02    // $D2C9
-                           bcc  load_decoder_commit_arm_3    // $D2CB  (pat_num_occupancy_table − $02) shifted-out bit was 0?
+                           bcc  load_decoder_commit_arm_3    // $D2CB  pat_num_occupancy_table − $02 borrowed?
                            cmp  #$10    // $D2CD
-                           bcs  load_decoder_commit_arm_4    // $D2CF  A was $10 or above?
+                           bcs  load_decoder_commit_arm_4    // $D2CF  (pat_num_occupancy_table − $02) was $10 or above?
                            ora  pat_num_occupancy_table_d309    // $D2D1
                            sta  (zp_decoder_dest_lo),y    // $D2D4
                            jsr  save_encoder_y_plus_4_stride    // $D2D6
@@ -19498,7 +19729,7 @@ load_decoder_commit_arm_5: lda  pat_num_occupancy_table    // $D2C5
                            jmp  save_encode_copy_patterns.l_2    // $D2E7
 load_decoder_commit_arm_6: inx    // $D2EA
                            cpx  save_chain_counter    // $D2EB
-                           beq  load_decoder_commit_arm_7    // $D2EE  save_encoder_y_plus_4_stride->X was save_chain_counter?
+                           beq  load_decoder_commit_arm_7    // $D2EE  (X + 1) was save_chain_counter?
                            jmp  save_encode_copy_patterns.l_1    // $D2F0
 load_decoder_commit_arm_7: rts    // $D2F3
 }
@@ -19538,7 +19769,7 @@ save_encoder_byte_counter_acc: {
                            adc  pat_num_occupancy_table    // $D2FB
                            sta  pat_num_occupancy_table    // $D2FE
 //     →save_encoder_byte_counter_acc when no-carry.
-                           bcc  l_1    // $D301  pat_num_occupancy_table no carry
+                           bcc  l_1    // $D301  A + pat_num_occupancy_table did not carry?
 //     increment pat_num_occupancy_table.
                            inc  pat_num_occupancy_d308    // $D303
 //     return.
@@ -19566,10 +19797,10 @@ load_decoder_patbody_3:    lda  (zp_decoder_dest_lo),y    // $D31D
                            adc  #$04    // $D323
                            tay    // $D325
                            cpy  #$80    // $D326
-                           bne  load_decoder_patbody_3    // $D328  A was not $80?
-                           beq  load_decoder_patbody_5    // $D32A  A was $80?
+                           bne  load_decoder_patbody_3    // $D328  (Y + $04) was not $80?
+                           beq  load_decoder_patbody_5    // $D32A  (Y + $04) was $80?
 load_decoder_patbody_4:    and  #$70    // $D32C
-                           bne  load_decoder_patbody_5    // $D32E  (A & $70) was non-zero?
+                           bne  load_decoder_patbody_5    // $D32E  (Y & $70) was non-zero?
                            lda  (zp_decoder_dest_lo),y    // $D330
                            and  #$0F    // $D332
                            sta  save_encoder_pad_byte    // $D334
@@ -19577,14 +19808,14 @@ load_decoder_patbody_4:    and  #$70    // $D32C
                            sec    // $D338
                            sbc  #$04    // $D339
                            tay    // $D33B
-                           bcc  load_decoder_patbody_5    // $D33C  (A − $04) shifted-out bit was 0?
+                           bcc  load_decoder_patbody_5    // $D33C  Y − $04 borrowed?
                            lda  (zp_decoder_dest_lo),y    // $D33E
                            and  #$0F    // $D340
                            clc    // $D342
                            adc  save_encoder_pad_byte    // $D343
                            adc  #$02    // $D346
                            cmp  #$10    // $D348
-                           bcs  load_decoder_patbody_5    // $D34A  A was $10 or above?
+                           bcs  load_decoder_patbody_5    // $D34A  ((((zp_decoder_dest_lo),Y & $0F) + save_encoder_pad_byte) + $02 with carry) was $10 or above?
                            pha    // $D34C
                            lda  (zp_decoder_dest_lo),y    // $D34D
                            and  #$F0    // $D34F
@@ -19596,7 +19827,7 @@ load_decoder_patbody_4:    and  #$70    // $D32C
                            jmp  load_decoder_patbody_2    // $D35A
 load_decoder_patbody_5:    inx    // $D35D
                            cpx  save_chain_counter    // $D35E
-                           bne  load_decoder_patbody_1    // $D361  ($00 + 1) was not save_chain_counter?
+                           bne  load_decoder_patbody_1    // $D361  (X + 1) was not save_chain_counter?
                            rts    // $D363
         .byte $00    // $D364
 }
@@ -19629,7 +19860,7 @@ l_2:                       lda  (zp_decoder_dest_lo),y    // $D38B
                            jsr  self_modifying_byte_emitter    // $D390
                            lda  zp_scratch_9e    // $D393
                            and  #$40    // $D395
-                           beq  l_3    // $D397  (zp_scratch_9e & $40) was zero?
+                           beq  l_3    // $D397  zp_scratch_9e had bit 6 clear?
                            lda  (zp_decoder_dest_lo),y    // $D399
                            jsr  self_modifying_byte_emitter    // $D39B
 l_3:                       iny    // $D39E
@@ -19647,12 +19878,12 @@ l_4:                       iny    // $D3AA
 l_5:                       iny    // $D3B6
                            lda  zp_scratch_9e    // $D3B7
                            and  #$80    // $D3B9
-                           bne  l_6    // $D3BB  (zp_scratch_9e & $80) was non-zero?
+                           bne  l_6    // $D3BB  zp_scratch_9e had bit 7 set?
                            cpy  #$80    // $D3BD
-                           bne  l_2    // $D3BF  self_modifying_byte_emitter->Y was not $80?
+                           bne  l_2    // $D3BF  (Y + 4) was not $80?
 l_6:                       inx    // $D3C1
                            cpx  save_chain_counter    // $D3C2
-                           bne  l_1    // $D3C5  self_modifying_byte_emitter->X was not save_chain_counter?
+                           bne  l_1    // $D3C5  (X + 1) was not save_chain_counter?
                            lda  selfmod_emitter_target_lo    // $D3C7
                            sec    // $D3CA
                            sbc  pat_base_lo    // $D3CB
@@ -19677,7 +19908,7 @@ save_encode_clear_dedup: {
                            txa    // $D3E1
 l_1:                       sta  KERNAL_KEYBUF_SCRATCH,x    // $D3E2
                            dex    // $D3E5
-                           bne  l_1    // $D3E6  ($00 − 1) was non-zero?
+                           bne  l_1    // $D3E6  (X − 1) was non-zero?
                            ldx  #$00    // $D3E8
 l_2:                       lda  pat_base_lo,x    // $D3EA
                            sta  zp_decoder_dest_lo    // $D3ED
@@ -19688,41 +19919,31 @@ l_3:                       lda  (zp_decoder_dest_lo),y    // $D3F6
                            iny    // $D3F8
                            sta  decoder_xy_smc_pair    // $D3F9
                            and  #$40    // $D3FC
-                           beq  SID_V1_PW_HI    // $D3FE  ((zp_decoder_dest_lo),Y & $40) was zero?
-// ──── SMC-patched JSR (targets uncatalogued) ────
-//   Patched at: $1026, $1033
-//   save_encoder_jp_chain inner-loop call — operand patched per
-//   pattern-row encode iteration at $1026/$1033 to walk the JP chain
-//   across pattern body bytes. Lives at $D400 (RAM-under-IO band).
+                           beq  SID_V1_PW_HI    // $D3FE  (zp_decoder_dest_lo),Y had bit 6 clear?
 SID_V1_FREQ_LO:            jsr  save_encoder_jp_chain_walker    // $D400
 SID_V1_PW_HI:              lda  decoder_xy_smc_pair    // $D403
 SID_V1_SR:                 iny    // $D406
 SID_V2_FREQ_LO:            and  #$20    // $D407  ; ← SID_V2_FREQ_HI
 SID_V2_PW_LO:              beq  SID_V3_FREQ_LO    // $D409  (decoder_xy_smc_pair & $20) was zero?
-// ──── SMC-patched JSR (targets uncatalogued) ────
-//   Patched at: $106F, $1072
-//   Second save_encoder JP-chain walker call — companion to $D400,
-//   patched per iteration at $106F/$1072. Same walker semantics, separate
-//   dispatch site for the second JP-chain leg.
 SID_V2_CTRL:               jsr  save_encoder_jp_chain_walker    // $D40B
 SID_V3_FREQ_LO:            iny    // $D40E
 SID_V3_FREQ_HI:            iny    // $D40F
 SID_V3_PW_LO:              lda  decoder_xy_smc_pair    // $D410
 SID_V3_AD:                 bmi  SID_POT_X    // $D413  decoder_xy_smc_pair had bit 7 set?
 SID_FC_LO:                 cpy  #$80    // $D415  ; ← SID_FC_HI
-SID_FILTER_RES:            bne  l_3    // $D417  save_encoder_jp_chain_walker->Y was not $80?
+SID_FILTER_RES:            bne  l_3    // $D417  (Y + 4) was not $80?
 SID_POT_X:                 inx    // $D419
 SID_POT_Y:                 cpx  save_chain_counter    // $D41A
-                           bne  l_2    // $D41D  save_encoder_jp_chain_walker->X was not save_chain_counter?
+                           bne  l_2    // $D41D  (X + 1) was not save_chain_counter?
                            ldx  #$00    // $D41F
 l_4:                       dex    // $D421
-                           beq  l_5    // $D422  (($00 − 1) − 1) was zero?
+                           beq  l_5    // $D422  (X − 1) was zero?
                            lda  KERNAL_KEYBUF_SCRATCH,x    // $D424
                            beq  l_4    // $D427  KERNAL_KEYBUF_SCRATCH,X was zero?
 l_5:                       stx  song_end_pointer_pre    // $D429
 l_6:                       dex    // $D42C
                            cpx  #$FF    // $D42D
-                           bne  l_7    // $D42F
+                           bne  l_7    // $D42F  (X − 1) was not $FF?
                            jmp  l_19    // $D431
 l_7:                       lda  song_end_pointer_pre    // $D434
                            sta  screen_ram    // $D437
@@ -19758,14 +19979,14 @@ l_9:                       lda  sidTAB_staging_prefix    // $D453
 l_10:                      lda  (zp_scratch_9e),y    // $D480
                            sta  (zp_decoder_dest_lo),y    // $D482
                            dey    // $D484
-                           bpl  l_10    // $D485  $0E walked back 1 and had bit 7 clear?
+                           bpl  l_10    // $D485  (Y − 1) had bit 7 clear?
                            lda  dl_per_step_counters_byte1,x    // $D487
                            sta  dl_per_step_counters,x    // $D48A
 l_11:                      lda  screen_ram + $F1,x    // $D48D
                            sta  KERNAL_KEYBUF_SCRATCH,x    // $D490
                            inx    // $D493
                            cpx  song_end_pointer_pre    // $D494
-                           bne  l_8    // $D497  sidtab_row_decoder->X was not song_end_pointer_pre?
+                           bne  l_8    // $D497  (X + 1) was not song_end_pointer_pre?
                            ldx  #$00    // $D499
 l_12:                      lda  pat_base_lo,x    // $D49B
                            sta  zp_decoder_dest_lo    // $D49E
@@ -19793,10 +20014,10 @@ l_15:                      iny    // $D4C6
                            lda  decoder_xy_smc_pair    // $D4C8
                            bmi  l_16    // $D4CB  decoder_xy_smc_pair had bit 7 set?
                            cpy  #$80    // $D4CD
-                           bne  l_13    // $D4CF  (((($00 + 1) + 1) + 1) + 1) was not $80?
+                           bne  l_13    // $D4CF  (Y + 4) was not $80?
 l_16:                      inx    // $D4D1
                            cpx  save_chain_counter    // $D4D2
-                           bne  l_12    // $D4D5  ($00 + 1) was not save_chain_counter?
+                           bne  l_12    // $D4D5  (X + 1) was not save_chain_counter?
                            ldx  #$00    // $D4D7
 l_17:                      lda  song_position_arrays_hi,x    // $D4D9
                            bne  l_18    // $D4DC  song_position_arrays_hi,X was non-zero?
@@ -19805,7 +20026,7 @@ l_17:                      lda  song_position_arrays_hi,x    // $D4D9
                            bcc  l_18    // $D4E4  song_position_arrays_lo,X was below decoder_xy_smc_d51d?
                            dec  song_position_arrays_lo,x    // $D4E6
 l_18:                      dex    // $D4E9
-                           bne  l_17    // $D4EA  ($00 − 1) was non-zero?
+                           bne  l_17    // $D4EA  (X − 1) was non-zero?
                            dec  song_end_pointer_pre    // $D4EC
                            ldx  decoder_xy_smc_d51d    // $D4EF
                            jmp  l_6    // $D4F2
@@ -19879,7 +20100,7 @@ l_1:                       inx    // $D52C
                            sta  song_position_arrays_hi,x    // $D542
                            jsr  save_encode_emit_flagged_row    // $D545
 l_2:                       cpx  song_end_pointer_pre    // $D548
-                           bne  l_1    // $D54B  save_encode_emit_flagged_row->X was not song_end_pointer_pre?
+                           bne  l_1    // $D54B  (X + 1) was not song_end_pointer_pre?
                            lda  selfmod_emitter_target_lo    // $D54D
                            sec    // $D550
                            sbc  song_position_arrays_lo    // $D551
@@ -19906,13 +20127,13 @@ save_encode_emit_flagged_row: {
                            jsr  self_modifying_byte_emitter    // $D569
                            lda  zp_scratch_9e    // $D56C
                            and  #$40    // $D56E
-                           beq  l_1    // $D570  (zp_scratch_9e & $40) was zero?
+                           beq  l_1    // $D570  zp_scratch_9e had bit 6 clear?
                            lda  (zp_decoder_dest_lo),y    // $D572
                            iny    // $D574
                            jsr  self_modifying_byte_emitter    // $D575
 l_1:                       lda  zp_scratch_9e    // $D578
                            and  #$80    // $D57A
-                           beq  l_2    // $D57C  (zp_scratch_9e & $80) was zero?
+                           beq  l_2    // $D57C  zp_scratch_9e had bit 7 clear?
                            lda  (zp_decoder_dest_lo),y    // $D57E
                            iny    // $D580
                            jsr  self_modifying_byte_emitter    // $D581
@@ -19952,13 +20173,13 @@ l_7:                       lda  (zp_decoder_dest_lo),y    // $D5C0
                            jsr  self_modifying_byte_emitter    // $D5C5
                            lda  zp_scratch_9e    // $D5C8
                            and  #$80    // $D5CA
-                           beq  l_8    // $D5CC  (zp_scratch_9e & $80) was zero?
+                           beq  l_8    // $D5CC  zp_scratch_9e had bit 7 clear?
                            lda  (zp_decoder_dest_lo),y    // $D5CE
                            iny    // $D5D0
                            jsr  self_modifying_byte_emitter    // $D5D1
 l_8:                       lda  zp_scratch_9e    // $D5D4
                            and  #$40    // $D5D6
-                           beq  l_9    // $D5D8  (zp_scratch_9e & $40) was zero?
+                           beq  l_9    // $D5D8  zp_scratch_9e had bit 6 clear?
                            lda  (zp_decoder_dest_lo),y    // $D5DA
                            iny    // $D5DC
                            jsr  self_modifying_byte_emitter    // $D5DD
@@ -20026,29 +20247,29 @@ l_1:                       inc  screen_ram + $3C1    // $D62E
                            ldy  #$00    // $D631
                            lda  (zp_ptr1_lo),y    // $D633
 l_2:                       iny    // $D635
-                           beq  l_3    // $D636  (($00 + 1) + 1) was zero?
+                           beq  l_3    // $D636  (Y + 1) was zero?
                            cmp  (zp_ptr1_lo),y    // $D638
-                           beq  l_2    // $D63A  (zp_ptr1_lo),Y was zero?
+                           beq  l_2    // $D63A  (zp_ptr1_lo),Y was (zp_ptr1_lo),Y?
 l_3:                       pha    // $D63C
                            tya    // $D63D
                            tax    // $D63E
-                           beq  l_4    // $D63F  ($00 + 1) was zero?
+                           beq  l_4    // $D63F  (Y + 1) was zero?
                            clc    // $D641
                            adc  zp_ptr1_lo    // $D642
                            sta  zp_ptr1_lo    // $D644
-                           bcc  l_5    // $D646  zp_ptr1_lo no carry
+                           bcc  l_5    // $D646  (Y + 1) + zp_ptr1_lo did not carry?
 l_4:                       inc  zp_ptr1_hi    // $D648
 l_5:                       lda  #$FF    // $D64A  ; ← decoder_save_state_d64b
                            sec    // $D64C
                            sbc  zp_ptr1_lo    // $D64D
                            eor  #$FF    // $D64F
                            sta  load_decode_chain_walk + $3E    // $D651
-                           beq  l_6    // $D654  (A ^ $FF) was zero?
+                           beq  l_6    // $D654  (($FF − zp_ptr1_lo) ^ $FF) was zero?
                            dec  load_decode_chain_walk + $3E    // $D656
-l_6:                       bcs  l_7    // $D659  zp_ptr1_lo no borrow
+l_6:                       bcs  l_7    // $D659  $FF − zp_ptr1_lo did not borrow?
                            lda  #$FF    // $D65B  ; ← decoder_save_state_d65c
                            sbc  zp_ptr1_hi    // $D65D
-                           bcs  l_7    // $D65F  zp_ptr1_hi no borrow
+                           bcs  l_7    // $D65F  $FF − zp_ptr1_hi with carry did not borrow?
                            txa    // $D661
                            sec    // $D662
                            sbc  #$FF    // $D663  ; ← (SMC operand at $D664, no name)
@@ -20057,12 +20278,12 @@ l_6:                       bcs  l_7    // $D659  zp_ptr1_lo no borrow
 l_7:                       ldy  #$00    // $D669
                            pla    // $D66B
                            cpx  #$01    // $D66C
-                           beq  l_10    // $D66E  A was $01?
+                           beq  l_10    // $D66E  Y was $01?
                            cpx  #$02    // $D670
-                           beq  l_9    // $D672  A was $02?
+                           beq  l_9    // $D672  Y was $02?
                            jsr  decoder_emit_byte_inc    // $D674
                            cmp  #$FF    // $D677
-                           bne  l_8    // $D679  decoder_emit_byte_inc->A was not $FF?
+                           bne  l_8    // $D679  (zp_ptr1_lo),Y was not $FF?
                            jsr  decoder_emit_byte_inc    // $D67B
 l_8:                       lda  #$FF    // $D67E
                            jsr  decoder_emit_byte_inc    // $D680
@@ -20073,11 +20294,11 @@ l_8:                       lda  #$FF    // $D67E
                            jmp  l_11    // $D689
 l_9:                       jsr  decoder_emit_byte_inc    // $D68C
                            cmp  #$FF    // $D68F
-                           bne  l_10    // $D691  decoder_emit_byte_inc->A was not $FF?
+                           bne  l_10    // $D691  (zp_ptr1_lo),Y was not $FF?
                            jsr  decoder_emit_byte_inc    // $D693
 l_10:                      jsr  decoder_emit_byte_inc    // $D696
                            cmp  #$FF    // $D699
-                           bne  l_11    // $D69B  decoder_emit_byte_inc->A was not $FF?
+                           bne  l_11    // $D69B  (zp_ptr1_lo),Y was not $FF?
                            jsr  decoder_emit_byte_inc    // $D69D
 l_11:                      lda  #$FF    // $D6A0  ; ← (SMC operand at $D6A1, no name)
                            beq  l_1    // $D6A2  load_decode_chain_walk_$7B was zero?
@@ -20197,11 +20418,11 @@ decoder_block_helper_term_check: {
 //
 //   Taken when src >= src_floor (no borrow from the decoder_block_helper_term_check-decoder_term_gate subtract); falls through to decoder_term_gate special-case (one more FF-escape) + decoder_emit_byte_dec return otherwise. Together with the patched operands at decoder_term_lo_smc / decoder_term_hi_smc (see `load_decoder_src_floor_patch`) this implements the `while src >= src_floor` termination.
 decoder_term_gate: {
-                           bcs  l_1    // $D6E1  (zp_ptr1_hi − $FF) shifted-out bit was 1?
+                           bcs  l_1    // $D6E1  zp_ptr1_hi − $FF with carry did not borrow?
                            lda  #$FF    // $D6E3  ; ← (SMC operand at $D6E4, no name)
                            cmp  #$FE    // $D6E5
-                           bcs  decoder_loop_entry    // $D6E7  $FF was $FE or above?
-                           bcc  decoder_emit_byte_dec_body.l_2    // $D6E9  $FF was below $FE?
+                           bcs  decoder_loop_entry    // $D6E7  decoder_term_gate_$3 was $FE or above?
+                           bcc  decoder_emit_byte_dec_body.l_2    // $D6E9  decoder_term_gate_$3 was below $FE?
 l_1:                       ldy  #$01    // $D6EB
                            lda  (zp_ptr1_lo),y    // $D6ED
                            cmp  #$FF    // $D6EF
@@ -20293,7 +20514,7 @@ l_1:                       pha    // $D725
                            sec    // $D728
                            sbc  #$03    // $D729
                            sta  zp_ptr1_lo    // $D72B
-                           bcs  l_2    // $D72D  (zp_ptr1_lo − $03) shifted-out bit was 1?
+                           bcs  l_2    // $D72D  zp_ptr1_lo − $03 did not borrow?
                            dec  zp_ptr1_hi    // $D72F
 l_2:                       pla    // $D731
 }
@@ -20336,12 +20557,12 @@ decoder_emit_byte_dec_body: {
                            sec    // $D739
                            sbc  #$01    // $D73A
                            sta  zp_decoder_dest_lo    // $D73C
-                           bcs  l_1    // $D73E  (zp_decoder_dest_lo − $01) shifted-out bit was 1?
+                           bcs  l_1    // $D73E  zp_decoder_dest_lo − $01 did not borrow?
                            dec  zp_decoder_dest_hi    // $D740
 l_1:                       pla    // $D742
                            dex    // $D743
                            cpx  #$FF    // $D744
-                           bne  decoder_emit_byte_dec    // $D746  decoder_src_decr->X was not $FF?
+                           bne  decoder_emit_byte_dec    // $D746  (X − 1) was not $FF?
                            jmp  decoder_block_helper.l_1    // $D748
 l_2:                       rts    // $D74B
 }
@@ -20365,7 +20586,7 @@ decoder_src_decr: {
                            sec    // $D74F
                            sbc  #$01    // $D750
                            sta  zp_ptr1_lo    // $D752
-                           bcs  l_1    // $D754  (zp_ptr1_lo − $01) shifted-out bit was 1?
+                           bcs  l_1    // $D754  zp_ptr1_lo − $01 did not borrow?
                            dec  zp_ptr1_hi    // $D756
 l_1:                       pla    // $D758
                            rts    // $D759
@@ -20513,10 +20734,10 @@ l_2:                       inc  zp_decoder_dest_lo    // $D7A0
                            inc  zp_decoder_dest_hi    // $D7A4
 l_3:                       lda  zp_ptr1_lo    // $D7A6
                            cmp  #$FF    // $D7A8  ; ← (SMC operand at $D7A9, no name)
-                           bne  l_1    // $D7AA  zp_ptr1_lo was not $FF?
+                           bne  l_1    // $D7AA  zp_ptr1_lo was not bounded_forward_memcpy_$18?
                            lda  zp_ptr1_hi    // $D7AC
                            cmp  #$FF    // $D7AE  ; ← (SMC operand at $D7AF, no name)
-                           bne  l_1    // $D7B0  zp_ptr1_hi was not $FF?
+                           bne  l_1    // $D7B0  zp_ptr1_hi was not bounded_forward_memcpy_$1E?
                            jmp  l_4    // $D7B2
 l_4:                       ldy  #$04    // $D7B5
                            lda  (zp_scratch_9e),y    // $D7B7
@@ -20599,34 +20820,22 @@ decoder_context_struct_setup: {
 //   Runs with RAM banked in under I/O, so its operands in the colour-RAM address range read RAM/code, not the COLOR_RAM overlay. Copies the load screen template into screen RAM and stamps per-pattern markers. The bank=ram flag tells the emitter to resolve its colour-RAM-range operands as code/RAM rather than COLOR_RAM.
 ram_screen_repaint: {
                            ldx  #$B6    // $D92A
-// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
-//   Patched at: $912E
-//   LDA writer-source inconclusive (register-sourced or chained — curate me)
 l_1:                       lda  $D873,x    // $D92C
                            sta  cold_boot_origin,x    // $D92F
                            dex    // $D932
-                           bne  l_1    // $D933  ($B6 − 1) was non-zero?
+                           bne  l_1    // $D933  (X − 1) was non-zero?
                            lda  sub_frame_count    // $D935
                            sta  post_load_startup + $10    // $D938
                            lda  cia2_timer_lo    // $D93B
-// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
-//   Patched at: $AAFB, $BA9F
-//   STA writer-source inconclusive (register-sourced or chained — curate me)
                            sta  post_load_init_decoder + $42    // $D93E
                            lda  cia2_timer_hi    // $D941
                            sta  post_load_init_decoder + $47    // $D944
                            ldx  #$27    // $D947
 l_2:                       lda  sidtab_dispatch_lut1,x    // $D949
-// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
-//   Patched at: $923D
-//   CMP writer-source inconclusive (register-sourced or chained — curate me)
 l_3:                       cmp  #$42    // $D94C
                            bne  l_4    // $D94E  sidtab_dispatch_lut1,X was not $42?
                            lda  #$20    // $D950
 l_4:                       sta  kbd_scan_inner_continue + $1C,x    // $D952
-// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
-//   Patched at: $92B3
-//   STA writer-source inconclusive (register-sourced or chained — curate me)
 l_5:                       sta  kbd_scan_modifier_operand_bytes + $04,x    // $D955
                            sta  playhead_follows_cursor + $2F,x    // $D958
                            sta  super_cmd_state_save + $17,x    // $D95B
@@ -20634,72 +20843,42 @@ l_5:                       sta  kbd_scan_modifier_operand_bytes + $04,x    // $D
                            cmp  #$43    // $D961
                            beq  l_6    // $D963  sidtab_dispatch_lut2,X was $43?
                            cmp  #$4B    // $D965
-// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
-//   Patched at: $AAFE, $BAA2
-//   BNE writer-source inconclusive (register-sourced or chained — curate me)
                            bne  l_7    // $D967  sidtab_dispatch_lut2,X was not $4B?
 l_6:                       lda  #$20    // $D969  ; ← (SMC operand at $D96A, no name)
-// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
-//   Patched at: $934A
-//   STA writer-source inconclusive (register-sourced or chained — curate me)
 l_7:                       sta  retry_counter_reload.l_1,x    // $D96B
                            sta  paint_selection_glyph_write + $0D,x    // $D96E
                            sta  speedadj_bump_up.l_1,x    // $D971
-// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
-//   Patched at: $93BF
-//   STA writer-source inconclusive (register-sourced or chained — curate me)
 l_8:                       sta  super_cmd_load_fallthrough + $0E,x    // $D974
                            lda  sidtab_dispatch_lut3,x    // $D977
                            sta  modifier_extract + $16,x    // $D97A
-// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
-//   Patched at: $9435
-//   STA writer-source inconclusive (register-sourced or chained — curate me)
 l_9:                       sta  kbd_scan.l_2,x    // $D97D
                            sta  speedadj_shift_left + $09,x    // $D980
                            sta  panic_color_loop + $02,x    // $D983
                            lda  sidtab_dispatch_lut4,x    // $D986
                            sta  modifier_extract + $3E,x    // $D989
                            sta  kbd_scan + $39,x    // $D98C
-// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
-//   Patched at: $AB01, $BAA5
-//   STA writer-source inconclusive (register-sourced or chained — curate me)
                            sta  speedadj_preset_loader + $17,x    // $D98F
-// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
-//   Patched at: $94C9
-//   STA writer-source inconclusive (register-sourced or chained — curate me)
 l_10:                      sta  sid_silence_and_reinit.l_2,x    // $D992
                            lda  sidtab_dispatch_lut5,x    // $D995
                            sta  kbd_scancode_lut + $08,x    // $D998
-// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
-//   Patched at: $953E
-//   STA writer-source inconclusive (register-sourced or chained — curate me)
 l_11:                      sta  kbd_scan.l_7,x    // $D99B
                            sta  speedadj_writeback_tail.l_1,x    // $D99E
                            sta  stop_playback + $03,x    // $D9A1
-// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
-//   Patched at: $95B4
-//   LDA writer-source inconclusive (register-sourced or chained — curate me)
 l_12:                      lda  sidtab_dispatch_lut6,x    // $D9A4
                            sta  kbd_scancode_lut + $30,x    // $D9A7
                            cmp  #$08    // $D9AA
                            bne  l_13    // $D9AC  sidtab_dispatch_lut6,X was not $08?
                            lda  #$61    // $D9AE
 l_13:                      cmp  #$14    // $D9B0
-                           bne  l_14    // $D9B2
+                           bne  l_14    // $D9B2  (sidtab_dispatch_lut6,X or $61) was not $14?
                            lda  #$20    // $D9B4
-// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
-//   Patched at: $AB04, $BAA8
-//   STA writer-source inconclusive (register-sourced or chained — curate me)
 l_14:                      sta  kbd_scan + $89,x    // $D9B6
                            sta  speedadj_subframe_up.l_1,x    // $D9B9
                            sta  playhead_follows_cursor + $07,x    // $D9BC
                            lda  #$20    // $D9BF
                            sta  mode_transition_color_arm + $30,x    // $D9C1
-// ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
-//   Patched at: $96C3
-//   DEX writer-source inconclusive (register-sourced or chained — curate me)
 l_15:                      dex    // $D9C4
-                           bpl  l_2    // $D9C5  $27 walked back 1 and had bit 7 clear?
+                           bpl  l_2    // $D9C5  (X − 1) had bit 7 clear?
                            rts    // $D9C7
         .fill 1592, $00    // $D9C8-$DFFF
 // ─── end segment ram_under_io ───
@@ -20725,7 +20904,7 @@ seqLIST_status_painter: {
                            clc    // $E00A
                            adc  #$20    // $E00B
                            sta  zp_ptr1_lo    // $E00D
-                           bcc  l_1    // $E00F  (screen_row_addr_lo,Y + $20) shifted-out bit was 0?
+                           bcc  l_1    // $E00F  screen_row_addr_lo,Y + $20 did not carry?
                            inc  zp_ptr1_hi    // $E011
 l_1:                       lda  seqlist_scroll    // $E013
                            sta  seqlist_paint_loop_end    // $E016
@@ -20821,7 +21000,7 @@ seqLIST_paint_loop_tail: {
                            clc    // $E0AA
                            adc  #$28    // $E0AB
                            sta  zp_ptr1_lo    // $E0AD
-                           bcc  l_1    // $E0AF  (zp_ptr1_lo + $28) shifted-out bit was 0?
+                           bcc  l_1    // $E0AF  zp_ptr1_lo + $28 did not carry?
                            inc  zp_ptr1_hi    // $E0B1
 l_1:                       dec  seqlist_helper_pad    // $E0B3
                            beq  l_2    // $E0B6  (seqlist_helper_pad − 1) was zero?
@@ -20832,7 +21011,7 @@ l_2:                       lda  playback_state    // $E0BB
                            clc    // $E0C3
                            adc  #$15    // $E0C4
                            cmp  ui_mode_mirror    // $E0C6
-                           bcc  l_4    // $E0C9  A was below ui_mode_mirror?
+                           bcc  l_4    // $E0C9  (seqlist_scroll + $15) was below ui_mode_mirror?
                            ldy  seqlist_scroll    // $E0CB
                            cpy  ui_mode_mirror    // $E0CE
                            beq  l_3    // $E0D1  seqlist_scroll was ui_mode_mirror?
@@ -20855,9 +21034,9 @@ l_3:                       lda  ui_mode_mirror    // $E0D5
 l_4:                       jsr  seqED_step_cursor_increment    // $E0F2
                            sec    // $E0F5
                            sbc  seqlist_scroll    // $E0F6
-                           bcc  l_6    // $E0F9  seqlist_scroll borrow
+                           bcc  l_6    // $E0F9  seqED_step_cursor_increment->A − seqlist_scroll borrowed?
                            cmp  #$16    // $E0FB
-                           bcs  l_6    // $E0FD  A was $16 or above?
+                           bcs  l_6    // $E0FD  (seqED_step_cursor_increment->A − seqlist_scroll) was $16 or above?
                            clc    // $E0FF
                            adc  #$02    // $E100
                            tay    // $E102
@@ -20868,7 +21047,7 @@ l_5:                       lda  (zp_ptr1_lo),y    // $E108
                            sta  (zp_ptr1_lo),y    // $E10C
                            iny    // $E10E
                            cpy  #$28    // $E10F
-                           bne  l_5    // $E111  ($22 + 1) was not $28?
+                           bne  l_5    // $E111  (Y + 1) was not $28?
 l_6:                       lda  ui_mode    // $E113
                            cmp  #UI_MODE_SEQLIST    // $E116
                            bne  l_7    // $E118  ui_mode was not UI_MODE_SEQLIST?
@@ -20984,14 +21163,14 @@ seqLIST_cursor_step_body: {
                            sta  seqlist_step_row_smc    // $E180
                            bmi  l_3    // $E183  (seqlist_step_row_smc + seqlist_step_dx_smc) had bit 7 set?
                            cmp  #$06    // $E185
-                           bcs  l_1    // $E187  A was $06 or above?
+                           bcs  l_1    // $E187  (seqlist_step_row_smc + seqlist_step_dx_smc) was $06 or above?
                            lda  seqlist_step_col_smc    // $E189
                            clc    // $E18C
                            adc  seqlist_step_dy_smc    // $E18D
                            sta  seqlist_step_col_smc    // $E190
                            bmi  l_5    // $E193  (seqlist_step_col_smc + seqlist_step_dy_smc) had bit 7 set?
                            cmp  #$09    // $E195
-                           bcs  l_4    // $E197  A was $09 or above?
+                           bcs  l_4    // $E197  (seqlist_step_col_smc + seqlist_step_dy_smc) was $09 or above?
                            lda  seqlist_step_row_smc    // $E199
                            sta  seqlist_col_cursor    // $E19C
                            lda  seqlist_step_col_smc    // $E19F
@@ -21042,7 +21221,7 @@ l_1:                       pha    // $E1E3
                            clc    // $E1E7
                            adc  #$15    // $E1E8
                            cmp  super_cmd_state_71d0    // $E1EA
-                           bcs  l_2    // $E1ED  A was super_cmd_state_71d0 or above?
+                           bcs  l_2    // $E1ED  (seqlist_scroll + $15) was super_cmd_state_71d0 or above?
                            lda  super_cmd_state_71d0    // $E1EF
                            sec    // $E1F2
                            sbc  #$15    // $E1F3
@@ -21150,7 +21329,7 @@ l_3:                       dey    // $E257
                            jmp  l_5    // $E267
 l_4:                       lda  arranger_v3_sid2,y    // $E26A
 l_5:                       cmp  #$FF    // $E26D
-                           bne  l_11    // $E26F
+                           bne  l_11    // $E26F  (arranger_v0_sid1,Y or arranger_v3_sid2,Y) was not $FF?
                            pha    // $E271
                            lda  sid_chip_view    // $E272
                            bne  l_6    // $E275  sid_chip_view was not SID_VIEW_1?
@@ -21168,7 +21347,7 @@ l_7:                       lda  super_arg_count    // $E282
                            jmp  l_9    // $E291
 l_8:                       lda  arranger_v4_sid2,y    // $E294
 l_9:                       cmp  #$FF    // $E297  ; ← (SMC operand at $E298, no name)
-                           bcc  l_15    // $E299
+                           bcc  l_15    // $E299  (arranger_v1_sid1,Y or arranger_v4_sid2,Y) was below writer_seqlist_supercmd_$5C?
 // ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
 //   Patched at: $E5D1
 //   BEQ writer-source inconclusive (register-sourced or chained — curate me)
@@ -21210,11 +21389,11 @@ l_17:                      lda  super_arg_count    // $E2D9
 l_18:                      lda  arranger_v5_sid2,y    // $E2EE
                            sta  sidtab_data + 290*SidtabRow_size + $03,y    // $E2F1
 l_19:                      cpy  #$FF    // $E2F4  ; ← (SMC operand at $E2F5, no name)
-                           beq  l_20    // $E2F6  ($FF − 1) was $FF?
+                           beq  l_20    // $E2F6  Y was writer_seqlist_supercmd_$B9?
                            jmp  l_3    // $E2F8
 l_20:                      jsr  seqlist_v0_arranger_store    // $E2FB
                            dex    // $E2FE
-                           beq  seqLIST_screen_dirty_bump    // $E2FF  (seqlist_v0_arranger_store->X − 1) was zero?
+                           beq  seqLIST_screen_dirty_bump    // $E2FF  (X − 1) was zero?
                            jmp  l_1    // $E301
 }
 
@@ -21285,6 +21464,7 @@ l_6:                       rts    // $E356
 // ──────────────────────────────────────────────────────────────────────
 // Super-arg / chip-view dispatch in the seqLIST writer band.
 //
+//   outputs:             X
 //   registers clobbered: A, X, Y
 //
 //   Dispatch:
@@ -21312,7 +21492,7 @@ l_2:                       lda  super_arg_count    // $E36D
                            jmp  l_4    // $E37C
 l_3:                       lda  arranger_v3_sid2_byte1,y    // $E37F
 l_4:                       cmp  #$FF    // $E382
-                           bne  post_load_decoder_internal_label.l_4    // $E384
+                           bne  post_load_decoder_internal_label.l_4    // $E384  (arranger_v0_sid1_byte1,Y or arranger_v3_sid2_byte1,Y) was not $FF?
                            pha    // $E386
                            lda  sid_chip_view    // $E387
                            bne  l_5    // $E38A  sid_chip_view was not SID_VIEW_1?
@@ -21341,8 +21521,8 @@ l_1:                       lda  super_arg_count    // $E397
                            jmp  l_3    // $E3A6
 l_2:                       lda  sidtab_data + 273*SidtabRow_size + $02,y    // $E3A9
 l_3:                       cmp  #$FF    // $E3AC  ; ← (SMC operand at $E3AD, no name)
-                           bcc  l_8    // $E3AE
-                           beq  l_8    // $E3B0
+                           bcc  l_8    // $E3AE  (player_irq_tail_anc_smc_$468,Y or player_irq_tail_anc_smc_$5768,Y) was below post_load_decoder_internal_label_$19?
+                           beq  l_8    // $E3B0  (player_irq_tail_anc_smc_$468,Y or player_irq_tail_anc_smc_$5768,Y) was post_load_decoder_internal_label_$19?
                            sbc  #$01    // $E3B2
                            jmp  l_8    // $E3B4
 l_4:                       pha    // $E3B7
@@ -21381,11 +21561,11 @@ l_11:                      lda  sidtab_data + 290*SidtabRow_size + $03,y    // $
                            sta  arranger_v5_sid2,y    // $E406
 l_12:                      iny    // $E409
                            cpy  #$FF    // $E40A
-                           beq  l_13    // $E40C  seqLIST_helper->A was $FF?
+                           beq  l_13    // $E40C  (Y + 1) was $FF?
                            jmp  seqLIST_writer_super_arg_dispatch.l_2    // $E40E
 l_13:                      jsr  seqlist_v0_arranger_store    // $E411
                            dex    // $E414
-                           beq  l_14    // $E415  (seqlist_v0_arranger_store->X − 1) was zero?
+                           beq  l_14    // $E415  (X − 1) was zero?
                            jmp  seqLIST_writer_super_arg_dispatch.l_1    // $E417
 l_14:                      inc  editor_row_delta    // $E41A
                            rts    // $E41D
@@ -21437,23 +21617,23 @@ l_1:                       ldy  #$00    // $E44A
 l_2:                       ldx  arranger_v0_sid1,y    // $E451
                            bmi  l_3    // $E454  arranger_v0_sid1,Y had bit 7 set?
                            cmp  arranger_v0_sid1,y    // $E456
-                           beq  l_1    // $E459  A was arranger_v0_sid1,Y?
+                           beq  l_1    // $E459  (A + $01) was arranger_v0_sid1,Y?
                            cmp  arranger_v1_sid1,y    // $E45B
-                           beq  l_1    // $E45E  A was arranger_v1_sid1,Y?
+                           beq  l_1    // $E45E  (A + $01) was arranger_v1_sid1,Y?
                            cmp  arranger_v2_sid1,y    // $E460
-                           beq  l_1    // $E463  A was arranger_v2_sid1,Y?
+                           beq  l_1    // $E463  (A + $01) was arranger_v2_sid1,Y?
 l_3:                       ldx  stereo_enable    // $E465
                            beq  l_4    // $E468  stereo_enable was STEREO_OFF?
                            ldx  arranger_v0_sid1,y    // $E46A
                            bmi  l_4    // $E46D  arranger_v0_sid1,Y had bit 7 set?
                            cmp  arranger_v3_sid2,y    // $E46F
-                           beq  l_1    // $E472  A was arranger_v3_sid2,Y?
+                           beq  l_1    // $E472  (A + $01) was arranger_v3_sid2,Y?
                            cmp  arranger_v4_sid2,y    // $E474
-                           beq  l_1    // $E477  A was arranger_v4_sid2,Y?
+                           beq  l_1    // $E477  (A + $01) was arranger_v4_sid2,Y?
                            cmp  arranger_v5_sid2,y    // $E479
-                           beq  l_1    // $E47C  A was arranger_v5_sid2,Y?
+                           beq  l_1    // $E47C  (A + $01) was arranger_v5_sid2,Y?
 l_4:                       iny    // $E47E
-                           bne  l_2    // $E47F  ($00 + 1) was non-zero?
+                           bne  l_2    // $E47F  (Y + 1) was non-zero?
                            ldy  #$00    // $E481
                            sta  (zp_ptr1_lo),y    // $E483
                            inc  editor_row_delta    // $E485
@@ -21471,6 +21651,7 @@ l_5:                       lda  #$02    // $E48A
 // Pattern-bank lookup helper.
 //
 //   callers:             1 code sites: $E504
+//   outputs:             X
 //   registers clobbered: A, X, Y
 //
 //   Sequence:
@@ -21486,10 +21667,7 @@ pattern_bank_lookup_helper: {
                            ldy  #$00    // $E491
                            lax  (zp_ptr1_lo),y    // $E493
 l_1:                       inx    // $E495
-//   step-idiom: source = (zp_ptr1_lo),Y  (= $0002)
-//               decremented 1× via DEX/DEY/DEC     ; final step @ $E495
-//               test     = BMI "had bit 7 set?"
-                           bmi  seqlist_pattern_bank_full    // $E496  (zp_ptr1_lo),Y stepped 1 and had bit 7 set?
+                           bmi  seqlist_pattern_bank_full    // $E496  (X + 1) had bit 7 set?
                            lda  pat_base_lo,x    // $E498
                            sta  zp_decoder_dest_lo    // $E49B
                            lda  pat_base_hi,x    // $E49D
@@ -21506,7 +21684,7 @@ l_2:                       lda  (zp_decoder_dest_lo),y    // $E4AC
                            dey    // $E4B3
                            dey    // $E4B4
                            dey    // $E4B5
-                           bpl  l_2    // $E4B6  $78 walked back 4 and had bit 7 clear?
+                           bpl  l_2    // $E4B6  (Y − 4) had bit 7 clear?
                            jmp  l_4    // $E4B8
 l_3:                       jmp  l_1    // $E4BB
 l_4:                       txa    // $E4BE
@@ -21538,6 +21716,7 @@ seqlist_pattern_bank_full: {
 // ──────────────────────────────────────────────────────────────────────
 // seqLIST row-duplicate (via row-insert): copies the current arranger row into a freshly inserted pattern.
 //
+//   outputs:             X
 //   registers clobbered: A, X, Y
 //
 //   Stamps the source row into the writer_seqlist_row_insert SMC operand, calls writer_seqlist_row_insert, and on success points the copy source at the new pattern's pat_base_lo/pat_base_hi and jumps to seqlist_row_copy_loop.
@@ -21567,6 +21746,7 @@ seqlist_row_clone_setup: {
 // ──────────────────────────────────────────────────────────────────────
 // seqLIST row-duplicate (via bank lookup): copies the current arranger row into a looked-up free pattern.
 //
+//   outputs:             X
 //   registers clobbered: A, X, Y
 //
 //   Stamps the source row into the pattern_bank_lookup_helper SMC operand (the LDX immediate slot selfmod_smc_entry_e50a), calls pattern_bank_lookup_helper, and on success sets the copy source from pat_base_lo/pat_base_hi, falling through to seqlist_row_copy_loop.
@@ -21598,7 +21778,7 @@ l_1:                       lda  VEC_IRQ_HI,y    // $E519
                            sta  (zp_decoder_dest_lo),y    // $E51C
                            dey    // $E51E
                            cpy  #$FF    // $E51F
-                           bne  l_1    // $E521  ($7F − 1) was not $FF?
+                           bne  l_1    // $E521  (Y − 1) was not $FF?
                            inc  editor_row_delta    // $E523
                            rts    // $E526
 l_2:                       lda  #$02    // $E527
@@ -21618,7 +21798,7 @@ writer_seqlist_dec: {
                            lda  (zp_ptr1_lo),y    // $E52E
                            sec    // $E530
                            sbc  super_arg    // $E531
-                           bcs  l_1    // $E534  super_arg no borrow
+                           bcs  l_1    // $E534  (zp_ptr1_lo),Y − super_arg did not borrow?
                            lda  #$00    // $E536
 l_1:                       sta  (zp_ptr1_lo),y    // $E538
                            inc  editor_row_delta    // $E53A
@@ -21638,7 +21818,7 @@ writer_seqlist_inc: {
                            lda  (zp_ptr1_lo),y    // $E540
                            clc    // $E542
                            adc  super_arg    // $E543
-                           bcc  l_1    // $E546  super_arg no carry
+                           bcc  l_1    // $E546  (zp_ptr1_lo),Y + super_arg did not carry?
                            lda  #$FF    // $E548
 l_1:                       sta  (zp_ptr1_lo),y    // $E54A
                            inc  editor_row_delta    // $E54C
@@ -21661,14 +21841,14 @@ seqLIST_handler: {
                            ldx  kbd_modifiers    // $E553
                            ldy  kbd_decoded_key    // $E556
                            cpx  #$00    // $E559
-                           beq  l_1    // $E55B  kbd_modifiers was $00?
+                           beq  l_1    // $E55B  kbd_modifiers was zero?
                            jmp  l_15    // $E55D
 // ─── switch (kbd_decoded_key) — 4 cases ───
 //     case KEY_CRSRUD             → $E564
 //     case KEY_CRSRLR             → $E56B
 //     case KEY_LEFTARROW          → $E572
 //     case KEY_STOP               → $E57E
-//     default                   → $E583
+//     default                     → seqLIST_handler_5
 l_1:                       cpy  #KEY_CRSRUD    // $E560
                            bne  l_2    // $E562  kbd_decoded_key was not KEY_CRSRUD?
                            jmp  writer_seqlist_advance    // $E564
@@ -21709,7 +21889,7 @@ l_7:                       cpy  #KEY_0    // $E599
 //     case KEY_RETURN             → $E5CF
 //     case KEY_COMMA              → $E5E1
 //     case KEY_PERIOD             → $E5EC
-//     default                   → $E5F3
+//     default                     → seqLIST_handler_14
 l_8:                       cpy  #KEY_U    // $E5A7
                            bne  l_9    // $E5A9  kbd_decoded_key was not KEY_U?
                            ldx  #$44    // $E5AB
@@ -21771,10 +21951,10 @@ l_19:                      cpy  #KEY_0    // $E61A
                            jmp  l_18    // $E625
 // ─── switch (kbd_decoded_key) — 4 cases ───
 //     case KEY_INSTDEL            → $E62C
-//     case KEY_STOP               → $E63A
+//     case KEY_STOP               → seqLIST_handler_22
 //     case KEY_SPACE              → $E664
 //     case KEY_RETURN             → $E672
-//     default                   → $E67E
+//     default                     → seqLIST_handler_25
 l_20:                      cpy  #KEY_INSTDEL    // $E628
                            bne  l_21    // $E62A  kbd_decoded_key was not KEY_INSTDEL?
                            ldx  #$33    // $E62C
@@ -21850,7 +22030,7 @@ l_31:                      cpy  #KEY_0    // $E6B7
 //     case KEY_RETURN             → $E6DF
 //     case KEY_STOP               → $E6EC
 //     case KEY_SPACE              → $E6F3
-//     default                   → $E6FD
+//     default                     → seqLIST_handler_37
 l_32:                      cpy  #KEY_N    // $E6C5
                            bne  l_33    // $E6C7  kbd_decoded_key was not KEY_N?
                            ldx  #$FD    // $E6C9
@@ -21900,7 +22080,7 @@ l_41:                      cpx  #$30    // $E726
 //     case KEY_SPACE              → $E735
 //     case KEY_INSTDEL            → $E743
 //     case KEY_RETURN             → $E74E
-//     default                   → $E758
+//     default                     → seqLIST_handler_45
                            cpy  #KEY_CRSRUD    // $E72A
                            bne  l_42    // $E72C  kbd_decoded_key was not KEY_CRSRUD?
                            jmp  seqLIST_cursor_step_body.l_5    // $E72E
@@ -21930,7 +22110,7 @@ l_46:                      cpx  #$14    // $E75B
                            beq  l_48    // $E766  seqlist_scroll was zero?
                            sec    // $E768
                            sbc  #$16    // $E769
-                           bcc  l_47    // $E76B  (seqlist_scroll − $16) shifted-out bit was 0?
+                           bcc  l_47    // $E76B  seqlist_scroll − $16 borrowed?
                            sta  seqlist_scroll    // $E76D
                            jmp  seqLIST_cursor_step_body.l_2    // $E770
 l_47:                      lda  #$00    // $E773

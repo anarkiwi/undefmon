@@ -1,6 +1,7 @@
 """Lint checks: black formatting, no narrative comments, short docstrings."""
 
 import ast
+import inspect
 import io
 import os
 import re
@@ -13,7 +14,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LINT_DIRS = ("tests",)
 ALLOWED_DIRECTIVE_RE = re.compile(
-    r"^(" r"pylint:|" r"noqa(\s|:|$)|" r"type:\s*ignore|" r"fmt:\s*(on|off)" r")"
+    r"^(pylint:|noqa(\s|:|$)|type:\s*ignore|fmt:\s*(on|off))"
 )
 MAX_DOCSTRING_LINES = 5
 
@@ -59,6 +60,7 @@ class TestBlackFormatting(unittest.TestCase):
             capture_output=True,
             text=True,
             env=subprocess_env,
+            check=False,
         )
         if result.returncode != 0:
             offenders = result.stderr.strip() or result.stdout.strip()
@@ -96,8 +98,8 @@ class TestNoNarrativeComments(unittest.TestCase):
             )
             self.fail(
                 "Non-directive comments found "
-                f"(allowed: pylint: / noqa / type: ignore / fmt: on/off / "
-                f"line-1 shebang):\n  " + "\n  ".join(head) + more
+                "(allowed: pylint: / noqa / type: ignore / fmt: on/off / "
+                "line-1 shebang):\n  " + "\n  ".join(head) + more
             )
 
 
@@ -105,8 +107,6 @@ class TestDocstringShape(unittest.TestCase):
     """Module/class/function docstrings must be one short paragraph (≤5 lines)."""
 
     def test_docstrings_one_short_paragraph(self):
-        import inspect
-
         offenders = []
         for path in sorted(_python_files()):
             try:
