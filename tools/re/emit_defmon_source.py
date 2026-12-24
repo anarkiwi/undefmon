@@ -4748,11 +4748,14 @@ def main(argv: list[str] | None = None) -> int:
     segments: list[dict] = []
     labels: dict[int, str] = {}
     patched = smc.Catalogue({}, {}, {})
+    patches: dict[int, set[int]] = {}
     if not args.bytes_only:
         segments = load_segments()
         labels = image_labels()
         annotations_path = Path(args.annotations) if args.annotations else None
-        patched = smc.catalogue(mem, instr_at, annotations_path)
+        found = smc.analysis(mem, instr_at, [LOAD_ADDR], progress=True)
+        patches = smc.patches(found)
+        patched = smc.catalogue(found, mem, instr_at, annotations_path)
 
     annotations: dict[int, dict] = {}
     text_segments_map: dict[int, dict] = {}
@@ -4823,7 +4826,7 @@ def main(argv: list[str] | None = None) -> int:
         tested: dict[int, branches.Condition] = {}
         if not args.bytes_only:
             tested = branches.tests(
-                decoder.Image(mem, instr_at, consumed), patched.dispatch
+                decoder.Image(mem, instr_at, consumed), patched.dispatch, patches
             )
         blocks, block_names = build_block_pc_index(annotations, instr_at)
         prose = branches.Prose(

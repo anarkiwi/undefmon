@@ -1,8 +1,9 @@
 """Self-modified instructions of the static image.
 
-An instruction is patched when a store in the image names one of its bytes as
-an absolute or zero-page operand. Stores the image reaches only through an
-index or a pointer have no single target and are left to the curated
+``cloudchaymber.vsa.smc`` follows the whole program and gives, for every byte
+of code, the stores that may write it and the values each stores. An
+instruction is patched when a store names one of its bytes alone. A store
+through an index or a pointer has no single target and is left to the curated
 ``[smc_dispatch]``, ``[smc_branch]`` and ``[smc_opcode]`` sections of
 ``annotations.toml``.
 
@@ -13,17 +14,19 @@ only while code there runs, or through ``jsr_with_ram_helper``.
 from __future__ import annotations
 
 import tomllib
-from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
+import numpy as np
 from cloudchaymber import isa
-from cloudchaymber.flow import semantics
+from cloudchaymber.vsa import smc
+from cloudchaymber.vsa.smc import SmcMap
 
 IO = range(0xD000, 0xE000)
+#: The KERNAL's IRQ and NMI vectors in RAM.
+RAM_VECTORS = (0x0314, 0x0318)
 _JSR, _JMP = 0x20, 0x4C
-_IMMEDIATE_LOADS = {"A": 0xA9, "X": 0xA2, "Y": 0xA0}
 
 
 class Catalogue(NamedTuple):
@@ -59,63 +62,67 @@ def _curated(raw: Mapping, section: str) -> dict[int, dict]:
     }
 
 
-def store_sites(mem: bytes, instr_at: Mapping[int, tuple]) -> dict[int, set[int]]:
-    """``{address: stores}`` for every store or read-modify-write with a fixed
-    target in RAM."""
-    sites = defaultdict(set)
-    for pc in instr_at:
-        op = mem[pc]
-        if isa.mode(op) not in ("abs", "zp") or not (
-            isa.is_store(op) or isa.is_rmw(op)
-        ):
-            continue
-        target = int.from_bytes(mem[pc + 1 : pc + isa.length(op)], "little")
-        if target not in IO or pc in IO:
-            sites[target].add(pc)
-    return sites
+def analysis(
+    mem: bytes,
+    instr_at: Mapping[int, tuple],
+    entries: Collection[int] = (),
+    progress: bool = False,
+) -> SmcMap:
+    """What the instructions ``instr_at``, run from ``entries``, store over themselves."""
+    code = np.zeros(len(mem), bool)
+    code[list(instr_at)] = True
+    return smc.analyze(
+        np.frombuffer(mem, np.uint8),
+        entries,
+        code=code,
+        unmapped={pc: ((IO.start, IO.stop),) for pc in instr_at if pc not in IO},
+        stores={},
+        widen=True,
+        vectors=smc.VECTORS + RAM_VECTORS,
+        progress=progress,
+    )
 
 
-def _stored_opcode(mem: bytes, instr_at: Mapping[int, tuple], store: int) -> str | None:
-    """Mnemonic of the immediate the straight-line code before ``store`` last loads
-    into the register it stores."""
-    register = isa.mnemonic(mem[store])[-1]
-    pc = store
-    while True:
-        before = (pc - n for n in (1, 2, 3))
-        pc = next(
-            (p for p in before if p in instr_at and p + isa.length(mem[p]) == pc), None
-        )
-        if pc is None:
-            return None
-        if mem[pc] == _IMMEDIATE_LOADS.get(register):
-            return isa.mnemonic(mem[pc + 1])
-        effect = semantics.role(mem[pc])
-        if register in effect.writes or effect.ctrl[0] != "next":
-            return None
+def patches(found: SmcMap) -> dict[int, set[int]]:
+    """``{address: stores}`` for every code byte some store names alone."""
+    named = {
+        address: {pc for pc, exact in cell.writers.items() if exact}
+        for address, cell in found.cells.items()
+    }
+    return {address: stores for address, stores in named.items() if stores}
+
+
+def _candidates(found: SmcMap, stores: Collection[int]) -> set[str]:
+    """Mnemonics of the opcodes ``stores`` put there, leaving out a store of any value."""
+    values = [found.writers[pc].values for pc in stores]
+    return {isa.mnemonic(op) for ops in values if len(ops) < 0x100 for op in ops}
 
 
 def catalogue(
-    mem: bytes, instr_at: Mapping[int, tuple], annotations: Path | None = None
+    found: SmcMap,
+    mem: bytes,
+    instr_at: Mapping[int, tuple],
+    annotations: Path | None = None,
 ) -> Catalogue:
-    """The patched instructions found in ``mem`` merged with the curated ones."""
+    """The patched instructions of ``found`` merged with the curated ones."""
     raw = tomllib.loads(annotations.read_text("utf-8")) if annotations else {}
-    sites = store_sites(mem, instr_at)
+    sites = patches(found)
     none: set[int] = set()
 
-    def merge(section: str, found: dict[int, set[int]]) -> dict[int, dict]:
+    def merge(section: str, stores: dict[int, set[int]]) -> dict[int, dict]:
         curated = _curated(raw, section)
         out = {}
-        for pc in sorted(found.keys() | curated.keys()):
+        for pc in sorted(stores.keys() | curated.keys()):
             entry = curated.get(pc) or {"description": "", "targets": []}
-            sources = found.get(pc, none) | set(entry.get("patch_sources", ()))
+            sources = stores.get(pc, none) | set(entry.get("patch_sources", ()))
             out[pc] = {**entry, "patch_sources": sorted(sources)}
         return out
 
     dispatch, branch, opcode = {}, {}, {}
     for pc in instr_at:
         if mem[pc] in (_JSR, _JMP):
-            if stores := sites.get(pc + 1, none) | sites.get(pc + 2, none):
-                dispatch[pc] = stores
+            if named := sites.get(pc + 1, none) | sites.get(pc + 2, none):
+                dispatch[pc] = named
         elif isa.is_branch(mem[pc]) and pc + 1 in sites:
             branch[pc] = sites[pc + 1]
         if pc in sites:
@@ -124,9 +131,8 @@ def catalogue(
     flips = merge("smc_opcode", opcode)
     for pc, entry in flips.items():
         current = isa.mnemonic(mem[pc])
-        found = {_stored_opcode(mem, instr_at, store) for store in opcode.get(pc, ())}
         entry["candidate_opcodes"] = entry.get("candidate_opcodes") or sorted(
-            found - {None, current}
+            _candidates(found, opcode.get(pc, ())) - {current}
         )
         entry["current_mnem"] = current
         entry["inconclusive"] = not entry["candidate_opcodes"]
