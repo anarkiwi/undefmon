@@ -7,8 +7,7 @@ evidence JSONs cited by `tools/re/annotations.toml`. Add a probe by
 decorating a function with `@probe("name")`.
 
 Required pip packages (NOT installed by default):
-    pip install -r requirements-probes.txt   # pins defmon-driver==0.2.0
-                                             # and vice-driver==0.2.0
+    pip install -r requirements-probes.txt
 
 Required runtime: a docker daemon with access to the
 ``anarkiwi/headlessvice`` container image. Headlessvice-specific wiring
@@ -45,10 +44,11 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
 from typing import Any, Callable
 
-from tools.sweep import ensure_withtunes
+from tools.sweep import disk_actions, resolve_disk
 
 log = logging.getLogger("probe")
 
@@ -88,7 +88,8 @@ def run_per_tune(
     without raising. Per-tune failures are logged and skipped.
     """
     if tunes is None:
-        from defmon_driver.tune_manifest import TUNES  # noqa: PLC0415
+        # pylint: disable-next=import-outside-toplevel
+        from defmon_driver.tune_manifest import TUNES
 
         tunes = list(TUNES)
 
@@ -102,7 +103,7 @@ def run_per_tune(
             tune = futures[fut]
             try:
                 value = fut.result()
-            except Exception as e:  # noqa: BLE001
+            except (OSError, RuntimeError, ValueError) as e:
                 log.exception("tune %s failed: %s", tune.name, e)
                 continue
             if value is not None:
@@ -122,14 +123,6 @@ def probe(name: str) -> Callable[[ProbeFn], ProbeFn]:
     return _register
 
 
-def _peek_byte(bm, addr: int) -> int:
-    """Read one byte from main-memory address via the binary monitor."""
-    from vice_driver.binmon import MEMSPACE_MAIN  # noqa: PLC0415
-
-    data = bm.mem_get(addr, addr, MEMSPACE_MAIN)
-    return data[0]
-
-
 DISASM_EVIDENCE_TUNE = ".GLOW WORM"
 DISK_MENU_BAND = (0x7400, 0x77FF)
 RESIDUAL_SPANS = [
@@ -141,13 +134,37 @@ RESIDUAL_SPANS = [
     ("$E357-$E41D", 0xE357, 0xE41D),
     ("$E491-$E52B", 0xE491, 0xE52B),
 ]
-DISK_MENU_OPENERS = {"close_disk_menu"}
 
 
-def _classify_span(pcs_hit: list[int], start: int, end_incl: int) -> str:
-    if pcs_hit:
-        return "code"
-    return "data_or_unreachable"
+def disk_results(driver, coverage):
+    """Include opening the menu once, then record each documented action."""
+    opened = coverage.measure(driver.open_disk_menu, "open_disk_menu")
+    for name, result in chain(
+        [("open_disk_menu", opened)], disk_actions(driver, coverage)
+    ):
+        yield name, {
+            "pcs_hit": [f"${pc:04X}" for pc in sorted(result.executed_pcs)],
+            "action": None,
+        }
+
+
+def residual_hits(driver, monitor, coverage):
+    """Collect the union of observed player entry and stop code."""
+    for key, start, end in RESIDUAL_SPANS:
+        with coverage(monitor, start=start, end=end) as cov:
+            try:
+                play = cov.measure(driver.play_from_cursor, "play_from_cursor")
+                stop = cov.measure(driver.stop_playback, "stop_playback")
+            except (OSError, RuntimeError, ValueError) as error:
+                log.warning("span %s measurement failed: %s", key, error)
+                continue
+        hits = play.executed_pcs | stop.executed_pcs
+        yield key, {
+            "pcs_hit": [f"${pc:04X}" for pc in sorted(hits)],
+            "classification": "code" if hits else "data_or_unreachable",
+            "span_len": None,
+            "pct": None,
+        }
 
 
 @probe("disasm_evidence")
@@ -160,8 +177,7 @@ def disasm_evidence(ctx: ProbeContext) -> None:
     A second pass measures the 7 residual spans (defmon body areas
     cited in annotations.toml) under the full action sequence.
     """
-    # Side-effect import: rebinds smoke_session's ViceContainer to the
-    # headlessvice factory. Must precede the smoke_session import below.
+    # pylint: disable=import-outside-toplevel
     from tools import _headlessvice  # noqa: F401, PLC0415
     from defmon_driver._smoke_support import smoke_session  # noqa: PLC0415
     from defmon_driver.tune_manifest import TUNES  # noqa: PLC0415
@@ -190,60 +206,20 @@ def disasm_evidence(ctx: ProbeContext) -> None:
         cursor_load_tune(d, target_tune)
         state_reset(d)
 
-        cov_disk = Coverage(bm, start=DISK_MENU_BAND[0], end=DISK_MENU_BAND[1])
-        cov_disk.install()
-        try:
-            try:
-                ac = cov_disk.measure(d.open_disk_menu, "open_disk_menu", settle=0.4)
-                out["section_4_disk_menu_subroutines"]["per_action"][
-                    "open_disk_menu"
-                ] = {
-                    "pcs_hit": [f"${pc:04X}" for pc in sorted(ac.executed_pcs)],
-                    "action": None,
-                }
-            except Exception as e:  # noqa: BLE001
-                log.warning("open_disk_menu raised: %s", e)
-            for name, fn in d.all_documented_disk_actions():
-                try:
-                    ac = cov_disk.measure(fn, name, settle=0.4)
-                except Exception as e:  # noqa: BLE001
-                    log.warning("disk action %s raised: %s", name, e)
-                    continue
-                pcs_hit = sorted(ac.executed_pcs)
-                out["section_4_disk_menu_subroutines"]["per_action"][name] = {
-                    "pcs_hit": [f"${pc:04X}" for pc in pcs_hit],
-                    "action": None,
-                }
-                if name not in DISK_MENU_OPENERS:
-                    try:
-                        d.open_disk_menu()
-                    except Exception:  # noqa: BLE001
-                        pass
-        finally:
-            cov_disk.remove()
+        d.ensure_seqed()
+        with Coverage(bm, start=DISK_MENU_BAND[0], end=DISK_MENU_BAND[1]) as cov_disk:
+            out["section_4_disk_menu_subroutines"]["per_action"].update(
+                disk_results(d, cov_disk)
+            )
+        d.ensure_seqed()
 
-        for span_key, start, end_incl in RESIDUAL_SPANS:
-            cov = Coverage(bm, start=start, end=end_incl)
-            cov.install()
-            try:
-                ac = cov.measure(d.play_from_cursor, "play_from_cursor", settle=0.6)
-                ac_stop = cov.measure(d.stop_playback, "stop_playback", settle=0.3)
-                pcs_hit = sorted(ac.executed_pcs | ac_stop.executed_pcs)
-            except Exception as e:  # noqa: BLE001
-                log.warning("span %s measurement failed: %s", span_key, e)
-                pcs_hit = []
-            finally:
-                cov.remove()
-            out["section_2_residual_span_hits"]["per_span"][span_key] = {
-                "pcs_hit": [f"${pc:04X}" for pc in pcs_hit],
-                "classification": _classify_span(pcs_hit, start, end_incl),
-                "span_len": None,
-                "pct": None,
-            }
+        out["section_2_residual_span_hits"]["per_span"].update(
+            residual_hits(d, bm, Coverage)
+        )
 
     out["wall_seconds"] = time.monotonic() - t0
     ctx.out_path.parent.mkdir(parents=True, exist_ok=True)
-    ctx.out_path.write_text(json.dumps(out, indent=2))
+    ctx.out_path.write_text(json.dumps(out, indent=2), encoding="utf-8")
     log.info(
         "wrote %s (actions=%d, spans=%d, wall=%.1fs)",
         ctx.out_path,
@@ -260,6 +236,7 @@ def _resolve_out(name: str, override: str | None) -> Path:
 
 
 def main() -> int:
+    """List available probes or run a selected one."""
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -312,11 +289,8 @@ def main() -> int:
     if workers != args.workers:
         log.warning("clamped workers %d -> %d", args.workers, workers)
 
-    d64_path = Path(args.d64).resolve()
-    if not args.skip_fetch:
-        ensure_withtunes(d64_path)
-    if not d64_path.is_file():
-        log.error("missing .d64: %s", d64_path)
+    d64_path = resolve_disk(args.d64, args.skip_fetch)
+    if d64_path is None:
         return 1
 
     out_path = _resolve_out(args.name, args.out)

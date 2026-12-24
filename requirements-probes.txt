@@ -10,6 +10,6 @@
 # ``ViceContainer.entrypoint`` override the headlessvice wiring uses.
 # See tools/probe.py for usage.
 
-defmon-driver==0.4.0
-vice-driver==0.11.1
+defmon-driver==0.6.0
+vice-driver==0.13.0
 -r requirements-fixtures.txt

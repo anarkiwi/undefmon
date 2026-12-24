@@ -44,7 +44,6 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_D64 = REPO_ROOT / "artefacts" / "defmon-withtunes.d64"
 DEFAULT_OUT = REPO_ROOT / "trace" / "entrypoints.json"
 DEFAULT_PORT = 6502
-SETTLE = 0.4
 
 
 def ensure_withtunes(d64_path: Path) -> None:
@@ -53,21 +52,42 @@ def ensure_withtunes(d64_path: Path) -> None:
         ensure_disk(d64_path, "defmon-withtunes.d64")
 
 
+def resolve_disk(path, skip_fetch):
+    """Resolve the input disk for the probe and sweep commands."""
+    disk = Path(path).resolve()
+    if not skip_fetch:
+        ensure_withtunes(disk)
+    if not disk.is_file():
+        log.error("missing .d64: %s", disk)
+        return None
+    return disk
+
+
 def _per_action(cov, name, fn):
     """Run one action under the Coverage harness; log + skip on failure."""
     try:
-        return cov.measure(fn, name, settle=SETTLE)
-    except (
-        Exception
-    ) as e:  # noqa: BLE001 — best-effort coverage; one bad action shouldn't kill the sweep
+        return cov.measure(fn, name)
+    except (RuntimeError, OSError, ValueError) as e:
         log.warning("action %s raised: %s", name, e)
         return None
 
 
+def disk_actions(driver, coverage):
+    """Measure each action from the disk input loop, excluding menu recovery."""
+    for name, action in driver.all_documented_disk_actions():
+        try:
+            driver.ensure_disk_menu()
+        except (RuntimeError, OSError) as error:
+            log.warning("cannot reach disk menu for %s: %s", name, error)
+            return
+        result = _per_action(coverage, name, action)
+        if result is not None:
+            yield name, result
+
+
 def sweep_tune(d64_path: Path, tune, port: int):
     """Boot one tune, measure coverage over every documented action."""
-    # Side-effect import: rebinds smoke_session's ViceContainer to the
-    # headlessvice factory. Must precede the smoke_session import below.
+    # pylint: disable=import-outside-toplevel
     from tools import _headlessvice  # noqa: F401, PLC0415
     from defmon_driver._smoke_support import smoke_session  # noqa: PLC0415
     from defmon_driver.tune_navigation import (  # noqa: PLC0415
@@ -80,26 +100,16 @@ def sweep_tune(d64_path: Path, tune, port: int):
     with smoke_session(
         d64_path, port=port, prefix=f"sweep-{tune.dir_index}-"
     ) as session:
-        d, bm = session.d, session.bm
+        d = session.d
         cursor_load_tune(d, tune)
-        cov = Coverage(bm)
-        cov.install()
-        try:
+        with Coverage(session.bm) as cov:
             for name, fn in d.all_documented_actions():
                 state_reset(d)
                 ac = _per_action(cov, name, fn)
                 if ac is not None:
                     captured.append(ac)
-            try:
-                d.open_disk_menu()
-                for name, fn in d.all_documented_disk_actions():
-                    ac = _per_action(cov, name, fn)
-                    if ac is not None:
-                        captured.append(ac)
-            except Exception as e:  # noqa: BLE001
-                log.warning("disk-menu actions skipped: %s", e)
-        finally:
-            cov.remove()
+            d.ensure_seqed()
+            captured.extend(result for _, result in disk_actions(d, cov))
     return captured
 
 
@@ -129,6 +139,7 @@ def aggregate_sweep(all_action_covs, tune_count: int) -> dict:
 
 
 def main() -> int:
+    """Aggregate and write coverage for the requested directory entries."""
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument(
         "--d64",
@@ -165,18 +176,16 @@ def main() -> int:
     )
 
     try:
-        from defmon_driver.tune_manifest import TUNES  # noqa: PLC0415
+        # pylint: disable-next=import-outside-toplevel
+        from defmon_driver.tune_manifest import TUNES
     except ImportError:
         log.error(
             "defmon-driver not installed; run `pip install -r requirements-probes.txt`"
         )
         return 1
 
-    d64_path = Path(args.d64).resolve()
-    if not args.skip_fetch:
-        ensure_withtunes(d64_path)
-    if not d64_path.is_file():
-        log.error("missing .d64: %s", d64_path)
+    d64_path = resolve_disk(args.d64, args.skip_fetch)
+    if d64_path is None:
         return 1
 
     selected = (
@@ -200,7 +209,7 @@ def main() -> int:
         t0 = time.monotonic()
         try:
             covs = sweep_tune(d64_path, tune, args.port)
-        except Exception as e:  # noqa: BLE001
+        except (OSError, RuntimeError, ValueError) as e:
             log.exception("tune %s failed: %s", tune.name, e)
             continue
         elapsed = time.monotonic() - t0
@@ -210,7 +219,7 @@ def main() -> int:
     out_obj = aggregate_sweep(all_covs, tune_count=len(selected))
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(out_obj, indent=2))
+    out_path.write_text(json.dumps(out_obj, indent=2), encoding="utf-8")
     log.info(
         "wrote %s (action_count=%d, distinct_pcs=%d, pages=%d)",
         out_path,
