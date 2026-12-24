@@ -1,6 +1,6 @@
 [tool.pylint.main]
 jobs = 0
-init-hook = "import sys; sys.path.insert(0, 'tests')"
+init-hook = "import sys; sys.path[:0] = ['.', 'tests']"
 
 [tool.pylint."messages control"]
 disable = [
