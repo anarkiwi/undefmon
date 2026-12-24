@@ -2,6 +2,7 @@
 
 import json
 from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import get_context
 from pathlib import Path
 
 import numpy as np
@@ -128,7 +129,7 @@ def test_a_tune_and_a_key_scan_reproduce_the_trace():
     image = STATIC_BIN.read_bytes()
     disk = sweep.DEFAULT_D64
     sweep.ensure_disk(disk, disk.name)
-    with ProcessPoolExecutor(max_workers=2) as pool:
+    with ProcessPoolExecutor(2, get_context("spawn")) as pool:
         tune = pool.submit(sweep.sweep_tune, image, disk, 4, ["seqlist"])
         keys = pool.submit(sweep.scan_keys, image, "8580", ["sidtab_page_end"], [])
         sweeps = [tune.result(), keys.result()]
