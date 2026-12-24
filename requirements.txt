@@ -1,4 +1,4 @@
-cloudchaymber==0.17.0
+cloudchaymber==0.18.0
 defmon-driver==0.5.0
 dejennings==0.8.1
 jennings==0.54.0

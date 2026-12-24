@@ -6,11 +6,10 @@ expressions; ``Prose`` names their variables and constants."""
 from __future__ import annotations
 
 import operator
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 
 from cloudchaymber.flow.conditions import Condition, conditions
 
-from tools.re import smc
 from tools.re.decoder import Image
 
 ZERO = ("const", 0)
@@ -37,13 +36,16 @@ _RETURNED = {
 _ALTERNATIVES = 3
 
 
-def tests(image: Image, targets: Mapping[int, dict]) -> dict[int, Condition]:
+def tests(
+    image: Image, targets: Mapping[int, dict], patches: Mapping[int, Collection[int]]
+) -> dict[int, Condition]:
     """``{branch: condition}`` of the branches one instruction sets the flag for.
-    ``targets`` are the catalogued patched transfers."""
+    ``targets`` are the catalogued patched transfers and ``patches`` the stores
+    that name each byte of code."""
     found = conditions(
         image.mem,
         image.instr_at,
-        patched=smc.store_sites(image.mem, image.instr_at),
+        patched=patches,
         jumps={
             pc: [target["addr"] for target in entry["targets"]]
             for pc, entry in targets.items()

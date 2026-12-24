@@ -30,7 +30,8 @@ each documented command executed.
 1. `tools/re/decoder.py`: `dejennings` finds the instructions, starting from the
    named entry points and the trace. Executed code wins over a conflicting decode.
 2. `tools/re/smc.py` finds the instructions the program patches: call targets,
-   branch offsets and opcodes.
+   branch offsets and opcodes, from `cloudchaymber`'s analysis of what the whole
+   program stores over its own code.
 3. `tools/re/callgraph.py`, `branches.py` and `reg_effects.py` derive callers,
    branch conditions and register use. The conditions are `cloudchaymber`'s;
    `branches.py` puts them in words.
