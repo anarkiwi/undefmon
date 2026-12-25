@@ -10,21 +10,13 @@ import pytest
 
 from images import image_of
 from tools import emulator, sweep
-from tools.emulator import Recorder, ram_fetches
+from tools.emulator import Recorder
 
 STATIC_BIN = Path(__file__).resolve().parent.parent / "artefacts" / "defmon-static.bin"
 SLIDE, PAGE_CROSSED = 0x1469, 0xBE6B
 NOP, JSR, JMP, STA = 0xEA, 0x20, 0x4C, 0x8D
 
 HISTORY = np.dtype([("pc", "<u2"), ("mapping", "u1"), ("bytes", "u1", 3)])
-
-
-def test_ram_fetches_follow_the_cpu_port():
-    """ROM and I/O areas count only when the port maps RAM there."""
-    pc = np.array([0x0800, 0xA000, 0xA000, 0xD000, 0xD000, 0xE000, 0xE000])
-    port = np.array([7, 7, 6, 5, 4, 7, 5])
-    expected = [True, False, True, False, True, False, True]
-    assert ram_fetches(pc, port).tolist() == expected
 
 
 def test_recorder_keeps_image_code_and_patched_targets():
@@ -87,8 +79,8 @@ def fixture_booted():
 
 def test_boot_runs_the_cold_start(booted):
     """The recorder sees the image's entry point and its main loop."""
-    driver, recorder, clock = booted
-    clock.sleep(0.1)
+    driver, recorder = booted
+    driver.clock.sleep(0.1)
     executed = set(recorder.take().tolist())
     assert {0x0800, 0x092C} <= executed
     assert driver.screen().contains("VOC0")
@@ -100,24 +92,24 @@ def test_boot_runs_the_cold_start(booted):
 )
 def test_editor_screens(booted, screen, mode, chip):
     """Each screen's commands lead to its mode and leave the parent machine alone."""
-    driver, _, clock = booted
-    parent = clock.monitor
-    with clock.branch(driver):
+    driver, _ = booted
+    parent = driver.bm
+    with emulator.branch(driver):
         for command in sweep.editor_screens(driver)[screen]:
             command()
-        clock.sleep(sweep.SETTLE)
+        driver.clock.sleep(sweep.SETTLE)
         ram = driver.bm.m.ram
         assert (ram[0x7167], ram[0x7171]) == (mode, chip)
-    assert driver.bm is clock.monitor is parent
+    assert driver.bm is parent
 
 
 def test_cursor_edges(booted):
     """The cursor reaches the voice and step each edge names."""
-    driver, _, clock = booted
+    driver, _ = booted
     steps = {"seqed_first_step": 0, "seqed_last_step": sweep.STEPS - 1}
     edges = sweep.cursor_edges(driver)
     for name, last in steps.items():
-        with clock.branch(driver):
+        with emulator.branch(driver):
             for command in edges[name]:
                 command()
             assert driver.bm.m.ram[sweep.STEP_CURSOR] == last

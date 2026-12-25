@@ -1,9 +1,8 @@
 """Run defMON on vagrant-moses' C64 and record the code it executes.
 
 ``session`` boots the static image on a cycle-exact machine with a 1541 and
-yields a ``defmon_driver`` front end for it. The driver waits with its
-monitor's clock; ``EmulatedTime`` is one that runs the machine, so a session's
-result depends only on its inputs.
+yields a ``defmon_driver`` front end for it. The driver's waits run the machine,
+so a session's result depends only on its inputs.
 """
 
 from __future__ import annotations
@@ -18,7 +17,9 @@ from pathlib import Path
 import numpy as np
 from defmon_driver import defmon
 from vagrant_moses import Machine, NativeSid, kernal, memmap, roms
-from vagrant_moses.monitor import EmuMon
+from vagrant_moses.cartridge import chips_at
+from vagrant_moses.machine import ACCESS_CHIPS
+from vagrant_moses.monitor import EmuMon, MachineClock
 
 LOAD_ADDR = 0x0800
 END_ADDR_EXCL = 0xE787
@@ -29,18 +30,8 @@ WARP = 5
 # The 1541's drive-mechanics port and its spindle motor bit.
 MECHANICS_PORT, MOTOR = 0x1C00, 0x04
 DISK_TIMEOUT = 60
-# Cycles between history reads; the monitor's ring holds more instructions than this.
-_CHUNK = 100_000
+_RAM = ACCESS_CHIPS.index("ram")
 _JSR, _JMP = 0x20, 0x4C
-
-
-def ram_fetches(pc: np.ndarray, port: np.ndarray) -> np.ndarray:
-    """Whether each fetch at ``pc`` under CPU port bits ``port`` came from RAM."""
-    return np.select(
-        [pc >= 0xE000, pc >= 0xD000, (pc >= 0xA000) & (pc < 0xC000)],
-        [(port & 2) == 0, (port & 3) == 0, (port & 3) != 3],
-        True,
-    )
 
 
 class Recorder:
@@ -51,11 +42,17 @@ class Recorder:
         self.executed = np.zeros(0x10000, bool)
         self.dispatch: dict[int, set[int]] = defaultdict(set)
 
+    def __call__(self, machine: Machine) -> None:
+        """Record what ``machine`` ran since its history was last read."""
+        self.add(machine.history_array())
+        if machine.jammed:
+            raise RuntimeError(f"CPU jammed at ${machine.mpu.pc:04X}")
+
     def add(self, history: np.ndarray) -> None:
         """Record the instructions of a ``Machine.history_array``."""
         pc = history["pc"].astype(np.int64)
         keep = (pc >= LOAD_ADDR) & (pc < END_ADDR_EXCL)
-        keep &= ram_fetches(pc, history["mapping"] & 7)
+        keep &= chips_at(pc, history["mapping"]) == _RAM
         pc, code = pc[keep], history["bytes"][keep].astype(np.int64)
         self.executed[pc] = True
         jump = np.isin(code[:, 0], (_JSR, _JMP)) & (pc < END_ADDR_EXCL - 2)
@@ -72,54 +69,31 @@ class Recorder:
         return pcs
 
 
-class EmulatedTime:
-    """The clock of a monitor whose waits run its machine."""
+@contextmanager
+def branch(driver: defmon.Defmon) -> Iterator[None]:
+    """Run the body on a copy of ``driver``'s machine, then return to the original."""
+    monitor = driver.bm
+    driver.bm = monitor.clone()
+    try:
+        yield
+    finally:
+        driver.bm = monitor
 
-    def __init__(self, monitor: EmuMon, recorder: Recorder) -> None:
-        self.monitor = monitor
-        self.recorder = recorder
-        monitor.clock = self
 
-    def monotonic(self) -> float:
-        """Driver seconds since power-on."""
-        return self.monitor.m.cycle / memmap.PAL.clock_hz / WARP
-
-    def sleep(self, seconds: float) -> None:
-        """Run the machine for ``seconds`` of driver time."""
-        machine = self.monitor.m
-        end = machine.cycle + max(1, int(seconds * memmap.PAL.clock_hz * WARP))
-        while machine.cycle < end:
-            # pylint: disable-next=protected-access
-            self.monitor._run_to(min(end, machine.cycle + _CHUNK))
-            self.recorder.add(machine.history_array())
-            if machine.jammed:
-                raise RuntimeError(f"CPU jammed at ${machine.mpu.pc:04X}")
-
-    @contextmanager
-    def branch(self, driver: defmon.Defmon) -> Iterator[None]:
-        """Run the body on a copy of the machine, then return to the original."""
-        monitor = self.monitor
-        self.monitor = driver.bm = monitor.clone()
-        self.monitor.clock = self
-        try:
-            yield
-        finally:
-            self.monitor = driver.bm = monitor
-
-    def wait_disk_idle(self) -> None:
-        """Run until the drive's DOS has stopped the motor after its last access."""
-        machine = self.monitor.m
-        end = self.monotonic() + DISK_TIMEOUT
-        while machine.drive_read(DRIVE, MECHANICS_PORT, 1)[0] & MOTOR:
-            if self.monotonic() >= end:
-                raise TimeoutError("the drive did not become idle")
-            self.sleep(0.1)
+def wait_disk_idle(driver: defmon.Defmon) -> None:
+    """Run until the drive's DOS has stopped the motor after its last access."""
+    clock = driver.clock
+    end = clock.monotonic() + DISK_TIMEOUT
+    while driver.bm.m.drive_read(DRIVE, MECHANICS_PORT, 1)[0] & MOTOR:
+        if clock.monotonic() >= end:
+            raise TimeoutError("the drive did not become idle")
+        clock.sleep(0.1)
 
 
 @contextmanager
 def session(
     image: bytes, disk: Path | None = None, sid: str = "6581"
-) -> Iterator[tuple[defmon.Defmon, Recorder, EmulatedTime]]:
+) -> Iterator[tuple[defmon.Defmon, Recorder]]:
     """defMON at its first editor screen, with a scratch copy of ``disk``, if
     any, in drive 8.
 
@@ -131,8 +105,8 @@ def session(
     machine.ram[LOAD_ADDR:END_ADDR_EXCL] = image[LOAD_ADDR:END_ADDR_EXCL]
     machine.ram[CURRENT_DEVICE] = DRIVE
     monitor = EmuMon(machine)
+    monitor.clock = MachineClock(monitor, WARP)
     recorder = Recorder(image)
-    clock = EmulatedTime(monitor, recorder)
     with tempfile.TemporaryDirectory(prefix="defmon-") as workdir:
         if disk is not None:
             copy = Path(workdir) / disk.name
@@ -141,6 +115,7 @@ def session(
         kernal.type_text(machine, f"SYS{LOAD_ADDR}\r")
         monitor.run_until_pc(LOAD_ADDR, 10)
         machine.history_array()
+        monitor.on_run = recorder
         driver = defmon.Defmon(monitor)
         driver.wait_for_screen_text("VOC0", timeout=30)
-        yield driver, recorder, clock
+        yield driver, recorder

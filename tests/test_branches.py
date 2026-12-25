@@ -1,11 +1,9 @@
 """Branch conditions in words, over small programs."""
 
 import pytest
-from cloudchaymber import isa
 
-from images import image_of
-from tools.re import branches, smc
-from tools.re.decoder import Image
+from images import program
+from tools.re import branches, smc, values
 
 ORG = 0x1000
 NAMES = {0x2000: "mode", 0x2001: "count", 0x3000: "helper"}
@@ -13,32 +11,15 @@ ENUMS = {0x2000: {0: "MODE_OFF", 2: "MODE_EDIT"}}
 LDA_MODE = "ad0020"
 
 
-def program(code: str, calls: str = "") -> Image:
-    """The instructions of ``code`` at ``ORG`` and of ``calls`` at $3000."""
-    parts = {ORG: bytes.fromhex(code), 0x3000: bytes.fromhex(calls)}
-    mem = image_of(parts)
-    starts = {}
-    for base, data in parts.items():
-        pc = base
-        while pc < base + len(data):
-            size = isa.length(mem[pc])
-            mode = isa.mode(mem[pc])
-            starts[pc] = (isa.mnemonic(mem[pc]), mode, size)
-            pc += size
-    return Image(mem, starts, set())
+def conditions_of(code: str, calls: str = "", inputs=None):
+    """The conditions of ``code`` at ``ORG`` with ``calls`` at $3000, no transfer of
+    it catalogued, and its image."""
+    image = program({ORG: code, 0x3000: calls})
+    patches = smc.patches(smc.analysis(image.mem, image.instr_at))
+    return branches.tests(values.definitions(image, {}, patches, inputs)), image
 
 
-def conditions_of(image: Image) -> dict:
-    """The conditions of ``image``, no transfer of it catalogued."""
-    found = smc.analysis(image.mem, image.instr_at)
-    return branches.tests(image, {}, smc.patches(found))
-
-
-def prose(inputs=None) -> branches.Prose:
-    """Words over the test names; ``inputs`` are the registers' variables."""
-    return branches.Prose(
-        lambda at: NAMES.get(at, f"${at:04X}"), ENUMS, lambda _: inputs or {}
-    )
+PROSE = branches.Prose(lambda at: NAMES.get(at, f"${at:04X}"), ENUMS)
 
 
 @pytest.mark.parametrize(
@@ -70,41 +51,36 @@ def prose(inputs=None) -> branches.Prose:
 )
 def test_words(code, words):
     """The last branch of the code after ``LDA mode``."""
-    image = program(LDA_MODE + code, "ad0120 38 60")
-    tested = conditions_of(image)
-    branch = max(pc for pc in tested if pc < 0x3000)
-    assert prose().test(tested[branch], branch) == words
+    found, _ = conditions_of(LDA_MODE + code, "ad0120 38 60")
+    assert PROSE.test(found[max(pc for pc in found if pc < 0x3000)]) == words
 
 
 def test_register_inputs_name_the_variable():
     """A register the function is entered with stands for its declared variable."""
-    image = program("c002 f000")
-    condition = conditions_of(image)[ORG + 2]
-    assert prose({"y": 0x2000}).test(condition, ORG + 2) == "mode was MODE_EDIT?"
-    assert prose().test(condition, ORG + 2) == "Y was $02?"
+    found, _ = conditions_of("c002 f000", inputs={ORG: {"y": 0x2000}})
+    assert PROSE.test(found[ORG + 2]) == "mode was MODE_EDIT?"
+    found, _ = conditions_of("c002 f000")
+    assert PROSE.test(found[ORG + 2]) == "Y was $02?"
 
 
 def test_loop_counter_is_its_register():
     """A value the loop steps has no one origin."""
-    image = program("a205 ca d0fd")
-    condition = conditions_of(image)[ORG + 3]
-    assert prose().test(condition, ORG + 3) == "(X − 1) was non-zero?"
+    found, _ = conditions_of("a205 ca d0fd")
+    assert PROSE.test(found[ORG + 3]) == "(X − 1) was non-zero?"
 
 
 def test_patched_immediate_is_a_variable():
     """An operand some store writes is not a constant."""
-    image = program("8d0410 a900 f000")
-    condition = conditions_of(image)[ORG + 5]
-    assert prose().test(condition, ORG + 5) == "$1004 was zero?"
+    found, _ = conditions_of("8d0410 a900 f000")
+    assert PROSE.test(found[ORG + 5]) == "$1004 was zero?"
 
 
 @pytest.mark.parametrize("opcode, first", [("f0", "taken"), ("d0", "fall")])
 def test_cascade(opcode, first):
     """Three comparisons of one variable form a switch."""
     arm = opcode + "10"
-    image = program(f"{LDA_MODE} c901 {arm} c902 {arm} c903 {arm}")
-    tested = conditions_of(image)
-    entry = branches.cascades(tested, prose(), image)[ORG + 3]
+    found, image = conditions_of(f"{LDA_MODE} c901 {arm} c902 {arm} c903 {arm}")
+    entry = branches.cascades(found, PROSE, image)[ORG + 3]
     pcs = [ORG + 5, ORG + 9, ORG + 13]
     ends = {"taken": [pc + 0x12 for pc in pcs], "fall": [pc + 2 for pc in pcs]}
     assert entry["var_addr"] == 0x2000
@@ -124,5 +100,5 @@ def test_cascade(opcode, first):
 )
 def test_no_cascade(code):
     """Two arms, mixed tests or a repeated value do not form a switch."""
-    image = program(LDA_MODE + code)
-    assert not branches.cascades(conditions_of(image), prose(), image)
+    found, image = conditions_of(LDA_MODE + code)
+    assert not branches.cascades(found, PROSE, image)
