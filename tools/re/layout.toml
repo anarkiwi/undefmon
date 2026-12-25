@@ -324,10 +324,10 @@ bands = [
     { start = "$0000", end_excl = "$0002", kind = "sys", text = "CPU on-chip I/O (CPU_DDR, CPU_PORT)" },
     { start = "$0002", end_excl = "$0100", kind = "sys", text = "zero page (system + defMON state vars)" },
     { start = "$0100", end_excl = "$0200", kind = "sys", text = "6502 stack (page 1)" },
-    { start = "$0200", end_excl = "$0400", kind = "sys", text = "KERNAL workspace (TEXT_COLOR at $0286, ...)" },
+    { start = "$0200", end_excl = "$0400", kind = "sys", text = "KERNAL workspace (COLOR at $0286, ...)" },
     { start = "$0400", end_excl = "$0800", kind = "sys", text = "SCREEN_RAM (default video matrix, 4 pages)" },
     { start = "$FF00", end_excl = "$FF01", kind = "sys", text = "high_mem_scratch_ff00 (LOAD dead-store)" },
-    { start = "$FF81", end_excl = "$FFFA", kind = "sys", text = "KERNAL jumptable (KERNAL_CINT ... KERNAL_IOBASE)" },
+    { start = "$FF81", end_excl = "$FFFA", kind = "sys", text = "KERNAL jumptable (CINT ... IOBASE)" },
     { start = "$FFFA", end_excl = "$0000", kind = "sys", text = "hardware vectors (VEC_NMI/RESET/IRQ)" },
 ]
 
@@ -337,7 +337,7 @@ end_excl = "$E000"
 bands = [
     { start = "$D000", end_excl = "$D400", kind = "hw", text = "VIC-II ($D000 sprites/raster/IRQ/colours)" },
     { start = "$D400", end_excl = "$D800", kind = "hw", text = "SID (#1 at $D400, #2 at $D500 in stereo mode)" },
-    { start = "$D800", end_excl = "$DC00", kind = "hw", text = "COLOR_RAM (1000 visible nibbles + pad)" },
+    { start = "$D800", end_excl = "$DC00", kind = "hw", text = "COLOUR_RAM (1000 visible nibbles + pad)" },
     { start = "$DC00", end_excl = "$DD00", kind = "hw", text = "CIA1 (keyboard / joystick / Timer A → IRQ)" },
     { start = "$DD00", end_excl = "$DE00", kind = "hw", text = "CIA2 (VIC bank / serial / Timer A → NMI)" },
     { start = "$DE00", end_excl = "$E000", kind = "hw", text = "expansion port" },

@@ -232,7 +232,7 @@
 //    $0000  ········      2 B  CPU on-chip I/O (CPU_DDR, CPU_PORT)
 //    $0002  ········    254 B  zero page (system + defMON state vars)
 //    $0100  ········    256 B  6502 stack (page 1)
-//    $0200  ········    512 B  KERNAL workspace (TEXT_COLOR at $0286, ...)
+//    $0200  ········    512 B  KERNAL workspace (COLOR at $0286, ...)
 //    $0400  ········      1 K  SCREEN_RAM (default video matrix, 4 pages)
 //    $0800  ████████      4 K  code (first: cold_boot_origin)
 //    $1800  ▒▒▒▒▒▒▒▒    256 B  song_position_arrays_lo
@@ -256,7 +256,7 @@
 //    $E787              5.9 K  — unused —
 //    $FF00  ········      1 B  high_mem_scratch_ff00 (LOAD dead-store)
 //    $FF01              128 B  — unused —
-//    $FF81  ········    121 B  KERNAL jumptable (KERNAL_CINT ... KERNAL_IOBASE)
+//    $FF81  ········    121 B  KERNAL jumptable (CINT ... IOBASE)
 //    $FFFA  ········      6 B  hardware vectors (VEC_NMI/RESET/IRQ)
 //
 //    Legend:  █ code  ▒ data segment  ░ HW overlay  · system / KERNAL
@@ -266,7 +266,7 @@
 //    -----  --------  -------  ------------------------------------------------
 //    $D000  ░░░░░░░░      1 K  VIC-II ($D000 sprites/raster/IRQ/colours)
 //    $D400  ░░░░░░░░      1 K  SID (#1 at $D400, #2 at $D500 in stereo mode)
-//    $D800  ░░░░░░░░      1 K  COLOR_RAM (1000 visible nibbles + pad)
+//    $D800  ░░░░░░░░      1 K  COLOUR_RAM (1000 visible nibbles + pad)
 //    $DC00  ░░░░░░░░    256 B  CIA1 (keyboard / joystick / Timer A → IRQ)
 //    $DD00  ░░░░░░░░    256 B  CIA2 (VIC bank / serial / Timer A → NMI)
 //    $DE00  ░░░░░░░░    512 B  expansion port
@@ -477,8 +477,8 @@ freq_hi:             .byte 0    // +$0F  FREQ hi immediate operand
 .label zp_scratch_96            = $0096
 .label zp_scratch_9e            = $009E
 .label zp_scratch_9f            = $009F
-.label KERNAL_LOAD_END_LO       = $00AE
-.label KERNAL_LOAD_END_HI       = $00AF
+.label EAL                      = $00AE
+.label EAH                      = $00AF
 .label cbm_drive_num            = $00BA
 .label zp_sidtab_row_lo         = $00FB
 .label zp_sidtab_row_hi         = $00FC
@@ -488,13 +488,13 @@ freq_hi:             .byte 0    // +$0F  FREQ hi immediate operand
 .label zp_paint_scratch         = $00FF
 
 // ── STACK + KERNAL VECTORS ($0100-$03FF) ───────────────────────────────
-.label TEXT_COLOR               = $0286
-.label VEC_CINV_LO              = $0314
-.label VEC_CINV_HI              = $0315
-.label VEC_CBINV_LO             = $0316
-.label VEC_CBINV_HI             = $0317
-.label VEC_NMINV_LO             = $0318
-.label VEC_NMINV_HI             = $0319
+.label COLOR                    = $0286
+.label CINV                     = $0314
+.label CINV_HI                  = $0315
+.label CBINV                    = $0316
+.label CBINV_HI                 = $0317
+.label NMINV                    = $0318
+.label NMINV_HI                 = $0319
 
 // ── SCREEN RAM ($0400-$07FF) ───────────────────────────────────────────
 .label screen_ram               = $0400
@@ -504,12 +504,12 @@ freq_hi:             .byte 0    // +$0F  FREQ hi immediate operand
 .label SCREEN_RAM_ROW0_COL38    = $0426
 .label SCREEN_RAM_ROW0_COL39    = $0427
 .label screen_ram_row01         = $0428
-.label SCREEN_RAM_ROW2_COL16    = $0450
+.label screen_ram_row02         = $0450
 .label SCREEN_RAM_ROW2_COL27    = $045B
 .label screen_ram_row03         = $0478
 .label screen_ram_row04         = $04A0
 .label screen_ram_row05         = $04C8
-.label KERNAL_KEYBUF_SCRATCH    = $04F0
+.label screen_ram_row06         = $04F0
 .label SCREEN_RAM_P2            = $0500
 .label screen_ram_row07         = $0518
 .label screen_ram_row08         = $0540
@@ -1371,30 +1371,30 @@ freq_hi:             .byte 0    // +$0F  FREQ hi immediate operand
 .label save_prep_state_cfd1     = $CFD1
 
 // ── C64 SFRs (VIC / SID / CIA) + RAM-UNDER-IO LOAD/SAVE CODEC ($D000-$DFFF) ─
-.label VIC_SP0_Y                = $D001
-.label VIC_SP1_X                = $D002
-.label VIC_SP2_Y                = $D005
-.label VIC_SP3_Y                = $D007
-.label VIC_SP4_Y                = $D009
-.label VIC_SP5_Y                = $D00B
-.label VIC_SP6_Y                = $D00D
-.label VIC_SP7_Y                = $D00F
-.label VIC_CR1                  = $D011
+.label VIC_SP0Y                 = $D001
+.label VIC_SP1X                 = $D002
+.label VIC_SP2Y                 = $D005
+.label VIC_SP3Y                 = $D007
+.label VIC_SP4Y                 = $D009
+.label VIC_SP5Y                 = $D00B
+.label VIC_SP6Y                 = $D00D
+.label VIC_SP7Y                 = $D00F
+.label VIC_SCROLY               = $D011
 .label VIC_RASTER               = $D012
-.label VIC_LP_Y                 = $D014
-.label VIC_CR2                  = $D016
-.label VIC_SPRITE_Y_EXPAND      = $D017
-.label VIC_IRQ_MASK             = $D01A
-.label VIC_SPRITE_MC            = $D01C
-.label VIC_SPRITE_SS_COLL       = $D01E
-.label VIC_BORDER               = $D020
-.label VIC_BG2                  = $D023
-.label VIC_SPRITE_MC0           = $D025
-.label VIC_SP0_COL              = $D027
-.label VIC_SP2_COL              = $D029
-.label VIC_SP3_COL              = $D02A
-.label VIC_SP6_COL              = $D02D
-.label VIC_SP7_COL              = $D02E
+.label VIC_LPENY                = $D014
+.label VIC_SCROLX               = $D016
+.label VIC_YXPAND               = $D017
+.label VIC_IRQMSK               = $D01A
+.label VIC_SPMC                 = $D01C
+.label VIC_SPSPCL               = $D01E
+.label VIC_EXTCOL               = $D020
+.label VIC_BGCOL2               = $D023
+.label VIC_SPMC0                = $D025
+.label VIC_SP0COL               = $D027
+.label VIC_SP2COL               = $D029
+.label VIC_SP3COL               = $D02A
+.label VIC_SP6COL               = $D02D
+.label VIC_SP7COL               = $D02E
 .label decoder_main_state_d11c  = $D11C
 .label pat_num_occupancy_table  = $D307
 //   notes: Indexed by X = pat-num; each byte is bumped or cleared by the decoder to track which pat-nums were assigned a base address.
@@ -1404,35 +1404,35 @@ freq_hi:             .byte 0    // +$0F  FREQ hi immediate operand
 .label pat_num_occupancy_d30b   = $D30B
 .label save_encoder_pad_byte    = $D364
 //   notes: Boundary marker; no executable function.
-.label SID_V1_FREQ_HI           = $D401
-.label SID_V1_PW_LO             = $D402
-.label SID_V1_CTRL              = $D404
-.label SID_V1_AD                = $D405
-.label SID_V2_FREQ_HI           = $D408
-.label SID_V2_PW_HI             = $D40A
-.label SID_V2_AD                = $D40C
-.label SID_V2_SR                = $D40D
-.label SID_V3_PW_HI             = $D411
-.label SID_V3_CTRL              = $D412
-.label SID_V3_SR                = $D414
+.label SID_V_FREQ_HI0           = $D401
+.label SID_V_PW_LO0             = $D402
+.label SID_V_CTRL0              = $D404
+.label SID_V_AD0                = $D405
+.label SID_V_FREQ_HI1           = $D408
+.label SID_V_PW_HI1             = $D40A
+.label SID_V_AD1                = $D40C
+.label SID_V_SR1                = $D40D
+.label SID_V_PW_HI2             = $D411
+.label SID_V_CTRL2              = $D412
+.label SID_V_SR2                = $D414
 .label SID_FC_HI                = $D416
-.label SID_VOL_FILTER           = $D418
+.label SID_MODE_VOL             = $D418
 .label SID_OSC3                 = $D41B
 .label SID_ENV3                 = $D41C
 .label sid2_base_default        = $D500
-.label SID2_V1_FREQ_HI          = $D501
-.label SID2_V1_PW_HI            = $D503
+.label SID2_V_FREQ_HI0          = $D501
+.label SID2_V_PW_HI0            = $D503
 .label sid2_alias_d504          = $D504
-.label SID2_V1_SR               = $D506
-.label SID2_V2_PW_LO            = $D509
-.label SID2_V2_PW_HI            = $D50A
-.label SID2_V2_AD               = $D50C
+.label SID2_V_SR0               = $D506
+.label SID2_V_PW_LO1            = $D509
+.label SID2_V_PW_HI1            = $D50A
+.label SID2_V_AD1               = $D50C
 .label sid2_alias_d50e          = $D50E
-.label SID2_V3_PW_LO            = $D510
-.label SID2_V3_PW_HI            = $D511
-.label SID2_V3_AD               = $D513
-.label SID2_V3_SR               = $D514
-.label SID2_FILTER_RES          = $D517
+.label SID2_V_PW_LO2            = $D510
+.label SID2_V_PW_HI2            = $D511
+.label SID2_V_AD2               = $D513
+.label SID2_V_SR2               = $D514
+.label SID2_RES_FILT            = $D517
 .label sid2_master_volume       = $D518
 .label decoder_xy_smc_pair      = $D51C
 //   notes: Patched by adjacent self-mod stores to redirect the indexed loads to a different base.
@@ -1454,7 +1454,7 @@ freq_hi:             .byte 0    // +$0F  FREQ hi immediate operand
 .label load_decoder_noop_tail_return = $D783
 .label psid_export_template     = $D7F8
 //   notes: Copied to the output file's leading 124 bytes and patched with the tune-specific song count, init/play addresses, and metadata.
-.label COLOR_RAM                = $D800
+.label COLOUR_RAM               = $D800
 .label color_ram_row01          = $D828
 .label color_ram_row02          = $D850
 .label color_ram_row03          = $D878
@@ -1462,7 +1462,7 @@ freq_hi:             .byte 0    // +$0F  FREQ hi immediate operand
 .label color_ram_row05          = $D8C8
 .label color_ram_row06          = $D8F0
 .label load_decoder_tail_jump   = $D8FC
-//   notes: The preceding bytes raster-sync (psid_export_template compare VIC_RASTER / bne), arm CIA-2 Timer-A as the NMI source (write CIA2_TA_HI = hi, write CIA2_CRA = $11 (start, one-shot), write CIA2_ICR = $81 (enable Timer-A interrupt)), clear pending CIA1+CIA2 interrupts (bit-test CIA1_ICR / bit-test CIA2_ICR), IRQ-on, then jump post_load_startup to hand off to the editor's post_load_startup.
+//   notes: The preceding bytes raster-sync (psid_export_template compare VIC_RASTER / bne), arm CIA-2 Timer-A as the NMI source (write CIA2_TAHI = hi, write CIA2_CRA = $11 (start, one-shot), write CIA2_ICR = $81 (enable Timer-A interrupt)), clear pending CIA1+CIA2 interrupts (bit-test CIA1_ICR / bit-test CIA2_ICR), IRQ-on, then jump post_load_startup to hand off to the editor's post_load_startup.
 .label color_ram_row07          = $D918
 .label color_ram_row08          = $D940
 .label color_ram_row09          = $D968
@@ -1486,14 +1486,14 @@ freq_hi:             .byte 0    // +$0F  FREQ hi immediate operand
 .label CIA1_PRB                 = $DC01
 .label CIA1_DDRA                = $DC02
 .label CIA1_DDRB                = $DC03
-.label CIA1_TA_LO               = $DC04
-.label CIA1_TA_HI               = $DC05
-.label CIA1_TB_LO               = $DC06
-.label CIA1_TB_HI               = $DC07
-.label CIA1_TOD_TS              = $DC08
-.label CIA1_TOD_SEC             = $DC09
-.label CIA1_TOD_MIN             = $DC0A
-.label CIA1_TOD_HR              = $DC0B
+.label CIA1_TALO                = $DC04
+.label CIA1_TAHI                = $DC05
+.label CIA1_TBLO                = $DC06
+.label CIA1_TBHI                = $DC07
+.label CIA1_TOD10               = $DC08
+.label CIA1_TODSEC              = $DC09
+.label CIA1_TODMIN              = $DC0A
+.label CIA1_TODHR               = $DC0B
 .label CIA1_SDR                 = $DC0C
 .label CIA1_ICR                 = $DC0D
 .label CIA1_CRA                 = $DC0E
@@ -1506,14 +1506,14 @@ freq_hi:             .byte 0    // +$0F  FREQ hi immediate operand
 //     System address (CIA2 SFR), but called out because defMON's use is specifically the ScannerBoy sync protocol, not the more common joystick read.
 .label CIA2_DDRA                = $DD02
 .label CIA2_DDRB                = $DD03
-.label CIA2_TA_LO               = $DD04
-.label CIA2_TA_HI               = $DD05
-.label CIA2_TB_LO               = $DD06
-.label CIA2_TB_HI               = $DD07
-.label CIA2_TOD_TS              = $DD08
-.label CIA2_TOD_SEC             = $DD09
-.label CIA2_TOD_MIN             = $DD0A
-.label CIA2_TOD_HR              = $DD0B
+.label CIA2_TALO                = $DD04
+.label CIA2_TAHI                = $DD05
+.label CIA2_TBLO                = $DD06
+.label CIA2_TBHI                = $DD07
+.label CIA2_TOD10               = $DD08
+.label CIA2_TODSEC              = $DD09
+.label CIA2_TODMIN              = $DD0A
+.label CIA2_TODHR               = $DD0B
 .label CIA2_SDR                 = $DD0C
 .label CIA2_ICR                 = $DD0D
 .label CIA2_CRA                 = $DD0E
@@ -1538,58 +1538,58 @@ freq_hi:             .byte 0    // +$0F  FREQ hi immediate operand
 //       - LDA pat_base_hi,X / STA selfmod_smc_entry_e50a.
 //       - LDY #$7F.
 //       - copy loop:
-//           LDA VEC_IRQ_HI,Y / STA ($FD),Y / DEY / CPY #$FF / BNE.
+//           LDA CPU_IRQ_VECTOR_HI,Y / STA ($FD),Y / DEY / CPY #$FF / BNE.
 //
 //     i.e. copies 128 bytes (a full pattern bank slot) from a self-modified source addr to ($FD).
 
 // ── KERNAL JUMPTABLE ($FF00-$FFFF) ─────────────────────────────────────
 .label high_mem_scratch_ff00    = $FF00
 //   notes: Almost certainly a leftover stub from an earlier defMON revision; either the writes were meant to land in three separate slots (an INY went missing) or the entire three-store sequence was meant to be replaced by SMC-patched operand bytes that never got wired up.
-.label KERNAL_CINT              = $FF81
-.label KERNAL_IOINIT            = $FF84
-.label KERNAL_RAMTAS            = $FF87
-.label KERNAL_RESTOR            = $FF8A
-.label KERNAL_VECTOR            = $FF8D
-.label KERNAL_SETMSG            = $FF90
-.label KERNAL_LSTNSA            = $FF93
-.label KERNAL_TALKSA            = $FF96
-.label KERNAL_MEMTOP            = $FF99
-.label KERNAL_MEMBOT            = $FF9C
-.label KERNAL_SCNKEY            = $FF9F
-.label KERNAL_SETTMO            = $FFA2
-.label KERNAL_IECIN             = $FFA5
-.label KERNAL_IECOUT            = $FFA8
-.label KERNAL_UNTLK             = $FFAB
-.label KERNAL_UNLSN             = $FFAE
-.label KERNAL_LISTEN            = $FFB1
-.label KERNAL_TALK              = $FFB4
-.label KERNAL_READST            = $FFB7
-.label KERNAL_SETLFS            = $FFBA
-.label KERNAL_SETNAM            = $FFBD
-.label KERNAL_OPEN              = $FFC0
-.label KERNAL_CLOSE             = $FFC3
-.label KERNAL_CHKIN             = $FFC6
-.label KERNAL_CHKOUT            = $FFC9
-.label KERNAL_CLRCHN            = $FFCC
-.label KERNAL_CHRIN             = $FFCF
-.label KERNAL_CHROUT            = $FFD2
-.label KERNAL_LOAD              = $FFD5
-.label KERNAL_SAVE              = $FFD8
-.label KERNAL_SETTIM            = $FFDB
-.label KERNAL_RDTIM             = $FFDE
-.label KERNAL_STOP              = $FFE1
-.label KERNAL_GETIN             = $FFE4
-.label KERNAL_CLALL             = $FFE7
-.label KERNAL_UDTIM             = $FFEA
-.label KERNAL_SCREEN            = $FFED
-.label KERNAL_PLOT              = $FFF0
-.label KERNAL_IOBASE            = $FFF3
-.label VEC_NMI_LO               = $FFFA
-.label VEC_NMI_HI               = $FFFB
-.label VEC_RESET_LO             = $FFFC
-.label VEC_RESET_HI             = $FFFD
-.label VEC_IRQ_LO               = $FFFE
-.label VEC_IRQ_HI               = $FFFF
+.label CINT                     = $FF81
+.label IOINIT                   = $FF84
+.label RAMTAS                   = $FF87
+.label RESTOR                   = $FF8A
+.label VECTOR                   = $FF8D
+.label SETMSG                   = $FF90
+.label SECOND                   = $FF93
+.label TKSA                     = $FF96
+.label MEMTOP                   = $FF99
+.label MEMBOT                   = $FF9C
+.label SCNKEY                   = $FF9F
+.label SETTMO                   = $FFA2
+.label ACPTR                    = $FFA5
+.label CIOUT                    = $FFA8
+.label UNTLK                    = $FFAB
+.label UNLSN                    = $FFAE
+.label LISTEN                   = $FFB1
+.label TALK                     = $FFB4
+.label READST                   = $FFB7
+.label SETLFS                   = $FFBA
+.label SETNAM                   = $FFBD
+.label OPEN                     = $FFC0
+.label CLOSE                    = $FFC3
+.label CHKIN                    = $FFC6
+.label CHKOUT                   = $FFC9
+.label CLRCHN                   = $FFCC
+.label CHRIN                    = $FFCF
+.label CHROUT                   = $FFD2
+.label LOAD                     = $FFD5
+.label SAVE                     = $FFD8
+.label SETTIM                   = $FFDB
+.label RDTIM                    = $FFDE
+.label STOP                     = $FFE1
+.label GETIN                    = $FFE4
+.label CLALL                    = $FFE7
+.label UDTIM                    = $FFEA
+.label SCREEN                   = $FFED
+.label PLOT                     = $FFF0
+.label IOBASE                   = $FFF3
+.label CPU_NMI_VECTOR           = $FFFA
+.label CPU_NMI_VECTOR_HI        = $FFFB
+.label CPU_RESET_VECTOR         = $FFFC
+.label CPU_RESET_VECTOR_HI      = $FFFD
+.label CPU_IRQ_VECTOR           = $FFFE
+.label CPU_IRQ_VECTOR_HI        = $FFFF
 
         *=$0800
 
@@ -1608,9 +1608,9 @@ cold_boot_origin: {
                            sei    // $0803
                            jsr  vic_cia_quiesce    // $0804
                            lda  #$8E    // $0807
-                           jsr  KERNAL_CHROUT    // $0809
+                           jsr  CHROUT    // $0809
                            lda  #$9B    // $080C  ; ← cold_boot_prelude_midbyte
-                           sta  VIC_CR1    // $080E  ; VIC_CR1 := RST8, ECM off, text, DEN, 25 rows, yscroll=3
+                           sta  VIC_SCROLY    // $080E  ; VIC_SCROLY := RST8, ECM off, text, DEN, 25 rows, yscroll=3
                            lda  #$FF    // $0811
                            sta  CIA2_DDRB    // $0813
                            jsr  stop_playback    // $0816
@@ -1683,8 +1683,8 @@ l_1:                       sta  cursor_state_cluster,x    // $0832
                            sta  digit_phase    // $088D
                            lda  #$00    // $0890
                            jsr  border_set_a    // $0892
-                           sta  VIC_BORDER    // $0895
-                           sta  VIC_SP2_X.VIC_BG0    // $0898
+                           sta  VIC_EXTCOL    // $0895
+                           sta  VIC_SP2X.VIC_BGCOL0    // $0898
                            jsr  vic_sprite_init    // $089B
                            ldx  #$F2    // $089E
                            ldy  #$0F    // $08A0
@@ -1708,7 +1708,7 @@ l_1:                       sta  cursor_state_cluster,x    // $0832
 //   work run.
 //
 //   Once unblocked, the body does (in order):
-//    - border-colour + super-cmd repaint (VIC_BORDER := ui_mode_range_bound;
+//    - border-colour + super-cmd repaint (VIC_EXTCOL := ui_mode_range_bound;
 //      statusline_tick; green-border tint when super_cmd_extra is set);
 //    - frame-timer ratchet (increments ui_mode_range_bound, ANDs $0F;
 //      when the bottom 4 bits land on 0 or 4, bumps the sub-frame counter);
@@ -1738,7 +1738,7 @@ editor_frame_barrier: {
                            lda  #$00    // $08AA  ; ← editor_busy_wait_counter
                            beq  editor_frame_barrier    // $08AC  editor_busy_wait_counter was zero?
                            lda  border_color_state_a    // $08AE
-                           sta  VIC_BORDER    // $08B1
+                           sta  VIC_EXTCOL    // $08B1
                            jsr  statusline_tick    // $08B4
                            lda  super_cmd_extra    // $08B7
                            beq  l_1    // $08BA  super_cmd_extra was zero?
@@ -1996,7 +1996,7 @@ main_loop_close: {
 //   callers:             cold_boot_origin (cold-boot entry, 3rd instruction); save_ui_entry (disk_menu open paint)
 //   registers clobbered: A
 //
-//   Mask CIA1/CIA2 IRQs, clear sprite-enable + raster-IRQ bookkeeping, point break/IRQ vectors (VEC_CBINV_LO-VEC_NMINV_HI) at cold_boot_origin (cold-boot entry), set $01=#$37 (default banking, KERNAL ROM in).
+//   Mask CIA1/CIA2 IRQs, clear sprite-enable + raster-IRQ bookkeeping, point break/IRQ vectors (CBINV-NMINV_HI) at cold_boot_origin (cold-boot entry), set $01=#$37 (default banking, KERNAL ROM in).
 //
 //   Defensive 'silence everything' helper run before any code that wants
 //   clean control of the CPU. The cold-boot caller uses it to escape any
@@ -2006,10 +2006,10 @@ main_loop_close: {
 //
 //   Internal label (NOT a separate entry):
 //    vic_cia_quiesce_body  fall-through after the IRQ mask: writes $7F to
-//    both CIA ICRs, zeros VIC_IRQ_MASK, patches IRQ/BRK vectors
+//    both CIA ICRs, zeros VIC_IRQMSK, patches IRQ/BRK vectors
 //    (BRK → CPU_DDR, IRQ → cold_boot_origin), zeros sprite-enable
-//    VIC_SPRITE_ENABLE, ORs $08 into VIC_CR1 (text mode +
-//    screen-on bit), ACKs pending IRQs (ASL VIC_IRQ_STATUS; BIT
+//    VIC_SPENA, ORs $08 into VIC_SCROLY (text mode +
+//    screen-on bit), ACKs pending IRQs (ASL VIC_VICIRQ; BIT
 //    CIA1_ICR/CIA2_ICR), then `LDA #$37; STA $01` (KERNAL banking).
 //
 //   defMON has no BASIC stub; cold start lands directly at
@@ -2033,19 +2033,19 @@ vic_cia_quiesce_body: {
                            sta  CIA1_ICR    // $0A42  ; CIA1_ICR := disable TA/TB/TOD/SP/FLAG
                            sta  CIA2_ICR    // $0A45  ; CIA2_ICR := disable TA/TB/TOD/SP/FLAG
                            lda  #$00    // $0A48
-                           sta  VIC_IRQ_MASK    // $0A4A  ; VIC_IRQ_MASK := enable none
+                           sta  VIC_IRQMSK    // $0A4A  ; VIC_IRQMSK := enable none
                            lda  #$00    // $0A4D
-                           sta  VEC_NMINV_LO    // $0A4F
-                           sta  VEC_CBINV_LO    // $0A52
+                           sta  NMINV    // $0A4F
+                           sta  CBINV    // $0A52
                            lda  #$08    // $0A55
-                           sta  VEC_NMINV_HI    // $0A57
-                           sta  VEC_CBINV_HI    // $0A5A
+                           sta  NMINV_HI    // $0A57
+                           sta  CBINV_HI    // $0A5A
                            lda  #$00    // $0A5D
-                           sta  VIC_SP2_X.VIC_SPRITE_ENABLE    // $0A5F  ; VIC_SPRITE_ENABLE := sprites on: none
-                           lda  VIC_CR1    // $0A62
+                           sta  VIC_SP2X.VIC_SPENA    // $0A5F  ; VIC_SPENA := sprites on: none
+                           lda  VIC_SCROLY    // $0A62
                            ora  #$08    // $0A65
-                           sta  VIC_CR1    // $0A67
-                           asl  VIC_SP2_X.VIC_IRQ_STATUS    // $0A6A
+                           sta  VIC_SCROLY    // $0A67
+                           asl  VIC_SP2X.VIC_VICIRQ    // $0A6A
                            bit  CIA1_ICR    // $0A6D
                            bit  CIA2_ICR    // $0A70
                            lda  #$37    // $0A73
@@ -2071,18 +2071,18 @@ irq_banking_setup: {
                            lda  #$35    // $0A80
                            sta  CPU_PORT    // $0A82
                            lda  #$ED    // $0A84
-                           sta  VEC_NMI_LO    // $0A86
+                           sta  CPU_NMI_VECTOR    // $0A86
                            lda  #$0A    // $0A89
-                           sta  VEC_NMI_HI    // $0A8B
+                           sta  CPU_NMI_VECTOR_HI    // $0A8B
                            lda  #$8B    // $0A8E
-                           sta  VEC_IRQ_LO    // $0A90
+                           sta  CPU_IRQ_VECTOR    // $0A90
                            lda  #$0B    // $0A93
-                           sta  VEC_IRQ_HI    // $0A95
+                           sta  CPU_IRQ_VECTOR_HI    // $0A95
                            lda  cia2_timer_lo    // $0A98
-                           sta  CIA2_TA_LO    // $0A9B
+                           sta  CIA2_TALO    // $0A9B
                            lda  cia2_timer_hi    // $0A9E
-                           sta  CIA2_TA_HI    // $0AA1
-                           asl  VIC_SP2_X.VIC_IRQ_STATUS    // $0AA4
+                           sta  CIA2_TAHI    // $0AA1
+                           asl  VIC_SP2X.VIC_VICIRQ    // $0AA4
                            bit  CIA1_ICR    // $0AA7
                            bit  CIA2_ICR    // $0AAA
                            jsr  raster_wait    // $0AAD
@@ -2094,10 +2094,10 @@ l_1:                       cmp  VIC_RASTER    // $0AB2
                            lda  #$81    // $0ABC
                            sta  CIA2_ICR    // $0ABE  ; CIA2_ICR := enable TA
                            lda  #$01    // $0AC1
-                           sta  VIC_IRQ_MASK    // $0AC3  ; VIC_IRQ_MASK := enable raster
-                           lda  VIC_CR1    // $0AC6
+                           sta  VIC_IRQMSK    // $0AC3  ; VIC_IRQMSK := enable raster
+                           lda  VIC_SCROLY    // $0AC6
                            and  #$7F    // $0AC9
-                           sta  VIC_CR1    // $0ACB
+                           sta  VIC_SCROLY    // $0ACB
                            lda  #$FB    // $0ACE
 }
 
@@ -2183,7 +2183,7 @@ l_1:                       lda  #$00    // $0AE3  ; ← (SMC operand at $0AE4, n
 //   Internal labels (sub-labels of nmi_irq_entry):
 //    boot_init_band exit tail: BIT CIA2_ICR (clear CIA2 IRQ flag), restore regs,
 //    RTI via nmi_sid2_silence_cont (the $40 byte that ends the exit fragment).
-//    nmi_irq_entry playing branch: red border (VIC_BORDER=$02), then JSR player_sound_update,
+//    nmi_irq_entry playing branch: red border (VIC_EXTCOL=$02), then JSR player_sound_update,
 //    optional sid2_subframe_forced_variant, JMP nmi_post_player_tail.
 //    nmi_irq_entry alt path (when playback_state self-modify counter hits a phase) —
 //    decides whether this NMI handles a sub-frame or a full
@@ -2202,14 +2202,14 @@ nmi_irq_entry: {
                            lda  #$00    // $0AF6  ; ← playback_state
                            beq  nmi_sid2_silence_count    // $0AF8  playback_state was PLAYBACK_OFF?
                            lda  #$02    // $0AFA  ; ← nmi_playback_gate_smc
-                           sta  VIC_BORDER    // $0AFC
+                           sta  VIC_EXTCOL    // $0AFC
                            lda  sub_frame_phase    // $0AFF
                            beq  l_2    // $0B02  sub_frame_phase was zero?
                            jsr  player_sound_update    // $0B04
                            lda  stereo_enable    // $0B07
                            beq  l_1    // $0B0A  stereo_enable was STEREO_OFF?
                            lda  #$0B    // $0B0C
-                           sta  VIC_BORDER    // $0B0E
+                           sta  VIC_EXTCOL    // $0B0E
                            jsr  sid2_subframe_forced_variant    // $0B11
 l_1:                       jmp  nmi_post_player_tail    // $0B14
 l_2:                       lda  #$00    // $0B17  ; ← sid2_stereo_sync_byte
@@ -2238,7 +2238,7 @@ nmi_subframe_call_site: {
                            lda  stereo_enable    // $0B36
                            beq  l_1    // $0B39  stereo_enable was STEREO_OFF?
                            lda  playback_state + $16    // $0B3B
-                           sta  VIC_BORDER    // $0B3E
+                           sta  VIC_EXTCOL    // $0B3E
                            jsr  sid2_subframe_entry    // $0B41
 l_1:                       lda  #$04    // $0B44
                            sta  CIA2_PRB    // $0B46
@@ -2256,9 +2256,9 @@ l_1:                       lda  #$04    // $0B44
 //
 //   Reached from nmi_irq_entry jump and nmi_subframe_call_site beq.
 nmi_post_player_tail: {
-//     read ui_mode_range_bound → write VIC_BORDER (restore border).
+//     read ui_mode_range_bound → write VIC_EXTCOL (restore border).
                            lda  border_color_state_a    // $0B50
-                           sta  VIC_BORDER    // $0B53
+                           sta  VIC_EXTCOL    // $0B53
 //     read sub_frame_phase / A+=SUB_FRAME_1X (advance arranger ratchet) / compare sub_frame_count → write sub_frame_phase (wrap to 0 at target).
                            lda  sub_frame_phase    // $0B56
                            clc    // $0B59
@@ -2304,7 +2304,7 @@ raster_irq_entry: {
                            lda  #$00    // $0B9A  ; ← (SMC operand at $0B9B, no name)
                            ldx  #$00    // $0B9C  ; ← (SMC operand at $0B9D, no name)
                            ldy  #$00    // $0B9E  ; ← (SMC operand at $0B9F, no name)
-                           asl  VIC_SP2_X.VIC_IRQ_STATUS    // $0BA0
+                           asl  VIC_SP2X.VIC_VICIRQ    // $0BA0
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -2336,7 +2336,7 @@ boot_init_band_end: {
 //   that target.
 //
 //   $01 = #$30 banks out KERNAL ROM + BASIC ROM + I/O simultaneously,
-//   making RAM at paint_page_smc_af_aa_c8-harness_coverage_end / ram_under_io-ram_under_io_end / seqLIST_status_painter-VEC_IRQ_HI visible. defMON
+//   making RAM at paint_page_smc_af_aa_c8-harness_coverage_end / ram_under_io-ram_under_io_end / seqLIST_status_painter-CPU_IRQ_VECTOR_HI visible. defMON
 //   uses this to access its post-LOAD decoder code that lives in
 //   RAM-under-I/O at the RAM-with-I/O decoder band (decoder_block_helper / secondary_song_position_transform / secondary_pat_base_init / secondary_pattern_marker etc.).
 jsr_with_ram_helper: {
@@ -2562,7 +2562,7 @@ super_cmd_load_fallthrough: {
 //   outputs:             X = slot index ($00 / $01 / $02)
 //   registers clobbered: X
 //
-//   A=UI_MODE_SEQED → X=$00, A=UI_MODE_SEQLIST → X=UI_MODE_SEQED, A=UI_MODE_SIDTAB → X=UI_MODE_SEQLIST. Used by super_cmd_state_save/super_cmd_state_load super-cmd save/restore. If A is none of those three, falls through to the infinite panic loop at panic_color_loop (increment VIC_BORDER / jump panic_color_loop — flashes border forever); the function relies on a should-never-happen contract that A is one of those three. ui_mode = UI_MODE_DISK (secondary-disk) is NEVER routed through here — mode_transition_wrapper's three-arm cascade ($BC2 / $BDE / $BF5) only feeds UI_MODE_SEQED/UI_MODE_SEQLIST/UI_MODE_SIDTAB into super_cmd_state_save/super_cmd_state_load.
+//   A=UI_MODE_SEQED → X=$00, A=UI_MODE_SEQLIST → X=UI_MODE_SEQED, A=UI_MODE_SIDTAB → X=UI_MODE_SEQLIST. Used by super_cmd_state_save/super_cmd_state_load super-cmd save/restore. If A is none of those three, falls through to the infinite panic loop at panic_color_loop (increment VIC_EXTCOL / jump panic_color_loop — flashes border forever); the function relies on a should-never-happen contract that A is one of those three. ui_mode = UI_MODE_DISK (secondary-disk) is NEVER routed through here — mode_transition_wrapper's three-arm cascade ($BC2 / $BDE / $BF5) only feeds UI_MODE_SEQED/UI_MODE_SEQLIST/UI_MODE_SIDTAB into super_cmd_state_save/super_cmd_state_load.
 ui_mode_to_slot_idx: {
                            cmp  #$01    // $0C61
                            bne  l_1    // $0C63  A was not $01?
@@ -2581,7 +2581,7 @@ l_2:                       cmp  #$04    // $0C6F
 // ──────────────────────────────────────────────────────────────────────
 // $0C76  panic_color_loop
 // ──────────────────────────────────────────────────────────────────────
-// Panic loop: increment VIC_BORDER; jump panic_color_loop.
+// Panic loop: increment VIC_EXTCOL; jump panic_color_loop.
 //
 //   callers:             2 code sites: $0C71, $0C79
 //   inputs:              (none — terminal loop)
@@ -2589,7 +2589,7 @@ l_2:                       cmp  #$04    // $0C6F
 //
 //   Reached only via ui_mode_to_slot_idx fall-through when ui_mode is not UI_MODE_SEQED / UI_MODE_SEQLIST / UI_MODE_SIDTAB — a should-never-happen panic. Three border-color INCs per iteration produce a fast colour-cycle on screen until reset. Only reference is the panic_color_loop JMP panic_color_loop self-jump — no external entry points. The cold-boot path always passes A=UI_MODE_SEQED through ui_mode_to_slot_idx's first arm, so this panic is unreachable from a clean boot.
 panic_color_loop: {
-                           inc  VIC_BORDER    // $0C76
+                           inc  VIC_EXTCOL    // $0C76
                            jmp  panic_color_loop    // $0C79
         .byte $60    // $0C7C
         .fill 18, $00    // $0C7D-$0C8E
@@ -2602,10 +2602,10 @@ panic_color_loop: {
 //
 //   callers:             save_ui_entry (disk-menu screen init, after stop_playback); global_pre_dispatch_statusline_epilogue, supercmd_cbm_shift_fallthrough, supercmd_cbm_shift_fallthrough (3 super-cmd handlers in the CTRL+R super-cmd band — speed-change + tune-init paths that also silence the voices first).
 //   inputs:              stereo_enable = stereo_enable (controls SID#2 mirror)
-//   outputs:             SID_V1_FREQ_LO-SID_FILTER_RES (and sid2_base_default-save_encoder_jp_chain_walker if stereo) = 0 except SID_VOL_FILTER=$0F, save_encoder_jp_chain_walker=$0F if stereo, SID_V1_CTRL/B/2=$08 voice-CTRL test-bit, save_encoder_jp_chain_walker/B/2=$08 if stereo.
+//   outputs:             SID_V_FREQ_LO0-SID_RES_FILT (and sid2_base_default-save_encoder_jp_chain_walker if stereo) = 0 except SID_MODE_VOL=$0F, save_encoder_jp_chain_walker=$0F if stereo, SID_V_CTRL0/B/2=$08 voice-CTRL test-bit, save_encoder_jp_chain_walker/B/2=$08 if stereo.
 //   registers clobbered: A, X, Y
 //
-//   Set master volume to $0F (full open), zero all 24 SID#1 registers SID_V1_FREQ_LO-SID_FILTER_RES (descending X=$11..STEREO_OFF, also writing to SID#2 sid2_base_default,X when stereo_enable stereo flag is set), then raise the TEST bit ($08) on each voice's CTRL register (SID_V1_CTRL/SID_V2_CTRL/SID_V3_CTRL plus the SID#2 mirrors at save_encoder_jp_chain_walker when stereo). The TEST bit holds each oscillator in reset/silence — the voice is muted but ready to start cleanly on the next GATE event.
+//   Set master volume to $0F (full open), zero all 24 SID#1 registers SID_V_FREQ_LO0-SID_RES_FILT (descending X=$11..STEREO_OFF, also writing to SID#2 sid2_base_default,X when stereo_enable stereo flag is set), then raise the TEST bit ($08) on each voice's CTRL register (SID_V_CTRL0/SID_V_CTRL1/SID_V_CTRL2 plus the SID#2 mirrors at save_encoder_jp_chain_walker when stereo). The TEST bit holds each oscillator in reset/silence — the voice is muted but ready to start cleanly on the next GATE event.
 //
 //   Distinct from player_init_body which zeros SID regs but does
 //   NOT set the TEST bit and does NOT touch SID#2. sid_silence_and_reinit is the
@@ -2614,19 +2614,19 @@ panic_color_loop: {
 //   without resetting the player state machine.
 sid_silence_and_reinit: {
                            lda  #$0F    // $0C8F
-                           sta  SID_VOL_FILTER    // $0C91  ; SID_VOL_FILTER := vol=15
+                           sta  SID_MODE_VOL    // $0C91  ; SID_MODE_VOL := vol=15
                            ldx  #$11    // $0C94
                            lda  #$00    // $0C96
-l_1:                       sta  save_encode_clear_dedup.SID_V1_FREQ_LO,x    // $0C98
+l_1:                       sta  save_encode_clear_dedup.SID_V_FREQ_LO0,x    // $0C98
                            ldy  stereo_enable    // $0C9B
                            beq  l_3    // $0C9E  stereo_enable was STEREO_OFF?
 l_2:                       sta  sid2_base_default,x    // $0CA0
 l_3:                       dex    // $0CA3
                            bpl  l_1    // $0CA4  (X − 1) had bit 7 clear?
                            lda  #$08    // $0CA6
-                           sta  SID_V1_CTRL    // $0CA8  ; SID_V1_CTRL := wave off TEST
-                           sta  save_encode_clear_dedup.SID_V2_CTRL    // $0CAB  ; SID_V2_CTRL := wave off TEST
-                           sta  SID_V3_CTRL    // $0CAE  ; SID_V3_CTRL := wave off TEST
+                           sta  SID_V_CTRL0    // $0CA8  ; SID_V_CTRL0 := wave off TEST
+                           sta  save_encode_clear_dedup.SID_V_CTRL1    // $0CAB  ; SID_V_CTRL1 := wave off TEST
+                           sta  SID_V_CTRL2    // $0CAE  ; SID_V_CTRL2 := wave off TEST
                            ldy  stereo_enable    // $0CB1
                            beq  l_4    // $0CB4  stereo_enable was STEREO_OFF?
                            sta  sid2_alias_d504    // $0CB6  ; sid2_alias_d504 := wave off TEST
@@ -2663,12 +2663,12 @@ stop_playback: {
 //   inputs:              A = palette index ($00 = black, $05 = green, etc.)
 //   registers clobbered: none (preserves A/X/Y)
 //
-//   Stores A into ui_mode_range_bound (UI state byte for 'current border color') and VIC_BORDER (VIC border).
+//   Stores A into ui_mode_range_bound (UI state byte for 'current border color') and VIC_EXTCOL (VIC border).
 //
 //   Companion routine at border_set_b follows the same shape against ui_mode_range_bound (a second mirrored state byte) — paired with border_set_a for two-state UI feedback (e.g. play vs edit indicator).
 border_set_a: {
                            sta  border_color_state_a    // $0CD0
-                           sta  VIC_BORDER    // $0CD3
+                           sta  VIC_EXTCOL    // $0CD3
                            rts    // $0CD6
 }
 
@@ -2681,10 +2681,10 @@ border_set_a: {
 //   inputs:              A = palette index.
 //   registers clobbered: none (preserves A/X/Y)
 //
-//   Body: write ui_mode_range_bound / write VIC_BORDER / return. Both routines write the SAME border register (VIC_BORDER); they differ only in which state-mirror byte they update — border_set_a owns ui_mode_range_bound, border_set_b owns ui_mode_range_bound — letting callers track two parallel visual-feedback states (e.g. play indicator + super-cmd indicator) without trampling each other's saved value.
+//   Body: write ui_mode_range_bound / write VIC_EXTCOL / return. Both routines write the SAME border register (VIC_EXTCOL); they differ only in which state-mirror byte they update — border_set_a owns ui_mode_range_bound, border_set_b owns ui_mode_range_bound — letting callers track two parallel visual-feedback states (e.g. play indicator + super-cmd indicator) without trampling each other's saved value.
 border_set_b: {
                            sta  border_color_state_b    // $0CD7
-                           sta  VIC_BORDER    // $0CDA
+                           sta  VIC_EXTCOL    // $0CDA
                            rts    // $0CDD
 }
 
@@ -2888,15 +2888,15 @@ l_3:                       cpy  VIC_RASTER    // $0D94
 //
 //   callers:             7 internal sites in speedadj_block_header-speedadj_ldy_smc speed-adjust block: speedadj_bump_up (INC carry-clear from speedadj_bump_up), speedadj_bump_up (post-INC fall-through), speedadj_bump_down (DEC carry-set from speedadj_bump_down), speedadj_bump_down (post-DEC fall-through), speedadj_shift_left (post-ROL ×2), speedadj_shift_right (post-LSR /2 with clamp), speedadj_preset_loader (post-preset write from speedadj_preset_loader).
 //   inputs:              cia2_timer_lo / cia2_timer_hi = new Timer-A reload.
-//   outputs:             CIA2_TA_LO / CIA2_TA_HI = Timer-A registers; status line repainted.
+//   outputs:             CIA2_TALO / CIA2_TAHI = Timer-A registers; status line repainted.
 //   registers clobbered: A, X, Y
 //
 //   Installs the new Timer-A reload into the CIA registers, then repaints the status line with the current Timer-A value as hex digits.
 speedadj_writeback_tail: {
                            lda  cia2_timer_lo    // $0DAC
-                           sta  CIA2_TA_LO    // $0DAF
+                           sta  CIA2_TALO    // $0DAF
                            lda  cia2_timer_hi    // $0DB2
-                           sta  CIA2_TA_HI    // $0DB5
+                           sta  CIA2_TAHI    // $0DB5
 l_1:                       jsr  statusline_clear    // $0DB8
 //     $14 = 'T' (Timer status-line column glyph)
                            lda  #$14    // $0DBB
@@ -2989,7 +2989,7 @@ l_1:                       lda  kbd_scan_modifier_operand_bytes,x    // $0DF2
 //   outputs:             A
 //   registers clobbered: A
 //
-//   Mode-aware: in seqED ($01) / seqLIST ($02), paint 4 color-RAM cells at COLOR_RAM+x..psid_export_template+x; in sidTAB / disk modes, paint one screen-RAM glyph at SCREEN_RAM_SIDTAB_GLYPH+y. INCs boot_init_band (paint-count instrumentation byte) on entry.
+//   Mode-aware: in seqED ($01) / seqLIST ($02), paint 4 color-RAM cells at COLOUR_RAM+x..psid_export_template+x; in sidTAB / disk modes, paint one screen-RAM glyph at SCREEN_RAM_SIDTAB_GLYPH+y. INCs boot_init_band (paint-count instrumentation byte) on entry.
 //
 //   The fork at paint_ui_selection_cell (CMP #$01 / CMP #$02) routes to the 4-color-cell
 //   painter; everything else (notably ui_mode UI_MODE_SIDTAB = sidTAB, UI_MODE_DISK =
@@ -3025,10 +3025,10 @@ paint_selection_glyph_write: {
 l_1:                       pla    // $0E27
                            beq  l_2    // $0E28  A was zero?
                            lda  #$02    // $0E2A
-l_2:                       sta  COLOR_RAM,x    // $0E2C
-                           sta  COLOR_RAM + $01,x    // $0E2F
-                           sta  COLOR_RAM + $02,x    // $0E32
-                           sta  COLOR_RAM + $03,x    // $0E35
+l_2:                       sta  COLOUR_RAM,x    // $0E2C
+                           sta  COLOUR_RAM + $01,x    // $0E2F
+                           sta  COLOUR_RAM + $02,x    // $0E32
+                           sta  COLOUR_RAM + $03,x    // $0E35
                            rts    // $0E38
         .byte $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $02    // $0E39
 }
@@ -3356,13 +3356,13 @@ player_sound_update_jmp_tail: {
 //   the per-voice offsets are baked into the instruction layout.
 //
 //   SID-write band writes per voice:
-//    V0 → SID_V1_FREQ_LO-SID_V1_SR (freq lo/hi, pulse lo/hi, control + EOR-gate, A/D, S/R)
-//    V1 → SID_V2_FREQ_LO-SID_V2_SR
-//    V2 → SID_V3_FREQ_LO-SID_V3_SR
+//    V0 → SID_V_FREQ_LO0-SID_V_SR0 (freq lo/hi, pulse lo/hi, control + EOR-gate, A/D, S/R)
+//    V1 → SID_V_FREQ_LO1-SID_V_SR1
+//    V2 → SID_V_FREQ_LO2-SID_V_SR2
 //   plus globals at v2_sid_write_band..filter_cutoff_block_end:
 //    SID_FC_LO filter cutoff lo (immediate; usually 0)
-//    SID_FILTER_RES filter resonance/routing (from filter_resonance_routing)
-//    SID_VOL_FILTER volume ($0F OR filter_volume_or_mode mode)
+//    SID_RES_FILT filter resonance/routing (from filter_resonance_routing)
+//    SID_MODE_VOL volume ($0F OR filter_volume_or_mode mode)
 //    SID_FC_HI filter cutoff hi (driven by slide accumulator filter_cutoff_slide_accumulator..)
 //
 //   Pattern row advance (row_advance_gate-row_advance_band_end): decrements per-voice row timers
@@ -3384,19 +3384,19 @@ player_play_body: {
 //   When patched, jumps to:
 //     $1053  v1_sid_write_band             [skip V0 SID writes]
 //   STX -> JMP: when voice 0's wave is off, the SID-write band entry is overwritten with a jump that skips V0's SID writes; restored to STX when the voice plays again.
-l_1:                       stx  SID_V1_PW_LO    // $1026
-                           sta  save_encode_clear_dedup.SID_V1_PW_HI    // $1029
+l_1:                       stx  SID_V_PW_LO0    // $1026
+                           sta  save_encode_clear_dedup.SID_V_PW_HI0    // $1029
                            ldx  #$00    // $102C  ; ← slide_acc_commit_lo
                            lda  #$00    // $102E  ; ← slide_acc_commit_hi
-                           stx  save_encode_clear_dedup.SID_V1_FREQ_LO    // $1030
-                           sta  SID_V1_FREQ_HI    // $1033
+                           stx  save_encode_clear_dedup.SID_V_FREQ_LO0    // $1030
+                           sta  SID_V_FREQ_HI0    // $1033
                            ldx  #$00    // $1036  ; ← v0_sid_patch_a
                            ldy  #$00    // $1038  ; ← v0_sid_patch_b
                            lda  #$00    // $103A  ; ← v0_sid_patch_c
                            eor  #$00    // $103C  ; ← v0_sid_patch_d
-                           stx  save_encode_clear_dedup.SID_V1_SR    // $103E
-                           sty  SID_V1_AD    // $1041
-                           sta  SID_V1_CTRL    // $1044
+                           stx  save_encode_clear_dedup.SID_V_SR0    // $103E
+                           sty  SID_V_AD0    // $1041
+                           sta  SID_V_CTRL0    // $1044
                            jmp  v1_sid_write_band    // $1047
         .byte $00, $00, $00, $00, $00, $00, $01, $02, $FD    // $104A
 }
@@ -3410,7 +3410,7 @@ l_1:                       stx  SID_V1_PW_LO    // $1026
 //   outputs:             X, Y
 //   registers clobbered: A, X, Y
 //
-//   Falls through from pw_hi_patch_v0 jmp at end of V0 band. Same shape as V0: stx/write pulse-width into SID_V2_PW_LO/SID_V2_PW_HI (v1_sid_write_band), freq lo/hi into SID_V2_FREQ_LO/SID_V2_FREQ_HI (v1_sid_write_band), then S/R into SID_V2_SR (v1_sid_write_band), A/D into SID_V2_AD (v1_sid_write_band), ctrl_main eor ctrl_eor into SID_V2_CTRL (v1_sid_write_band). Per-voice working record at voice_record_v1 (offsets voice_record_v1..v1_voice_record_pad = slide accumulator lo/hi/mode; v1_sid_write_band = SID-write patch slots indexed by X=$31). Tail JMPs to v2_sid_write_band (V2 SID-write band). Pulse-width pair at v1_sid_write_band = V0's pw_lo_patch_v0/pw_hi_patch_v0 offset by $31. Freq pair at v1_sid_write_band = V0's pw_hi_patch_v0 + $31. Self-modifying — operand bytes serve as per-voice working registers and must not be reordered. The X=$31 base offset is hard-coded into the slide oscillator (pitch_slide_oscillator) and into sidtab_row_apply dispatch.
+//   Falls through from pw_hi_patch_v0 jmp at end of V0 band. Same shape as V0: stx/write pulse-width into SID_V_PW_LO1/SID_V_PW_HI1 (v1_sid_write_band), freq lo/hi into SID_V_FREQ_LO1/SID_V_FREQ_HI1 (v1_sid_write_band), then S/R into SID_V_SR1 (v1_sid_write_band), A/D into SID_V_AD1 (v1_sid_write_band), ctrl_main eor ctrl_eor into SID_V_CTRL1 (v1_sid_write_band). Per-voice working record at voice_record_v1 (offsets voice_record_v1..v1_voice_record_pad = slide accumulator lo/hi/mode; v1_sid_write_band = SID-write patch slots indexed by X=$31). Tail JMPs to v2_sid_write_band (V2 SID-write band). Pulse-width pair at v1_sid_write_band = V0's pw_lo_patch_v0/pw_hi_patch_v0 offset by $31. Freq pair at v1_sid_write_band = V0's pw_hi_patch_v0 + $31. Self-modifying — operand bytes serve as per-voice working registers and must not be reordered. The X=$31 base offset is hard-coded into the slide oscillator (pitch_slide_oscillator) and into sidtab_row_apply dispatch.
 v1_sid_write_band: {
                            ldx  #$00    // $1053
                            lda  #$00    // $1055
@@ -3420,19 +3420,19 @@ v1_sid_write_band: {
 //   When patched, jumps to:
 //     $1084  v2_sid_write_band             [skip V1 SID writes]
 //   STX -> JMP: skips voice 1's SID writes when V1's wave is off.
-l_1:                       stx  save_encode_clear_dedup.SID_V2_PW_LO    // $1057
-                           sta  SID_V2_PW_HI    // $105A
+l_1:                       stx  save_encode_clear_dedup.SID_V_PW_LO1    // $1057
+                           sta  SID_V_PW_HI1    // $105A
                            ldx  #$00    // $105D
                            lda  #$00    // $105F
-                           stx  save_encode_clear_dedup.SID_V2_FREQ_LO    // $1061
-                           sta  SID_V2_FREQ_HI    // $1064
+                           stx  save_encode_clear_dedup.SID_V_FREQ_LO1    // $1061
+                           sta  SID_V_FREQ_HI1    // $1064
                            ldx  #$00    // $1067
                            ldy  #$00    // $1069
                            lda  #$00    // $106B
                            eor  #$00    // $106D
-                           stx  SID_V2_SR    // $106F
-                           sty  SID_V2_AD    // $1072
-                           sta  save_encode_clear_dedup.SID_V2_CTRL    // $1075
+                           stx  SID_V_SR1    // $106F
+                           sty  SID_V_AD1    // $1072
+                           sta  save_encode_clear_dedup.SID_V_CTRL1    // $1075
                            jmp  v2_sid_write_band    // $1078
         .byte $00, $00, $00, $00, $00, $00, $02, $04, $FB    // $107B
 }
@@ -3446,7 +3446,7 @@ l_1:                       stx  save_encode_clear_dedup.SID_V2_PW_LO    // $1057
 //   outputs:             X, Y
 //   registers clobbered: A, X, Y
 //
-//   V2 analog of v1_sid_write_band: writes SID_V3_FREQ_LO..SID_V3_SR (freq/PW/ctrl/ADSR) from V2's per-voice working record (voice_record_v2, X=$62), then falls through into the shared SID#1 globals tail (filter resonance/routing patched from filter_resonance_routing; volume + filter mode from filter_volume_or_mode; the filter-cutoff slide accumulator). The volume ORA $0F at filter_volume_or_mode forces volume to $0F (max) and ORs in the high-nibble filter-mode bits, so defMON tunes can't quiet the volume below max via this path — per-voice volume comes from envelope S/R only.
+//   V2 analog of v1_sid_write_band: writes SID_V_FREQ_LO2..SID_V_SR2 (freq/PW/ctrl/ADSR) from V2's per-voice working record (voice_record_v2, X=$62), then falls through into the shared SID#1 globals tail (filter resonance/routing patched from filter_resonance_routing; volume + filter mode from filter_volume_or_mode; the filter-cutoff slide accumulator). The volume ORA $0F at filter_volume_or_mode forces volume to $0F (max) and ORs in the high-nibble filter-mode bits, so defMON tunes can't quiet the volume below max via this path — per-voice volume comes from envelope S/R only.
 v2_sid_write_band: {
                            ldx  #$00    // $1084
                            lda  #$00    // $1086
@@ -3456,24 +3456,24 @@ v2_sid_write_band: {
 //   When patched, jumps to:
 //     $10A9  sid1_globals_tail             [skip V2 SID writes]
 //   STX -> JMP: skips voice 2's SID writes when V2's wave is off.
-l_1:                       stx  save_encode_clear_dedup.SID_V3_PW_LO    // $1088
-                           sta  SID_V3_PW_HI    // $108B
+l_1:                       stx  save_encode_clear_dedup.SID_V_PW_LO2    // $1088
+                           sta  SID_V_PW_HI2    // $108B
                            ldx  #$00    // $108E
                            lda  #$00    // $1090
-                           stx  save_encode_clear_dedup.SID_V3_FREQ_LO    // $1092
-                           sta  save_encode_clear_dedup.SID_V3_FREQ_HI    // $1095
+                           stx  save_encode_clear_dedup.SID_V_FREQ_LO2    // $1092
+                           sta  save_encode_clear_dedup.SID_V_FREQ_HI2    // $1095
                            ldx  #$00    // $1098
                            ldy  #$00    // $109A
                            lda  #$00    // $109C
                            eor  #$00    // $109E
-                           stx  SID_V3_SR    // $10A0
-                           sty  save_encode_clear_dedup.SID_V3_AD    // $10A3
-                           sta  SID_V3_CTRL    // $10A6
+                           stx  SID_V_SR2    // $10A0
+                           sty  save_encode_clear_dedup.SID_V_AD2    // $10A3
+                           sta  SID_V_CTRL2    // $10A6
                            lda  #$00    // $10A9  ; ← filter_resonance_routing
-                           sta  save_encode_clear_dedup.SID_FILTER_RES    // $10AB
+                           sta  save_encode_clear_dedup.SID_RES_FILT    // $10AB
                            lda  #$00    // $10AE  ; ← filter_volume_or_mode
                            ora  #$0F    // $10B0
-                           sta  SID_VOL_FILTER    // $10B2
+                           sta  SID_MODE_VOL    // $10B2
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -3691,11 +3691,11 @@ l_1:                       lda  pat_base_lo,x    // $1119
 //    - reloads V0 row timer (v0_row_timer) with the row's dur nibble
 //
 //   What this band does NOT emit:
-//    - SID_V1_CTRL-SID_V1_SR (V0 ctrl/AD/SR) — these are emitted by player_play_body's
+//    - SID_V_CTRL0-SID_V_SR0 (V0 ctrl/AD/SR) — these are emitted by player_play_body's
 //    SID-write band reading the patched operand bytes at pw_hi_patch_v0/
 //    pw_hi_patch_v0; the operand bytes are patched by sidtab_row_apply
 //    when the cascade arm at sidtab_cascade_entry refetches.
-//    - Pulse width (SID_V1_PW_LO/SID_V1_PW_HI) — patched at pw_lo_patch_v0/pw_hi_patch_v0 by sidtab_row_apply too.
+//    - Pulse width (SID_V_PW_LO0/SID_V_PW_HI0) — patched at pw_lo_patch_v0/pw_hi_patch_v0 by sidtab_row_apply too.
 //    - Any other env-program byte (PS, AF, TR, RE, FV, CP, ACID) — all
 //    flow through sidtab_row_apply → operand-patch slots → player_play_body SID-write band.
 //
@@ -3731,7 +3731,7 @@ v0_patch_operands_entry: {
                            sta  V0_gate_n_branch + $02    // $1161
                            sta  row_read_body_v0 + $16    // $1164
                            sta  v0_patch_operands_entry + $1A    // $1167
-                           lda  VEC_IRQ_HI    // $116A
+                           lda  CPU_IRQ_VECTOR_HI    // $116A
                            sta  v0_gate_n_tail + $0E    // $116D
                            asl    // $1170
                            sta  row_read_body_v0 + $03    // $1171
@@ -3780,7 +3780,7 @@ row_read_body_v0: {
 //   Patched at: $D1B8
 //   GATE branch (voice 0, sidcall-1). BPL offset set to $0A once at load by $D1B8; skips the sc1 row-index + counter latch when the sidcall-1 gate bit is clear.
                            bpl  l_1    // $1183  row_read_body_v0_$3 had bit 7 clear?
-                           lda  VEC_IRQ_HI,y    // $1185
+                           lda  CPU_IRQ_VECTOR_HI,y    // $1185
                            sta  v0_sc1_row_idx    // $1188
                            stx  v0_sc1_counter    // $118B
 l_1:                       iny    // $118E
@@ -3789,7 +3789,7 @@ l_1:                       iny    // $118E
 //   Patched at: $D1BD
 //   GATE branch (voice 0, sidcall-2). BPL offset set to $0A once at load by $D1BD; skips the sc2 row-index + counter latch when the sidcall-2 gate bit is clear.
                            bpl  l_2    // $1191  row_read_body_v0_$11 had bit 7 clear?
-                           lda  VEC_IRQ_HI,y    // $1193
+                           lda  CPU_IRQ_VECTOR_HI,y    // $1193
                            sta  v0_sc2_row_idx    // $1196
                            stx  v0_sc2_counter    // $1199
 l_2:                       iny    // $119C
@@ -3809,7 +3809,7 @@ l_2:                       iny    // $119C
 //
 //   Reads the NOTE byte (the LDA operand is patched to point at pat_base + Y), latches it into both the per-voice transpose buffer (for sidTAB TR columns) and the pitch oscillator's current_note. Then zeros V0's slide accumulator lo/hi/mode in one pass (X is $00 at this point). The slide-mode reset is the critical bit — see pitch_slide_oscillator for why.
 V0_gate_n_branch: {
-                           lda  VEC_IRQ_HI,y    // $11A1
+                           lda  CPU_IRQ_VECTOR_HI,y    // $11A1
                            sta  v0_transpose_buffer    // $11A4
 }
 
@@ -3872,7 +3872,7 @@ SAX_v0_dur_nibble: {
 //   outputs:             X, Y
 //   registers clobbered: A, X, Y
 //
-//   X←$00 at entry, but row_read_body_v1's mirror-store at X→voice_record_v1/v1_voice_record_pad has shifted X to $31 by the time the band finishes (V1's slide accumulator sits at offset $31 from V0's voice_record_v0/v0_slide_acc/slide_mode_v0). Same shape as V0's row_advance_band_v0: →row_read_body_v1 when negative fires row read, decrement v1_row_timer + →row_advance_band_v2 when positive skips. Pattern row addresses come from row_read_body_v1 (set by arranger_load_pat_bases). On GATE_N fires, zeros voice_record_v1/v1_voice_record_pad. Per-NMI cadence + env-program emit timing: see row_advance_band_v0 notes. V1 mirrors V0's model — runs only on main-tick NMIs; does NOT emit V1 env-program bytes (SID_V2_CTRL/SID_V2_AD/SID_V2_SR), those flow through sidtab_row_apply → v1_sid_write_band operand slots → v1_sid_write_band V1 SID-write band. Cascade-fire NMI for V1 sc1 lives on the sidtab_cascade_v1_sc1 arm (V1 sc1 counter at v1_sc1_counter).
+//   X←$00 at entry, but row_read_body_v1's mirror-store at X→voice_record_v1/v1_voice_record_pad has shifted X to $31 by the time the band finishes (V1's slide accumulator sits at offset $31 from V0's voice_record_v0/v0_slide_acc/slide_mode_v0). Same shape as V0's row_advance_band_v0: →row_read_body_v1 when negative fires row read, decrement v1_row_timer + →row_advance_band_v2 when positive skips. Pattern row addresses come from row_read_body_v1 (set by arranger_load_pat_bases). On GATE_N fires, zeros voice_record_v1/v1_voice_record_pad. Per-NMI cadence + env-program emit timing: see row_advance_band_v0 notes. V1 mirrors V0's model — runs only on main-tick NMIs; does NOT emit V1 env-program bytes (SID_V_CTRL1/SID_V_AD1/SID_V_SR1), those flow through sidtab_row_apply → v1_sid_write_band operand slots → v1_sid_write_band V1 SID-write band. Cascade-fire NMI for V1 sc1 lives on the sidtab_cascade_v1_sc1 arm (V1 sc1 counter at v1_sc1_counter).
 row_advance_band_v1: {
                            ldx  #$00    // $11CF
                            lda  #$FF    // $11D1  ; ← v1_row_timer
@@ -3887,7 +3887,7 @@ row_advance_band_v1: {
                            sta  row_read_body_v1 + $24    // $11E9
                            sta  row_read_body_v1 + $16    // $11EC
                            sta  v1_row_timer + $22    // $11EF
-                           lda  VEC_IRQ_HI    // $11F2
+                           lda  CPU_IRQ_VECTOR_HI    // $11F2
                            sta  row_read_body_v1 + $36    // $11F5
                            asl    // $11F8
                            sta  row_read_body_v1 + $03    // $11F9
@@ -3916,7 +3916,7 @@ row_read_body_v1: {
 //   Patched at: $D1C7
 //   GATE branch (voice 1, sidcall-1). BPL offset set to $0A once at load by $D1C7; v1 analogue of $1183.
                            bpl  l_1    // $120B  row_read_body_v1_$3 had bit 7 clear?
-                           lda  VEC_IRQ_HI,y    // $120D
+                           lda  CPU_IRQ_VECTOR_HI,y    // $120D
                            sta  v1_sc1_row_idx    // $1210
                            stx  v1_sc1_counter    // $1213
 l_1:                       iny    // $1216
@@ -3925,7 +3925,7 @@ l_1:                       iny    // $1216
 //   Patched at: $D1CC
 //   GATE branch (voice 1, sidcall-2). BPL offset set to $0A once at load by $D1CC; v1 analogue of $1191.
                            bpl  l_2    // $1219  row_read_body_v1_$11 had bit 7 clear?
-                           lda  VEC_IRQ_HI,y    // $121B
+                           lda  CPU_IRQ_VECTOR_HI,y    // $121B
                            sta  v1_sc2_row_idx    // $121E
                            stx  v1_sc2_counter    // $1221
 l_2:                       iny    // $1224
@@ -3934,7 +3934,7 @@ l_2:                       iny    // $1224
 //   Patched at: $D1D1
 //   GATE branch (voice 1, note / GATE_N). BPL offset set to $13 once at load by $D1D1; v1 analogue of $119F.
                            bpl  l_3    // $1227  row_read_body_v1_$1F had bit 7 clear?
-                           lda  VEC_IRQ_HI,y    // $1229
+                           lda  CPU_IRQ_VECTOR_HI,y    // $1229
                            sta  v1_cascade_slot_triple + $02    // $122C
                            sta  v1_sc2_cascade_slot_triple + $01    // $122F
                            stx  voice_record_v1    // $1232
@@ -3975,7 +3975,7 @@ row_read_body_v2_ldy_smc: {
 //   outputs:             X, Y
 //   registers clobbered: A, X, Y
 //
-//   Same shape; pat_base from row_read_body_v2; row timer at v2_row_timer; GATE_N branch at row_read_body_v2 writes v2_cascade_slot_triple/v2_sc2_cascade_slot_triple (V2 sc1/sc2 row index mirrors) + zeros voice_record_v2 (V2 slide accumulator/mode at offset $62 from V0's voice_record_v0). Per-NMI cadence + env-program emit timing: see row_advance_band_v0 notes. V2 mirrors V0's model — runs only on main-tick NMIs; does NOT emit V2 env-program bytes (SID_V3_CTRL/SID_V3_AD/SID_V3_SR), those flow through sidtab_row_apply → v2_sid_write_band operand slots → v2_sid_write_band V2 SID-write band. Cascade-fire NMI for V2 sc1 lives on the sidtab_cascade_v2_sc1 arm (V2 sc1 counter at v2_sc1_counter).
+//   Same shape; pat_base from row_read_body_v2; row timer at v2_row_timer; GATE_N branch at row_read_body_v2 writes v2_cascade_slot_triple/v2_sc2_cascade_slot_triple (V2 sc1/sc2 row index mirrors) + zeros voice_record_v2 (V2 slide accumulator/mode at offset $62 from V0's voice_record_v0). Per-NMI cadence + env-program emit timing: see row_advance_band_v0 notes. V2 mirrors V0's model — runs only on main-tick NMIs; does NOT emit V2 env-program bytes (SID_V_CTRL2/SID_V_AD2/SID_V_SR2), those flow through sidtab_row_apply → v2_sid_write_band operand slots → v2_sid_write_band V2 SID-write band. Cascade-fire NMI for V2 sc1 lives on the sidtab_cascade_v2_sc1 arm (V2 sc1 counter at v2_sc1_counter).
 row_advance_band_v2: {
                            ldx  #$00    // $1257
                            lda  #$FF    // $1259  ; ← v2_row_timer
@@ -3990,7 +3990,7 @@ row_advance_band_v2: {
                            sta  row_read_body_v2 + $24    // $1271
                            sta  row_read_body_v2 + $16    // $1274
                            sta  v2_row_timer + $22    // $1277
-                           lda  VEC_IRQ_HI    // $127A
+                           lda  CPU_IRQ_VECTOR_HI    // $127A
                            sta  row_read_body_v2 + $36    // $127D
                            asl    // $1280
                            sta  row_read_body_v2 + $03    // $1281
@@ -4019,7 +4019,7 @@ row_read_body_v2: {
 //   Patched at: $D1D6
 //   GATE branch (voice 2, sidcall-1). BPL offset set to $0A once at load by $D1D6; v2 analogue of $1183.
                            bpl  l_1    // $1293  row_read_body_v2_$3 had bit 7 clear?
-                           lda  VEC_IRQ_HI,y    // $1295
+                           lda  CPU_IRQ_VECTOR_HI,y    // $1295
                            sta  v2_sc1_row_idx    // $1298
                            stx  v2_sc1_counter    // $129B
 l_1:                       iny    // $129E
@@ -4028,7 +4028,7 @@ l_1:                       iny    // $129E
 //   Patched at: $D1DB
 //   GATE branch (voice 2, sidcall-2). BPL offset set to $0A once at load by $D1DB; v2 analogue of $1191.
                            bpl  l_2    // $12A1  row_read_body_v2_$11 had bit 7 clear?
-                           lda  VEC_IRQ_HI,y    // $12A3
+                           lda  CPU_IRQ_VECTOR_HI,y    // $12A3
                            sta  v2_sc2_row_idx    // $12A6
                            stx  v2_sc2_counter    // $12A9
 l_2:                       iny    // $12AC
@@ -4037,7 +4037,7 @@ l_2:                       iny    // $12AC
 //   Patched at: $D1E0
 //   GATE branch (voice 2, note / GATE_N). BPL offset set to $13 once at load by $D1E0; v2 analogue of $119F.
                            bpl  l_3    // $12AF  row_read_body_v2_$1F had bit 7 clear?
-                           lda  VEC_IRQ_HI,y    // $12B1
+                           lda  CPU_IRQ_VECTOR_HI,y    // $12B1
                            sta  v2_cascade_slot_triple + $02    // $12B4
                            sta  v2_sc2_cascade_slot_triple + $01    // $12B7
                            stx  voice_record_v2    // $12BA
@@ -4615,11 +4615,11 @@ sid_model_detect: {
 l_1:                       cmp  VIC_RASTER    // $14F2
                            bne  l_1    // $14F5  $FC was not VIC_RASTER?
                            lda  #$FF    // $14F7  ; ← slide_dec_lut_lo
-                           sta  SID_V3_CTRL    // $14F9  ; SID_V3_CTRL := TRI+SAW+PUL+NOI GATE SYNC RING TEST
-                           sta  save_encode_clear_dedup.SID_V3_FREQ_LO    // $14FC
-                           sta  save_encode_clear_dedup.SID_V3_FREQ_HI    // $14FF
+                           sta  SID_V_CTRL2    // $14F9  ; SID_V_CTRL2 := TRI+SAW+PUL+NOI GATE SYNC RING TEST
+                           sta  save_encode_clear_dedup.SID_V_FREQ_LO2    // $14FC
+                           sta  save_encode_clear_dedup.SID_V_FREQ_HI2    // $14FF
                            lda  #$20    // $1502
-                           sta  SID_V3_CTRL    // $1504  ; SID_V3_CTRL := SAW
+                           sta  SID_V_CTRL2    // $1504  ; SID_V_CTRL2 := SAW
                            lda  SID_OSC3    // $1507
                            lsr    // $150A
                            bcc  l_2    // $150B  (SID_OSC3 & $01) was zero?
@@ -4644,12 +4644,12 @@ l_3:                       sta  filter_slide_output_opcode    // $151D
 //   inputs:              A
 //   registers clobbered: A, X, Y
 //
-//   Clears all 24 SID #1 regs (SID_V1_FREQ_LO-SID_FILTER_RES) via the dey loop at player_init_body; zeros filter/slide globals filter_cutoff_acc_lo/filter_cutoff_slide_acc_hi/filter_cutoff_slide_accumulator/filter_cutoff_slide_acc_hi/filter_cutoff_slide_saturation_step/filter_resonance_routing/filter_volume_or_mode; JSRs sid_model_detect for the filter scaling. Then for each voice (X = $62, $31, $00) zeros per-voice runtime state (v0_sc1_row_idx/v0_sc2_row_idx sidcall row indices; pw_hi_patch_v0 SID-write patch slots; slide_mode_v0/ps_depth_v0 mode flags; current_note_v0 current note) and sets sidcall step counters v0_sc1_counter,X / v0_sc2_counter,X = SILENCE_FLAG_EOS so the cascade re-fetches a row on the first tick. Sets silence_or_endsong_flag = SILENCE_FLAG_QUIET (silence) so playback stays muted until the next pattern row promotes the voice.
+//   Clears all 24 SID #1 regs (SID_V_FREQ_LO0-SID_RES_FILT) via the dey loop at player_init_body; zeros filter/slide globals filter_cutoff_acc_lo/filter_cutoff_slide_acc_hi/filter_cutoff_slide_accumulator/filter_cutoff_slide_acc_hi/filter_cutoff_slide_saturation_step/filter_resonance_routing/filter_volume_or_mode; JSRs sid_model_detect for the filter scaling. Then for each voice (X = $62, $31, $00) zeros per-voice runtime state (v0_sc1_row_idx/v0_sc2_row_idx sidcall row indices; pw_hi_patch_v0 SID-write patch slots; slide_mode_v0/ps_depth_v0 mode flags; current_note_v0 current note) and sets sidcall step counters v0_sc1_counter,X / v0_sc2_counter,X = SILENCE_FLAG_EOS so the cascade re-fetches a row on the first tick. Sets silence_or_endsong_flag = SILENCE_FLAG_QUIET (silence) so playback stays muted until the next pattern row promotes the voice.
 player_init_body: {
                            sta  current_arranger_row    // $1522
                            ldy  #$17    // $1525
                            lda  #$00    // $1527
-l_1:                       sta  save_encode_clear_dedup.SID_V1_FREQ_LO,y    // $1529
+l_1:                       sta  save_encode_clear_dedup.SID_V_FREQ_LO0,y    // $1529
                            dey    // $152C
                            bpl  l_1    // $152D  (Y − 1) had bit 7 clear?
                            sta  filter_cutoff_acc_lo    // $152F
@@ -4726,7 +4726,7 @@ pitch_oscillator_anc_smc_mirror: {
 //     - bit 4 → pw_hi_patch_v0,X (sustain/release, SR column).
 //     - bit 3 → current_note_v0,X (current_note + optional transpose from v0_transpose_buffer,X; TR column).
 //     - bit 2 → slide_mode_v0,X (slide mode, AF column).
-//     - bit 1 → pw_hi_patch_v0 / pw_lo_patch_v0,X (PULSE-WIDTH pair: byte → pw_hi_patch_v0, byte & $F0 → pw_lo_patch_v0; 12-bit `$YX` PW encoding writes SID_V1_PW_HI = full byte, SID_V1_PW_LO = byte & $F0).
+//     - bit 1 → pw_hi_patch_v0 / pw_lo_patch_v0,X (PULSE-WIDTH pair: byte → pw_hi_patch_v0, byte & $F0 → pw_lo_patch_v0; 12-bit `$YX` PW encoding writes SID_V_PW_HI0 = full byte, SID_V_PW_LO0 = byte & $F0).
 //
 //   Reads second bitmap byte and dispatches further fields:
 //     - filter resonance/routing (filter_resonance_routing / filter_volume_or_mode).
@@ -4744,7 +4744,7 @@ pitch_oscillator_anc_smc_mirror: {
 //   Bit ordering: bit 6 = WGh, bit 7 = WGl, bit 5 = AD, bit 4 = SR,
 //   bit 3 = TR, bit 2 = AF, bit 1 = PW. The PW pair at pw_lo_patch_v0/pw_hi_patch_v0 are the
 //   operand bytes of LDX/LDA immediates inside the V0 SID-write band at
-//   player_play_body that get STX'd into SID_V1_PW_LO / STA'd into SID_V1_PW_HI; freq lo/hi slots
+//   player_play_body that get STX'd into SID_V_PW_LO0 / STA'd into SID_V_PW_HI0; freq lo/hi slots
 //   are separately at pw_hi_patch_v0 (one LDX/LDA pair later in the band).
 //
 //   The filter-cutoff slide path (pitch_lut_tail_smc-player_irq_tail_anc_smc) is the only branch that can
@@ -5621,12 +5621,12 @@ player_irq_tail_anc_smc: {
 //   inputs:              A
 //   registers clobbered: none (preserves A/X/Y)
 //
-//   bit-test VIC_CR1 / →raster_wait when positive (busy-wait until raster is in the upper half) / bit-test VIC_CR1 / →raster_wait when negative (busy-wait until raster crosses into the lower half) / return. Guarantees the caller sees exactly one VIC_CR1 bit-7 transition per call (≈ half a PAL frame = ~8.3 ms).
+//   bit-test VIC_SCROLY / →raster_wait when positive (busy-wait until raster is in the upper half) / bit-test VIC_SCROLY / →raster_wait when negative (busy-wait until raster crosses into the lower half) / return. Guarantees the caller sees exactly one VIC_SCROLY bit-7 transition per call (≈ half a PAL frame = ~8.3 ms).
 raster_wait: {
-                           bit  VIC_CR1    // $73F0
-                           bpl  raster_wait    // $73F3  VIC_CR1 had bit 7 clear?
-l_1:                       bit  VIC_CR1    // $73F5
-                           bmi  l_1    // $73F8  VIC_CR1 had bit 7 set?
+                           bit  VIC_SCROLY    // $73F0
+                           bpl  raster_wait    // $73F3  VIC_SCROLY had bit 7 clear?
+l_1:                       bit  VIC_SCROLY    // $73F5
+                           bmi  l_1    // $73F8  VIC_SCROLY had bit 7 set?
                            rts    // $73FA
 }
 
@@ -5697,13 +5697,13 @@ screen_ram_zero_fill: {
 //   inputs:              A = palette index (e.g. $05 = green for the disk-menu repaint)
 //   registers clobbered: X
 //
-//   X←$00; write COLOR_RAM,X / load_decoder_tail_jump,X / load_decoder_tail_jump,X / load_decoder_tail_jump,X; decrement X; bne — writes A into all 1000 color-RAM bytes (COLOR_RAM-load_decoder_tail_jump). Companion to screen_ram_zero_fill's screen-RAM zero-fill.
+//   X←$00; write COLOUR_RAM,X / load_decoder_tail_jump,X / load_decoder_tail_jump,X / load_decoder_tail_jump,X; decrement X; bne — writes A into all 1000 color-RAM bytes (COLOUR_RAM-load_decoder_tail_jump). Companion to screen_ram_zero_fill's screen-RAM zero-fill.
 color_ram_fill: {
                            ldx  #$00    // $7411
-l_1:                       sta  COLOR_RAM,x    // $7413
-                           sta  COLOR_RAM + $100,x    // $7416
-                           sta  COLOR_RAM + $200,x    // $7419
-                           sta  COLOR_RAM + $300,x    // $741C
+l_1:                       sta  COLOUR_RAM,x    // $7413
+                           sta  COLOUR_RAM + $100,x    // $7416
+                           sta  COLOUR_RAM + $200,x    // $7419
+                           sta  COLOUR_RAM + $300,x    // $741C
                            dex    // $741F
                            bne  l_1    // $7420  (X − 1) was non-zero?
                            rts    // $7422
@@ -5726,10 +5726,10 @@ save_ui_entry: {
                            jsr  sid_silence_and_reinit    // $7432
                            jsr  iec_bus_quiesce    // $7435
                            lda  #$00    // $7438
-                           sta  VIC_BORDER    // $743A
-                           sta  VIC_SP2_X.VIC_BG0    // $743D
+                           sta  VIC_EXTCOL    // $743A
+                           sta  VIC_SP2X.VIC_BGCOL0    // $743D
                            lda  #$05    // $7440
-                           sta  TEXT_COLOR    // $7442
+                           sta  COLOR    // $7442
                            jsr  disk_menu_input_loop    // $7445
 }
 
@@ -5789,7 +5789,7 @@ disk_menu_screen_init: {
                            sta  disk_clear_loop_smc + $01    // $7473
 l_1:                       lda  #$00    // $7476
                            ldx  #$12    // $7478
-l_2:                       sta  VEC_IRQ_HI,x    // $747A
+l_2:                       sta  CPU_IRQ_VECTOR_HI,x    // $747A
                            dex    // $747D
                            bne  l_2    // $747E  (X − 1) was non-zero?
                            lda  disk_clear_loop_smc    // $7480
@@ -5830,7 +5830,7 @@ l_3:                       dey    // $748E
 //         SETNAM len=1 / name=disk_dir_selector_char (current drive's directory selector char).
 //         OPEN, CHKIN(1).
 //         bcs → dir_read_close_tail on error.
-//     - Skip 4 BAM header bytes via 4× call KERNAL_CHRIN.
+//     - Skip 4 BAM header bytes via 4× call CHRIN.
 //     - call kbd_scan (key-poll for user abort) / read kbd_decoded_key / compare =KEY_STOP (CLR) → dir_read_close_tail abort.
 //     - Falls through to the directory-entry loop at dir_entry_inner_loop.
 //
@@ -5848,20 +5848,20 @@ dir_read_open: {
                            lda  #$01    // $74AF
                            ldx  cbm_drive_num    // $74B1
                            ldy  #$00    // $74B3
-                           jsr  KERNAL_SETLFS    // $74B5
+                           jsr  SETLFS    // $74B5
                            lda  #$01    // $74B8
                            ldx  #$5E    // $74BA
                            ldy  #$74    // $74BC
-                           jsr  KERNAL_SETNAM    // $74BE
-                           jsr  KERNAL_OPEN    // $74C1
-                           bcc  l_1    // $74C4  KERNAL_OPEN returned carry clear?
+                           jsr  SETNAM    // $74BE
+                           jsr  OPEN    // $74C1
+                           bcc  l_1    // $74C4  OPEN returned carry clear?
                            jmp  dir_read_close_tail    // $74C6
 l_1:                       ldx  #$01    // $74C9
-                           jsr  KERNAL_CHKIN    // $74CB
-                           bcc  l_2    // $74CE  KERNAL_CHKIN returned carry clear?
+                           jsr  CHKIN    // $74CB
+                           bcc  l_2    // $74CE  CHKIN returned carry clear?
                            jmp  dir_read_close_tail    // $74D0
-l_2:                       jsr  KERNAL_CHRIN    // $74D3
-                           jsr  KERNAL_CHRIN    // $74D6
+l_2:                       jsr  CHRIN    // $74D3
+                           jsr  CHRIN    // $74D6
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -5892,44 +5892,44 @@ l_2:                       jsr  KERNAL_CHRIN    // $74D3
 //   is displayed at column 19 of each row via dir_paint_blocks_glyph (which uses cursor
 //   dir_paint_blocks_col_smc/dir_paint_blocks_col_smc_hi).
 dir_entry_inner_loop: {
-                           jsr  KERNAL_CHRIN    // $74D9
-                           jsr  KERNAL_CHRIN    // $74DC
+                           jsr  CHRIN    // $74D9
+                           jsr  CHRIN    // $74DC
                            jsr  kbd_scan    // $74DF
                            lda  kbd_decoded_key    // $74E2
                            cmp  #KEY_STOP    // $74E5
                            bne  l_1    // $74E7  kbd_decoded_key was not KEY_STOP?
                            jmp  dir_read_close_tail    // $74E9
-l_1:                       jsr  KERNAL_CHRIN    // $74EC
+l_1:                       jsr  CHRIN    // $74EC
                            tax    // $74EF
                            lda  hex_digit_hi_lut,x    // $74F0
                            jsr  dir_paint_glyph    // $74F3
                            lda  hex_digit_lo_lut,x    // $74F6
                            jsr  dir_paint_glyph    // $74F9
-                           jsr  KERNAL_CHRIN    // $74FC
-                           jsr  KERNAL_READST    // $74FF
-                           bne  dir_read_close_tail    // $7502  KERNAL_READST returned non-zero?
-l_2:                       jsr  KERNAL_CHRIN    // $7504
+                           jsr  CHRIN    // $74FC
+                           jsr  READST    // $74FF
+                           bne  dir_read_close_tail    // $7502  READST returned non-zero?
+l_2:                       jsr  CHRIN    // $7504
                            tax    // $7507
-                           beq  dir_entry_inner_loop    // $7508  KERNAL_CHRIN->A was zero?
+                           beq  dir_entry_inner_loop    // $7508  CHRIN->A was zero?
                            cmp  #$20    // $750A
-                           beq  l_2    // $750C  KERNAL_CHRIN->A was $20?
+                           beq  l_2    // $750C  CHRIN->A was $20?
                            cmp  #$12    // $750E
-                           beq  disk_menu_R_handler    // $7510  KERNAL_CHRIN->A was $12?
+                           beq  disk_menu_R_handler    // $7510  CHRIN->A was $12?
                            cmp  #$42    // $7512
-                           beq  disk_menu_B_handler    // $7514  KERNAL_CHRIN->A was $42?
+                           beq  disk_menu_B_handler    // $7514  CHRIN->A was $42?
                            lda  #$22    // $7516
                            jsr  dir_paint_glyph    // $7518
-l_3:                       jsr  KERNAL_CHRIN    // $751B
+l_3:                       jsr  CHRIN    // $751B
                            tax    // $751E
-                           beq  dir_entry_inner_loop    // $751F  KERNAL_CHRIN->A was zero?
+                           beq  dir_entry_inner_loop    // $751F  CHRIN->A was zero?
                            jsr  dir_paint_blocks_glyph    // $7521
                            cmp  #$22    // $7524
                            bne  l_3    // $7526  dir_paint_blocks_glyph->A was not $22?
-l_4:                       jsr  KERNAL_CHRIN    // $7528
+l_4:                       jsr  CHRIN    // $7528
                            tax    // $752B
-                           beq  dir_entry_inner_loop    // $752C  KERNAL_CHRIN->A was zero?
+                           beq  dir_entry_inner_loop    // $752C  CHRIN->A was zero?
                            cmp  #$20    // $752E
-                           beq  l_4    // $7530  KERNAL_CHRIN->A was $20?
+                           beq  l_4    // $7530  CHRIN->A was $20?
                            jsr  dir_paint_glyph    // $7532
 }
 
@@ -5981,9 +5981,9 @@ l_2:                       jsr  dir_paint_reset_cell    // $7557
 //   screen RAM via the paint helpers at dir_paint_blocks_glyph/dir_paint_glyph before this drain
 //   fires).
 dir_chrin_drain: {
-                           jsr  KERNAL_CHRIN    // $7564
+                           jsr  CHRIN    // $7564
                            tax    // $7567
-                           bne  dir_chrin_drain    // $7568  KERNAL_CHRIN->A was non-zero?
+                           bne  dir_chrin_drain    // $7568  CHRIN->A was non-zero?
                            jmp  dir_entry_inner_loop    // $756A
 }
 
@@ -5992,14 +5992,14 @@ dir_chrin_drain: {
 // ──────────────────────────────────────────────────────────────────────
 // Directory-read close tail.
 //
-//   callers:             dir_read_open (CHKOUT error); dir_read_open (CHKIN error); dir_entry_inner_loop (CLR-abort); dir_entry_inner_loop (KERNAL_READST STATUS-error); disk_confirm_prompt_loop (RUN/STOP cancel branch from input loop); fall-through from disk_confirm_prompt_template (24-line cap)
+//   callers:             dir_read_open (CHKOUT error); dir_read_open (CHKIN error); dir_entry_inner_loop (CLR-abort); dir_entry_inner_loop (READST STATUS-error); disk_confirm_prompt_loop (RUN/STOP cancel branch from input loop); fall-through from disk_confirm_prompt_template (24-line cap)
 //   registers clobbered: A, X, Y
 //
 //   Reached from any error path in dir_read_open/dir_entry_inner_loop (4 jump sites) plus the natural disk_clear_loop_smc → dir_read_open return — every directory-listing path funnels back here to release the IEC channel (CLOSE 1 + CLRCHN).
 dir_read_close_tail: {
                            lda  #$01    // $756D
-                           jsr  KERNAL_CLOSE    // $756F
-                           jsr  KERNAL_CLRCHN    // $7572
+                           jsr  CLOSE    // $756F
+                           jsr  CLRCHN    // $7572
                            rts    // $7575
 }
 
@@ -6042,7 +6042,7 @@ l_2:                       lda  disk_confirm_prompt_template,x    // $758F
 // Disk-band confirm-prompt input loop ('overwrite Y/N?').
 //
 //   callers:             Only reached as JMP disk_confirm_prompt_jmp_trampoline → disk_confirm_prompt_loop fall-through from the prompt-paint at disk_confirm_prompt_template (paints the prompt string disk_confirm_prompt_template = '\x12\x05\x01\x04 \x0f\x0f\x12\x05\x3f ' = REV-ON 'READ OR?' style banner). 1 references (disk_confirm_prompt_jmp_trampoline JMP disk_confirm_prompt_loop).
-//   inputs:              kbd_decoded_key = decoded key (set by kbd_scan); VIC_BORDER = border color (used as flash buffer).
+//   inputs:              kbd_decoded_key = decoded key (set by kbd_scan); VIC_EXTCOL = border color (used as flash buffer).
 //   outputs:             On confirm: JSR disk_menu_screen_init fires the staged action. On decline: file 1 closed via dir_read_close_tail. Border restored to $00 on either decision.
 //   registers clobbered: A, X, Y
 //
@@ -6053,17 +6053,17 @@ disk_confirm_prompt_loop: {
                            cmp  #KEY_N    // $759E
                            bne  l_1    // $75A0  kbd_decoded_key was not KEY_N?
                            lda  #$00    // $75A2
-                           sta  VIC_BORDER    // $75A4
+                           sta  VIC_EXTCOL    // $75A4
                            jmp  dir_read_close_tail    // $75A7
 l_1:                       cmp  #KEY_Y    // $75AA
                            bne  l_2    // $75AC  kbd_decoded_key was not KEY_Y?
                            lda  #$00    // $75AE
-                           sta  VIC_BORDER    // $75B0
+                           sta  VIC_EXTCOL    // $75B0
                            jsr  disk_menu_screen_init    // $75B3
                            jmp  dir_chrin_drain    // $75B6
-l_2:                       lda  VIC_BORDER    // $75B9
+l_2:                       lda  VIC_EXTCOL    // $75B9
                            eor  #$07    // $75BC
-                           sta  VIC_BORDER    // $75BE
+                           sta  VIC_EXTCOL    // $75BE
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -6073,7 +6073,7 @@ l_2:                       lda  VIC_BORDER    // $75B9
 //
 //   code edges:          fall-through from $75BE in disk_confirm_prompt_loop_2 (3 bytes earlier)
 //
-//   Sets border color via write VIC_BORDER from disk_confirm_prompt_loop then JMPs into disk_confirm_prompt_loop's input-poll loop. Not a separate function — see disk_confirm_prompt_loop.
+//   Sets border color via write VIC_EXTCOL from disk_confirm_prompt_loop then JMPs into disk_confirm_prompt_loop's input-poll loop. Not a separate function — see disk_confirm_prompt_loop.
 disk_confirm_prompt_jmp_trampoline: {
                            jmp  disk_confirm_prompt_loop    // $75C1
 }
@@ -6146,14 +6146,14 @@ dir_paint_reset_cell: {
 //    $0D RETURN → disk_menu_return_handler — load tune at cursor row (see LOAD path)
 disk_menu_input_loop: {
                            lda  #$00    // $75DB
-                           sta  VIC_BORDER    // $75DD
+                           sta  VIC_EXTCOL    // $75DD
                            jsr  dir_read_open    // $75E0
                            lda  dir_line_counter    // $75E3
                            sta  screen_ram    // $75E6
                            bne  l_1    // $75E9  dir_line_counter was non-zero?
                            lda  #$02    // $75EB
                            sta  border_color_state_a    // $75ED
-                           sta  VIC_BORDER    // $75F0
+                           sta  VIC_EXTCOL    // $75F0
 l_1:                       lda  #$00    // $75F3
                            sta  zp_ptr1_lo    // $75F5
                            lda  #$04    // $75F7
@@ -6161,7 +6161,7 @@ l_1:                       lda  #$00    // $75F3
                            clc    // $75FB
                            ldx  #$00    // $75FC
                            ldy  #$00    // $75FE
-                           jsr  KERNAL_PLOT    // $7600
+                           jsr  PLOT    // $7600
                            ldx  cbm_drive_num    // $7603
                            lda  hex_digit_rvs_screencode,x    // $7605
                            sta  screen_ram_row24    // $7608
@@ -6383,13 +6383,13 @@ disk_menu_return_handler: {
 // ──────────────────────────────────────────────────────────────────────
 // LOAD-failure border-flash panic loop.
 //
-//   callers:             disk_menu_return_handler (BCS load_failure_panic_loop = post-KERNAL-LOAD failure; the JSR tune_load_entry → kernal_load_call_site JSR KERNAL_LOAD returned with carry set), load_failure_panic_loop (JMP load_failure_panic_loop = post-OPEN failure in the secondary chain at disk_menu_save_arm).
+//   callers:             disk_menu_return_handler (BCS load_failure_panic_loop = post-KERNAL-LOAD failure; the JSR tune_load_entry → kernal_load_call_site JSR LOAD returned with carry set), load_failure_panic_loop (JMP load_failure_panic_loop = post-OPEN failure in the secondary chain at disk_menu_save_arm).
 //   inputs:              (none — terminal loop)
 //   registers clobbered: none (preserves A/X/Y)
 //
-//   increment VIC_BORDER / jump load_failure_panic_loop — fast colour-cycle on screen until reset. Same shape as panic_color_loop, border_flash_panic, save_failure_panic_loop. Reached only on KERNAL LOAD/OPEN errors during tune load.
+//   increment VIC_EXTCOL / jump load_failure_panic_loop — fast colour-cycle on screen until reset. Same shape as panic_color_loop, border_flash_panic, save_failure_panic_loop. Reached only on KERNAL LOAD/OPEN errors during tune load.
 load_failure_panic_loop: {
-                           inc  VIC_BORDER    // $76DE
+                           inc  VIC_EXTCOL    // $76DE
                            jmp  load_failure_panic_loop    // $76E1
 }
 
@@ -6468,9 +6468,9 @@ l_2:                       ldx  #$81    // $771B
 //   inputs:              (none — terminal loop)
 //   registers clobbered: none (preserves A/X/Y)
 //
-//   increment VIC_BORDER / jump save_failure_panic_loop. Companion to load_failure_panic_loop — reached during the SAVE / encode chain when an IEC bit-bang write or RLE encode step fails. Same shape as panic_color_loop / border_flash_panic / load_failure_panic_loop. Reached only on SAVE-failure error paths.
+//   increment VIC_EXTCOL / jump save_failure_panic_loop. Companion to load_failure_panic_loop — reached during the SAVE / encode chain when an IEC bit-bang write or RLE encode step fails. Same shape as panic_color_loop / border_flash_panic / load_failure_panic_loop. Reached only on SAVE-failure error paths.
 save_failure_panic_loop: {
-                           inc  VIC_BORDER    // $7735
+                           inc  VIC_EXTCOL    // $7735
                            jmp  save_failure_panic_loop    // $7738
         .text "PACKING IS VERY DANGEROUS.PROCEED? Y/N"    // $773B
         .text "DATA FOR SID #2 WILL NOT BE INCLUDED"    // $7761
@@ -6499,7 +6499,7 @@ l_1:                       lda  disk_title_bar_template,x    // $77AD
                            bpl  l_1    // $77B4  (X − 1) had bit 7 clear?
                            ldx  #$0B    // $77B6
 l_2:                       lda  disk_subtitle_template,x    // $77B8
-                           sta  SCREEN_RAM_ROW2_COL16,x    // $77BB
+                           sta  screen_ram_row02,x    // $77BB
                            dex    // $77BE
                            bpl  l_2    // $77BF  (X − 1) had bit 7 clear?
                            lda  stereo_enable    // $77C1
@@ -6806,21 +6806,21 @@ l_9:                       sec    // $7974
 //   callers:             1 code sites: $7895
 //   registers clobbered: A, X, Y
 //
-//   The single JSR KERNAL_LOAD in the entire static image is here at kernal_load_call_site.
+//   The single JSR LOAD in the entire static image is here at kernal_load_call_site.
 //   kernal_load_call_site is the canonical decoder-window start: KERNAL LOAD returns
 //   control to defMON at this address.
 kernal_load_wrapper: {
                            lda  save_name_buf_len    // $7990
                            ldx  #$7F    // $7993
                            ldy  #$79    // $7995
-                           jsr  KERNAL_SETNAM    // $7997
+                           jsr  SETNAM    // $7997
                            lda  #$01    // $799A
                            ldx  cbm_drive_num    // $799C
                            cpx  #$08    // $799E
                            bcs  l_1    // $79A0  cbm_drive_num was $08 or above?
                            ldx  #$08    // $79A2
 l_1:                       ldy  save_name_input_state    // $79A4
-                           jsr  KERNAL_SETLFS    // $79A7
+                           jsr  SETLFS    // $79A7
                            ldx  save_name_buf_byte0    // $79AA
                            ldy  save_name_buf_byte1    // $79AD
                            lda  #$00    // $79B0
@@ -6829,18 +6829,18 @@ l_1:                       ldy  save_name_input_state    // $79A4
 // ──────────────────────────────────────────────────────────────────────
 // $79B2  kernal_load_call_site
 // ──────────────────────────────────────────────────────────────────────
-// call KERNAL_LOAD — the one and only KERNAL LOAD call site.
+// call LOAD — the one and only KERNAL LOAD call site.
 //
 //   inputs:              A, X, Y
 //   registers clobbered: A, X, Y
 //
 //   code edges:          fall-through from $79B0 in kernal_load_wrapper_1 (2 bytes earlier)
 kernal_load_call_site: {
-                           jsr  KERNAL_LOAD    // $79B2
-                           bcs  l_1    // $79B5  KERNAL_LOAD returned carry set?
+                           jsr  LOAD    // $79B2
+                           bcs  l_1    // $79B5  LOAD returned carry set?
                            clc    // $79B7
                            rts    // $79B8
-l_1:                       inc  VIC_SP2_X.VIC_BG0    // $79B9
+l_1:                       inc  VIC_SP2X.VIC_BGCOL0    // $79B9
                            jmp  l_1    // $79BC
         .byte $38, $60    // $79BF
 }
@@ -6865,14 +6865,14 @@ save_setnam_prep: {
 l_1:                       lda  save_name_buf_len    // $79D3
                            ldx  #$7F    // $79D6
                            ldy  #$79    // $79D8
-l_2:                       jsr  KERNAL_SETNAM    // $79DA
+l_2:                       jsr  SETNAM    // $79DA
                            lda  #$00    // $79DD
                            ldx  cbm_drive_num    // $79DF
                            cpx  #$08    // $79E1
                            bcs  l_3    // $79E3  cbm_drive_num was $08 or above?
                            ldx  #$08    // $79E5
 l_3:                       ldy  #$00    // $79E7
-                           jsr  KERNAL_SETLFS    // $79E9
+                           jsr  SETLFS    // $79E9
                            lda  save_name_buf_byte0    // $79EC
                            sta  zp_decoder_dest_lo    // $79EF
                            lda  save_name_buf_byte1    // $79F1
@@ -6880,10 +6880,10 @@ l_3:                       ldy  #$00    // $79E7
                            ldx  save_name_buf_byte2    // $79F6
                            ldy  save_name_buf_byte3    // $79F9
                            lda  #$FD    // $79FC
-                           jsr  KERNAL_SAVE    // $79FE
-                           bcs  l_4    // $7A01  KERNAL_SAVE returned carry set?
+                           jsr  SAVE    // $79FE
+                           bcs  l_4    // $7A01  SAVE returned carry set?
                            rts    // $7A03
-l_4:                       inc  VIC_BORDER    // $7A04
+l_4:                       inc  VIC_EXTCOL    // $7A04
                            jmp  l_4    // $7A07
         .byte $60    // $7A0A
         .fill 245, $EA    // $7A0B-$7AFF
@@ -6939,7 +6939,7 @@ l_4:                       inc  VIC_BORDER    // $7A04
 //
 //   callers:             supercmd_cbm_shift_fallthrough (CTRL+F1 / CTRL+F3 stop-playback super-cmd arms in the CBM+F-key parser).
 //   inputs:              encoder_state_flag — must be non-zero (the BEQ at iec_tx_byte abandons the TX otherwise, jumping to the iec_tx_byte abort/cleanup tail with SEC).
-//   outputs:             CIA2 PA (CIA2_PRA) driven through ATN+CLK toggles to clock one byte out to the drive. Border (VIC_BORDER) flashed CYAN ($03) during the TX as a visual debug indicator. Returns CLC on success, SEC on abort.
+//   outputs:             CIA2 PA (CIA2_PRA) driven through ATN+CLK toggles to clock one byte out to the drive. Border (VIC_EXTCOL) flashed CYAN ($03) during the TX as a visual debug indicator. Returns CLC on success, SEC on abort.
 //   registers clobbered: A
 //
 //   Sends one byte to the 1541 via the serial bus's ATN/CLK/DATA handshake
@@ -6958,10 +6958,10 @@ iec_tx_byte: {
                            lda  CIA2_PRA    // $7F07
                            ora  #$20    // $7F0A
                            sta  CIA2_PRA    // $7F0C
-                           lda  VIC_BORDER    // $7F0F
+                           lda  VIC_EXTCOL    // $7F0F
                            pha    // $7F12
                            lda  #$03    // $7F13
-                           sta  VIC_BORDER    // $7F15
+                           sta  VIC_EXTCOL    // $7F15
                            lda  #$7F    // $7F18
                            sta  CIA1_PRA    // $7F1A
 l_1:                       bit  CIA1_PRB    // $7F1D
@@ -6969,13 +6969,13 @@ l_1:                       bit  CIA1_PRB    // $7F1D
                            bit  CIA2_PRA    // $7F22
                            bvs  l_1    // $7F25  CIA2_PRA had bit 6 set?
                            pla    // $7F27
-                           sta  VIC_BORDER    // $7F28
+                           sta  VIC_EXTCOL    // $7F28
                            lda  #$C7    // $7F2B
                            sta  CIA2_PRA    // $7F2D
                            clc    // $7F30
                            rts    // $7F31
 l_2:                       pla    // $7F32
-                           sta  VIC_BORDER    // $7F33
+                           sta  VIC_EXTCOL    // $7F33
                            lda  #$C7    // $7F36
                            sta  CIA2_PRA    // $7F38
                            lda  #$00    // $7F3B
@@ -7032,11 +7032,11 @@ l_1:                       rts    // $7F6E
 //   callers:             player_helper_band (post-iec_bus_quiesce quiesce tail, restores screen after a save session).
 //   registers clobbered: A
 //
-//   Sets bit 4 of VIC_CR1 (VIC control register 1), which on a real C64 enables the 24-row text display (not raster IRQ per se; the raster IRQ enable is on VIC_IRQ_MASK). Used as a 'show screen' helper after the IEC quiesce path blanks the display.
+//   Sets bit 4 of VIC_SCROLY (VIC control register 1), which on a real C64 enables the 24-row text display (not raster IRQ per se; the raster IRQ enable is on VIC_IRQMSK). Used as a 'show screen' helper after the IEC quiesce path blanks the display.
 vic_display_on: {
-                           lda  VIC_CR1    // $7F6F
+                           lda  VIC_SCROLY    // $7F6F
                            ora  #$10    // $7F72
-                           sta  VIC_CR1    // $7F74
+                           sta  VIC_SCROLY    // $7F74
                            rts    // $7F77
 }
 
@@ -7048,11 +7048,11 @@ vic_display_on: {
 //   callers:             iec_bus_quiesce (inside iec_bus_quiesce quiesce prologue).
 //   registers clobbered: A
 //
-//   Clears bit 4 of VIC_CR1, blanking the 24-row text display. Paired with vic_display_on (set). Used to blank the screen during the IEC bit-bang loop at iec_bus_quiesce so VIC bus contention doesn't disturb the timing-critical CIA2 PA toggles.
+//   Clears bit 4 of VIC_SCROLY, blanking the 24-row text display. Paired with vic_display_on (set). Used to blank the screen during the IEC bit-bang loop at iec_bus_quiesce so VIC bus contention doesn't disturb the timing-critical CIA2 PA toggles.
 vic_display_off: {
-                           lda  VIC_CR1    // $7F78
+                           lda  VIC_SCROLY    // $7F78
                            and  #$EF    // $7F7B
-                           sta  VIC_CR1    // $7F7D
+                           sta  VIC_SCROLY    // $7F7D
                            rts    // $7F80
 }
 
@@ -7062,7 +7062,7 @@ vic_display_off: {
 // IEC bus init / quiesce.
 //
 //   callers:             save_ui_entry (inside save_ui_entry prologue), disk_menu_close_tail (inside disk_menu_close_tail save_ui_entry cleanup tail).
-//   outputs:             CIA2_PRA = $C7 (IEC idle), VIC_CR1 bit 4 = 0 (display blanked), I-flag set (interrupts off — caller must CLI). 256 full toggle cycles burned to settle the bus.
+//   outputs:             CIA2_PRA = $C7 (IEC idle), VIC_SCROLY bit 4 = 0 (display blanked), I-flag set (interrupts off — caller must CLI). 256 full toggle cycles burned to settle the bus.
 //   registers clobbered: A, X, Y
 //
 //   Called from save_ui_entry prologue and disk_menu_close_tail cleanup tail, also from supercmd_cbm_shift_fallthrough (CTRL+F-key stop-playback paths). Disables interrupts (IRQ-off), blanks the VIC display (call vic_display_off), then runs a 256-iteration loop (iec_bus_quiesce) of alternating sta/X→CIA2_PRA writes — bit-banging the IEC CLK+DATA lines into a known idle state via paired transitions. Finishes with the canonical idle byte (CIA2_PRA = $C7).
@@ -7261,15 +7261,15 @@ l_2:                       dec  data_band_no_op_tail    // $807C
 //   Body layout:
 //    disk_status_read SETNAM(CPU_DDR) / SETLFS(LFN=$0F, dev=$08-or-$BA, secondary
 //    =$0F) / OPEN; BCS border_flash_panic on error (border-flash panic).
-//    disk_status_read LDX #$0F / CHKIN (KERNAL_CHKIN) — point default input at file
+//    disk_status_read LDX #$0F / CHKIN (CHKIN) — point default input at file
 //    $0F (the command channel).
 //    disk_status_inner_top-disk_status_inner_trampoline Stream-read inner loop:
-//    LDY #$00; JSR READST (KERNAL_READST); BNE disk_status_cleanup_tail (EOF/error);
-//    JSR CHRIN (KERNAL_CHRIN); JSR CHROUT (KERNAL_CHROUT); JMP disk_status_inner_top.
+//    LDY #$00; JSR READST (READST); BNE disk_status_cleanup_tail (EOF/error);
+//    JSR CHRIN (CHRIN); JSR CHROUT (CHROUT); JMP disk_status_inner_top.
 //    Prints the drive error string to screen one char at a
 //    time until READST goes non-zero.
-//    disk_status_cleanup_tail Tail / cleanup: LDA #$0F / JSR CLOSE (KERNAL_CLOSE); LDX #$00
-//    / JSR CHKIN (KERNAL_CHKIN) — restore default input (keyboard);
+//    disk_status_cleanup_tail Tail / cleanup: LDA #$0F / JSR CLOSE (CLOSE); LDX #$00
+//    / JSR CHKIN (CHKIN) — restore default input (keyboard);
 //    RTS.
 //
 //   Internal labels (NOT separate functions):
@@ -7277,23 +7277,23 @@ l_2:                       dec  data_band_no_op_tail    // $807C
 //    disk_status_cleanup_tail tail entry. Reached on stream-EOF/error (BNE from disk_status_inner_top) AND
 //    via JMP disk_status_alt_cleanup_trampoline (alternate cleanup path from the post-RTS dead
 //    bytes at border_flash_panic-disk_status_alt_cleanup_trampoline — an orphan branch; the
-//    border_flash_panic infinite-INC-VIC_BORDER sequence is the same border-flash
+//    border_flash_panic infinite-INC-VIC_EXTCOL sequence is the same border-flash
 //    panic shape as panic_color_loop).
 disk_status_read: {
                            lda  #$00    // $8080
                            ldx  #$00    // $8082
                            ldy  #$00    // $8084
-                           jsr  KERNAL_SETNAM    // $8086
+                           jsr  SETNAM    // $8086
                            lda  #$0F    // $8089
                            ldx  cbm_drive_num    // $808B
                            bne  l_1    // $808D  cbm_drive_num was non-zero?
                            ldx  #$08    // $808F
 l_1:                       ldy  #$0F    // $8091
-                           jsr  KERNAL_SETLFS    // $8093
-                           jsr  KERNAL_OPEN    // $8096
-                           bcs  border_flash_panic    // $8099  KERNAL_OPEN returned carry set?
+                           jsr  SETLFS    // $8093
+                           jsr  OPEN    // $8096
+                           bcs  border_flash_panic    // $8099  OPEN returned carry set?
                            ldx  #$0F    // $809B
-                           jsr  KERNAL_CHKIN    // $809D
+                           jsr  CHKIN    // $809D
                            ldy  #$00    // $80A0
 }
 
@@ -7306,10 +7306,10 @@ l_1:                       ldy  #$0F    // $8091
 //
 //   Reached only by jump disk_status_inner_trampoline (next iter). Not a separate function — see disk_status_read.
 disk_status_inner_top: {
-                           jsr  KERNAL_READST    // $80A2
-                           bne  disk_status_cleanup_tail    // $80A5  KERNAL_READST returned non-zero?
-                           jsr  KERNAL_CHRIN    // $80A7
-                           jsr  KERNAL_CHROUT    // $80AA
+                           jsr  READST    // $80A2
+                           bne  disk_status_cleanup_tail    // $80A5  READST returned non-zero?
+                           jsr  CHRIN    // $80A7
+                           jsr  CHROUT    // $80AA
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -7334,22 +7334,22 @@ disk_status_inner_trampoline: {
 //   Reached on stream-EOF/error and via jump disk_status_alt_cleanup_trampoline. Not a separate function — see disk_status_read.
 disk_status_cleanup_tail: {
                            lda  #$0F    // $80B0
-                           jsr  KERNAL_CLOSE    // $80B2
+                           jsr  CLOSE    // $80B2
                            ldx  #$00    // $80B5
-                           jsr  KERNAL_CHKIN    // $80B7
+                           jsr  CHKIN    // $80B7
                            rts    // $80BA
 }
 
 // ──────────────────────────────────────────────────────────────────────
 // $80BB  border_flash_panic
 // ──────────────────────────────────────────────────────────────────────
-// Border-flash panic loop (`increment VIC_BORDER / jump border_flash_panic`).
+// Border-flash panic loop (`increment VIC_EXTCOL / jump border_flash_panic`).
 //
 //   callers:             2 code sites: $8099, $80BE
 //
 //   Reached on disk_status_read KERNAL OPEN failure (disk_status_read →border_flash_panic) when carry and from border_flash_panic jump (alternate path). Visually freezes the screen with rapidly cycling border colors — only escape is RESET. Same shape as panic_color_loop boot panic. Not a separate function — see disk_status_read.
 border_flash_panic: {
-                           inc  VIC_BORDER    // $80BB
+                           inc  VIC_EXTCOL    // $80BB
                            jmp  border_flash_panic    // $80BE
         .byte $4C, $B0, $80    // $80C1
 }
@@ -8039,7 +8039,7 @@ statusline_print_zstring: {
                            stx  statusline_print_zstring + $0C    // $83E5
                            sty  statusline_print_zstring + $0D    // $83E8
                            ldx  #$00    // $83EB
-print_zstring_1:           lda  VEC_IRQ_HI,x    // $83ED
+print_zstring_1:           lda  CPU_IRQ_VECTOR_HI,x    // $83ED
                            jsr  statusline_print_char    // $83F0
                            inx    // $83F3
                            cpx  #$FF    // $83F4  ; ← (SMC operand at $83F5, no name)
@@ -8415,7 +8415,7 @@ l_1:                       cmp  #UI_MODE_SIDTAB    // $8550
 //     - A←$FF → write super_arg_count / write super_arg (mark super-write 'fresh').
 //     - A←$FF / →super_cmd_write_dispatch_bare_return when zero (abort path — only taken if writer_loop_count was pre-zeroed).
 //     - write super_cmd_writer_loop_count_smc (loop counter init).
-//     - call VEC_IRQ_HI (writer call; operand super_cmd_write_dispatch self-modded by field_writer_dispatcher from caller's X,Y).
+//     - call CPU_IRQ_VECTOR_HI (writer call; operand super_cmd_write_dispatch self-modded by field_writer_dispatcher from caller's X,Y).
 //
 //   After writer returns:
 //     - read super_cmd_writer_step_smc + A+=writer_loop_stride → write super_cmd_writer_step_smc (walk current_step by the per-iter stride from writer_loop_stride).
@@ -8424,7 +8424,7 @@ l_1:                       cmp  #UI_MODE_SIDTAB    // $8550
 //         - Y == 2 (seqLIST): A+=super_cmd_write_dispatch / →super_cmd_write_dispatch_bare_return when carry / write $02 / decrement loop / →field_writer_jsr_smc when nonzero.
 //         - Y == 4 (sidTAB): A+=super_cmd_write_dispatch / →super_cmd_write_dispatch when no-carry (continue) else increment Y $03 / compare Y=$6E (sidTAB ceiling) / →super_cmd_write_dispatch_bare_return when zero / Y→$03 / decrement loop / →field_writer_jsr_smc when nonzero.
 //
-//   super_cmd_write_dispatch_bare_return is a bare RTS reached on every overflow/abort path. The JSR VEC_IRQ_HI at field_writer_jsr_smc is self-modified by field_writer_dispatcher's caller chain — the writer call dispatches to one of the per-field writers.
+//   super_cmd_write_dispatch_bare_return is a bare RTS reached on every overflow/abort path. The JSR CPU_IRQ_VECTOR_HI at field_writer_jsr_smc is self-modified by field_writer_dispatcher's caller chain — the writer call dispatches to one of the per-field writers.
 super_cmd_write_dispatch: {
                            lda  #$FF    // $8564  ; ← (SMC operand at $8565, no name)
                            sta  super_arg_count    // $8566
@@ -8483,7 +8483,7 @@ super_cmd_write_dispatch: {
 //     $E357  seqLIST_writer_super_arg_dispatch  [seqLIST]
 //     $E4CF  seqlist_row_clone_setup           [seqLIST]
 //     $E4FD  seqlist_row_insert_setup          [seqLIST]
-field_writer_jsr_smc:      jsr  VEC_IRQ_HI    // $8575
+field_writer_jsr_smc:      jsr  CPU_IRQ_VECTOR_HI    // $8575
                            lda  super_cmd_writer_step_smc    // $8578
                            clc    // $857B
                            adc  writer_stride    // $857C
@@ -9189,17 +9189,17 @@ paint_page_smc_af_af_c8: {
 l_1:                       and  #$40    // $883B
                            beq  l_2    // $883D  (filter_volume_or_mode or sid2_register_write_body_$8D) had bit 6 clear?
                            lda  #$02    // $883F
-l_2:                       sta  COLOR_RAM + $22    // $8841
+l_2:                       sta  COLOUR_RAM + $22    // $8841
                            txa    // $8844
                            and  #$20    // $8845
                            beq  l_3    // $8847  ((filter_volume_or_mode or sid2_register_write_body_$8D) & $20) was zero?
                            lda  #$02    // $8849
-l_3:                       sta  COLOR_RAM + $21    // $884B
+l_3:                       sta  COLOUR_RAM + $21    // $884B
                            txa    // $884E
                            and  #$10    // $884F
                            beq  l_4    // $8851  ((filter_volume_or_mode or sid2_register_write_body_$8D) & $10) was zero?
                            lda  #$02    // $8853
-l_4:                       sta  COLOR_RAM + $20    // $8855
+l_4:                       sta  COLOUR_RAM + $20    // $8855
                            lda  sid_chip_view    // $8858
                            bne  paint_page_smc_af_aa_c8    // $885B  sid_chip_view was not SID_VIEW_1?
 }
@@ -9230,15 +9230,15 @@ paint_page_smc_af_aa_c8: {
 l_1:                       and  #$01    // $8866
                            beq  l_2    // $8868  ((filter_resonance_routing or sid2_silence_latch_acc) & $01) was zero?
                            lda  #$02    // $886A
-l_2:                       sta  COLOR_RAM + $09    // $886C
+l_2:                       sta  COLOUR_RAM + $09    // $886C
                            txa    // $886F
                            and  #$02    // $8870
-                           sta  COLOR_RAM + $12    // $8872
+                           sta  COLOUR_RAM + $12    // $8872
                            txa    // $8875
                            and  #$04    // $8876
                            beq  l_3    // $8878  ((filter_resonance_routing or sid2_silence_latch_acc) & $04) was zero?
                            lda  #$02    // $887A
-l_3:                       sta  COLOR_RAM + $1B    // $887C
+l_3:                       sta  COLOUR_RAM + $1B    // $887C
                            ldy  page_pair_counter    // $887F
                            jsr  pat_base_resolve_v012    // $8882
                            jsr  seqED_step_cursor_increment    // $8885
@@ -9247,7 +9247,7 @@ l_3:                       sta  COLOR_RAM + $1B    // $887C
                            asl    // $888C
                            tay    // $888D
                            lda  seqED_status_ruler_template,y    // $888E
-                           sta  SCREEN_RAM_ROW2_COL16    // $8891
+                           sta  screen_ram_row02    // $8891
                            lda  seqED_status_template_base,y    // $8894
                            sta  screen_ram + $51    // $8897
                            sta  screen_ram + $6C    // $889A
@@ -9264,8 +9264,8 @@ l_3:                       sta  COLOR_RAM + $1B    // $887C
                            ldx  #$02    // $88B3
                            bne  l_5    // $88B5  always taken
 l_4:                       ldx  #$03    // $88B7
-l_5:                       stx  COLOR_RAM + $52    // $88B9
-                           stx  COLOR_RAM + $53    // $88BC
+l_5:                       stx  COLOUR_RAM + $52    // $88B9
+                           stx  COLOUR_RAM + $53    // $88BC
                            iny    // $88BF
                            asl    // $88C0
                            sta  zp_paint_scratch    // $88C1
@@ -9315,8 +9315,8 @@ l_11:                      sta  screen_ram + $59    // $8916
                            ldx  #$02    // $8928
                            bne  l_13    // $892A  always taken
 l_12:                      ldx  #$03    // $892C
-l_13:                      stx  COLOR_RAM + $5B    // $892E
-                           stx  COLOR_RAM + $5C    // $8931
+l_13:                      stx  COLOUR_RAM + $5B    // $892E
+                           stx  COLOUR_RAM + $5C    // $8931
                            iny    // $8934
                            asl    // $8935
                            sta  zp_paint_scratch    // $8936
@@ -9366,8 +9366,8 @@ l_19:                      sta  screen_ram + $62    // $898B
                            ldx  #$02    // $899E
                            bne  l_21    // $89A0  always taken
 l_20:                      ldx  #$03    // $89A2
-l_21:                      stx  COLOR_RAM + $64    // $89A4
-                           stx  COLOR_RAM + $65    // $89A7
+l_21:                      stx  COLOUR_RAM + $64    // $89A4
+                           stx  COLOUR_RAM + $65    // $89A7
                            iny    // $89AA
                            asl    // $89AB
                            sta  zp_paint_scratch    // $89AC
@@ -9430,8 +9430,8 @@ l_28:                      lda  seqED_status_ruler_template,y    // $8A10
                            ldx  #$02    // $8A35
                            bne  l_30    // $8A37  always taken
 l_29:                      ldx  #$03    // $8A39
-l_30:                      stx  COLOR_RAM + $7A    // $8A3B
-                           stx  COLOR_RAM + $7B    // $8A3E
+l_30:                      stx  COLOUR_RAM + $7A    // $8A3B
+                           stx  COLOUR_RAM + $7B    // $8A3E
                            iny    // $8A41
                            asl    // $8A42
                            sta  zp_paint_scratch    // $8A43
@@ -9481,8 +9481,8 @@ l_36:                      sta  screen_ram + $81    // $8A98
                            ldx  #$02    // $8AAA
                            bne  l_38    // $8AAC  always taken
 l_37:                      ldx  #$03    // $8AAE
-l_38:                      stx  COLOR_RAM + $83    // $8AB0
-                           stx  COLOR_RAM + $84    // $8AB3
+l_38:                      stx  COLOUR_RAM + $83    // $8AB0
+                           stx  COLOUR_RAM + $84    // $8AB3
                            iny    // $8AB6
                            asl    // $8AB7
                            sta  zp_paint_scratch    // $8AB8
@@ -9532,8 +9532,8 @@ l_44:                      sta  screen_ram + $8A    // $8B0D
                            ldx  #$02    // $8B20
                            bne  l_46    // $8B22  always taken
 l_45:                      ldx  #$03    // $8B24
-l_46:                      stx  COLOR_RAM + $8C    // $8B26
-                           stx  COLOR_RAM + $8D    // $8B29
+l_46:                      stx  COLOUR_RAM + $8C    // $8B26
+                           stx  COLOUR_RAM + $8D    // $8B29
                            iny    // $8B2C
                            asl    // $8B2D
                            sta  zp_paint_scratch    // $8B2E
@@ -9596,8 +9596,8 @@ l_53:                      lda  seqED_status_ruler_template,y    // $8B92
                            ldx  #$02    // $8BB7
                            bne  l_55    // $8BB9  always taken
 l_54:                      ldx  #$03    // $8BBB
-l_55:                      stx  COLOR_RAM + $A2    // $8BBD
-                           stx  COLOR_RAM + $A3    // $8BC0
+l_55:                      stx  COLOUR_RAM + $A2    // $8BBD
+                           stx  COLOUR_RAM + $A3    // $8BC0
                            iny    // $8BC3
                            asl    // $8BC4
                            sta  zp_paint_scratch    // $8BC5
@@ -9647,8 +9647,8 @@ l_61:                      sta  screen_ram + $A9    // $8C1A
                            ldx  #$02    // $8C2C
                            bne  l_63    // $8C2E  always taken
 l_62:                      ldx  #$03    // $8C30
-l_63:                      stx  COLOR_RAM + $AB    // $8C32
-                           stx  COLOR_RAM + $AC    // $8C35
+l_63:                      stx  COLOUR_RAM + $AB    // $8C32
+                           stx  COLOUR_RAM + $AC    // $8C35
                            iny    // $8C38
                            asl    // $8C39
                            sta  zp_paint_scratch    // $8C3A
@@ -9698,8 +9698,8 @@ l_69:                      sta  screen_ram + $B2    // $8C8F
                            ldx  #$02    // $8CA2
                            bne  l_71    // $8CA4  always taken
 l_70:                      ldx  #$03    // $8CA6
-l_71:                      stx  COLOR_RAM + $B4    // $8CA8
-                           stx  COLOR_RAM + $B5    // $8CAB
+l_71:                      stx  COLOUR_RAM + $B4    // $8CA8
+                           stx  COLOUR_RAM + $B5    // $8CAB
                            iny    // $8CAE
                            asl    // $8CAF
                            sta  zp_paint_scratch    // $8CB0
@@ -9762,8 +9762,8 @@ l_78:                      lda  seqED_status_ruler_template,y    // $8D14
                            ldx  #$02    // $8D39
                            bne  l_80    // $8D3B  always taken
 l_79:                      ldx  #$03    // $8D3D
-l_80:                      stx  COLOR_RAM + $CA    // $8D3F
-                           stx  COLOR_RAM + $CB    // $8D42
+l_80:                      stx  COLOUR_RAM + $CA    // $8D3F
+                           stx  COLOUR_RAM + $CB    // $8D42
                            iny    // $8D45
                            asl    // $8D46
                            sta  zp_paint_scratch    // $8D47
@@ -9813,8 +9813,8 @@ l_86:                      sta  screen_ram + $D1    // $8D9C
                            ldx  #$02    // $8DAE
                            bne  l_88    // $8DB0  always taken
 l_87:                      ldx  #$03    // $8DB2
-l_88:                      stx  COLOR_RAM + $D3    // $8DB4
-                           stx  COLOR_RAM + $D4    // $8DB7
+l_88:                      stx  COLOUR_RAM + $D3    // $8DB4
+                           stx  COLOUR_RAM + $D4    // $8DB7
                            iny    // $8DBA
                            asl    // $8DBB
                            sta  zp_paint_scratch    // $8DBC
@@ -9864,8 +9864,8 @@ l_94:                      sta  screen_ram + $DA    // $8E11
                            ldx  #$02    // $8E24
                            bne  l_96    // $8E26  always taken
 l_95:                      ldx  #$03    // $8E28
-l_96:                      stx  COLOR_RAM + $DC    // $8E2A
-                           stx  COLOR_RAM + $DD    // $8E2D
+l_96:                      stx  COLOUR_RAM + $DC    // $8E2A
+                           stx  COLOUR_RAM + $DD    // $8E2D
                            iny    // $8E30
                            asl    // $8E31
                            sta  zp_paint_scratch    // $8E32
@@ -9911,7 +9911,7 @@ l_102:                     sta  screen_ram + $E3    // $8E87
                            jsr  pat_base_resolve_v012    // $8E91
                            ldy  #$00    // $8E94
 l_103:                     lda  seqED_status_ruler_template,y    // $8E96
-                           sta  KERNAL_KEYBUF_SCRATCH    // $8E99
+                           sta  screen_ram_row06    // $8E99
                            lda  seqED_status_template_base,y    // $8E9C
                            sta  screen_ram + $F1    // $8E9F
                            sta  screen_ram + $10C    // $8EA2
@@ -9928,8 +9928,8 @@ l_103:                     lda  seqED_status_ruler_template,y    // $8E96
                            ldx  #$02    // $8EBB
                            bne  l_105    // $8EBD  always taken
 l_104:                     ldx  #$03    // $8EBF
-l_105:                     stx  COLOR_RAM + $F2    // $8EC1
-                           stx  COLOR_RAM + $F3    // $8EC4
+l_105:                     stx  COLOUR_RAM + $F2    // $8EC1
+                           stx  COLOUR_RAM + $F3    // $8EC4
                            iny    // $8EC7
                            asl    // $8EC8
                            sta  zp_paint_scratch    // $8EC9
@@ -9979,7 +9979,7 @@ l_111:                     sta  screen_ram + $F9    // $8F1E
                            ldx  #$02    // $8F30
                            bne  l_113    // $8F32  always taken
 l_112:                     ldx  #$03    // $8F34
-l_113:                     stx  COLOR_RAM + $FB    // $8F36
+l_113:                     stx  COLOUR_RAM + $FB    // $8F36
                            stx  load_decoder_tail_jump    // $8F39
                            iny    // $8F3C
                            asl    // $8F3D
@@ -10030,8 +10030,8 @@ l_119:                     sta  screen_ram + $102    // $8F93
                            ldx  #$02    // $8FA6
                            bne  l_121    // $8FA8  always taken
 l_120:                     ldx  #$03    // $8FAA
-l_121:                     stx  COLOR_RAM + $104    // $8FAC
-                           stx  COLOR_RAM + $105    // $8FAF
+l_121:                     stx  COLOUR_RAM + $104    // $8FAC
+                           stx  COLOUR_RAM + $105    // $8FAF
                            iny    // $8FB2
                            asl    // $8FB3
                            sta  zp_paint_scratch    // $8FB4
@@ -10094,8 +10094,8 @@ l_128:                     lda  seqED_status_ruler_template,y    // $9018
                            ldx  #$02    // $903D
                            bne  l_130    // $903F  always taken
 l_129:                     ldx  #$03    // $9041
-l_130:                     stx  COLOR_RAM + $11A    // $9043
-                           stx  COLOR_RAM + $11B    // $9046
+l_130:                     stx  COLOUR_RAM + $11A    // $9043
+                           stx  COLOUR_RAM + $11B    // $9046
                            iny    // $9049
                            asl    // $904A
                            sta  zp_paint_scratch    // $904B
@@ -10145,8 +10145,8 @@ l_136:                     sta  screen_ram + $121    // $90A0
                            ldx  #$02    // $90B2
                            bne  l_138    // $90B4  always taken
 l_137:                     ldx  #$03    // $90B6
-l_138:                     stx  COLOR_RAM + $123    // $90B8
-                           stx  COLOR_RAM + $124    // $90BB
+l_138:                     stx  COLOUR_RAM + $123    // $90B8
+                           stx  COLOUR_RAM + $124    // $90BB
                            iny    // $90BE
                            asl    // $90BF
                            sta  zp_paint_scratch    // $90C0
@@ -10196,8 +10196,8 @@ l_144:                     sta  screen_ram + $12A    // $9115
                            ldx  #$02    // $9128
                            bne  l_146    // $912A  always taken
 l_145:                     ldx  #$03    // $912C
-l_146:                     stx  COLOR_RAM + $12C    // $912E
-                           stx  COLOR_RAM + $12D    // $9131
+l_146:                     stx  COLOUR_RAM + $12C    // $912E
+                           stx  COLOUR_RAM + $12D    // $9131
                            iny    // $9134
                            asl    // $9135
                            sta  zp_paint_scratch    // $9136
@@ -10260,8 +10260,8 @@ l_153:                     lda  seqED_status_ruler_template,y    // $919A
                            ldx  #$02    // $91BF
                            bne  l_155    // $91C1  always taken
 l_154:                     ldx  #$03    // $91C3
-l_155:                     stx  COLOR_RAM + $142    // $91C5
-                           stx  COLOR_RAM + $143    // $91C8
+l_155:                     stx  COLOUR_RAM + $142    // $91C5
+                           stx  COLOUR_RAM + $143    // $91C8
                            iny    // $91CB
                            asl    // $91CC
                            sta  zp_paint_scratch    // $91CD
@@ -10311,8 +10311,8 @@ l_161:                     sta  screen_ram + $149    // $9222
                            ldx  #$02    // $9234
                            bne  l_163    // $9236  always taken
 l_162:                     ldx  #$03    // $9238
-l_163:                     stx  COLOR_RAM + $14B    // $923A
-                           stx  COLOR_RAM + $14C    // $923D
+l_163:                     stx  COLOUR_RAM + $14B    // $923A
+                           stx  COLOUR_RAM + $14C    // $923D
                            iny    // $9240
                            asl    // $9241
                            sta  zp_paint_scratch    // $9242
@@ -10362,8 +10362,8 @@ l_169:                     sta  screen_ram + $152    // $9297
                            ldx  #$02    // $92AA
                            bne  l_171    // $92AC  always taken
 l_170:                     ldx  #$03    // $92AE
-l_171:                     stx  COLOR_RAM + $154    // $92B0
-                           stx  COLOR_RAM + $155    // $92B3
+l_171:                     stx  COLOUR_RAM + $154    // $92B0
+                           stx  COLOUR_RAM + $155    // $92B3
                            iny    // $92B6
                            asl    // $92B7
                            sta  zp_paint_scratch    // $92B8
@@ -10426,8 +10426,8 @@ l_178:                     lda  seqED_status_ruler_template,y    // $931C
                            ldx  #$02    // $9341
                            bne  l_180    // $9343  always taken
 l_179:                     ldx  #$03    // $9345
-l_180:                     stx  COLOR_RAM + $16A    // $9347
-                           stx  COLOR_RAM + $16B    // $934A
+l_180:                     stx  COLOUR_RAM + $16A    // $9347
+                           stx  COLOUR_RAM + $16B    // $934A
                            iny    // $934D
                            asl    // $934E
                            sta  zp_paint_scratch    // $934F
@@ -10477,8 +10477,8 @@ l_186:                     sta  screen_ram + $171    // $93A4
                            ldx  #$02    // $93B6
                            bne  l_188    // $93B8  always taken
 l_187:                     ldx  #$03    // $93BA
-l_188:                     stx  COLOR_RAM + $173    // $93BC
-                           stx  COLOR_RAM + $174    // $93BF
+l_188:                     stx  COLOUR_RAM + $173    // $93BC
+                           stx  COLOUR_RAM + $174    // $93BF
                            iny    // $93C2
                            asl    // $93C3
                            sta  zp_paint_scratch    // $93C4
@@ -10528,8 +10528,8 @@ l_194:                     sta  screen_ram + $17A    // $9419
                            ldx  #$02    // $942C
                            bne  l_196    // $942E  always taken
 l_195:                     ldx  #$03    // $9430
-l_196:                     stx  COLOR_RAM + $17C    // $9432
-                           stx  COLOR_RAM + $17D    // $9435
+l_196:                     stx  COLOUR_RAM + $17C    // $9432
+                           stx  COLOUR_RAM + $17D    // $9435
                            iny    // $9438
                            asl    // $9439
                            sta  zp_paint_scratch    // $943A
@@ -10592,8 +10592,8 @@ l_203:                     lda  seqED_status_ruler_template,y    // $949E
                            ldx  #$02    // $94C3
                            bne  l_205    // $94C5  always taken
 l_204:                     ldx  #$03    // $94C7
-l_205:                     stx  COLOR_RAM + $192    // $94C9
-                           stx  COLOR_RAM + $193    // $94CC
+l_205:                     stx  COLOUR_RAM + $192    // $94C9
+                           stx  COLOUR_RAM + $193    // $94CC
                            iny    // $94CF
                            asl    // $94D0
                            sta  zp_paint_scratch    // $94D1
@@ -10643,8 +10643,8 @@ l_211:                     sta  screen_ram + $199    // $9526
                            ldx  #$02    // $9538
                            bne  l_213    // $953A  always taken
 l_212:                     ldx  #$03    // $953C
-l_213:                     stx  COLOR_RAM + $19B    // $953E
-                           stx  COLOR_RAM + $19C    // $9541
+l_213:                     stx  COLOUR_RAM + $19B    // $953E
+                           stx  COLOUR_RAM + $19C    // $9541
                            iny    // $9544
                            asl    // $9545
                            sta  zp_paint_scratch    // $9546
@@ -10694,8 +10694,8 @@ l_219:                     sta  screen_ram + $1A2    // $959B
                            ldx  #$02    // $95AE
                            bne  l_221    // $95B0  always taken
 l_220:                     ldx  #$03    // $95B2
-l_221:                     stx  COLOR_RAM + $1A4    // $95B4
-                           stx  COLOR_RAM + $1A5    // $95B7
+l_221:                     stx  COLOUR_RAM + $1A4    // $95B4
+                           stx  COLOUR_RAM + $1A5    // $95B7
                            iny    // $95BA
                            asl    // $95BB
                            sta  zp_paint_scratch    // $95BC
@@ -10758,8 +10758,8 @@ l_228:                     lda  seqED_status_ruler_template,y    // $9620
                            ldx  #$02    // $9645
                            bne  l_230    // $9647  always taken
 l_229:                     ldx  #$03    // $9649
-l_230:                     stx  COLOR_RAM + $1BA    // $964B
-                           stx  COLOR_RAM + $1BB    // $964E
+l_230:                     stx  COLOUR_RAM + $1BA    // $964B
+                           stx  COLOUR_RAM + $1BB    // $964E
                            iny    // $9651
                            asl    // $9652
                            sta  zp_paint_scratch    // $9653
@@ -10809,8 +10809,8 @@ l_236:                     sta  screen_ram + $1C1    // $96A8
                            ldx  #$02    // $96BA
                            bne  l_238    // $96BC  always taken
 l_237:                     ldx  #$03    // $96BE
-l_238:                     stx  COLOR_RAM + $1C3    // $96C0
-                           stx  COLOR_RAM + $1C4    // $96C3
+l_238:                     stx  COLOUR_RAM + $1C3    // $96C0
+                           stx  COLOUR_RAM + $1C4    // $96C3
                            iny    // $96C6
                            asl    // $96C7
                            sta  zp_paint_scratch    // $96C8
@@ -10860,8 +10860,8 @@ l_244:                     sta  screen_ram + $1CA    // $971D
                            ldx  #$02    // $9730
                            bne  l_246    // $9732  always taken
 l_245:                     ldx  #$03    // $9734
-l_246:                     stx  COLOR_RAM + $1CC    // $9736
-                           stx  COLOR_RAM + $1CD    // $9739
+l_246:                     stx  COLOUR_RAM + $1CC    // $9736
+                           stx  COLOUR_RAM + $1CD    // $9739
                            iny    // $973C
                            asl    // $973D
                            sta  zp_paint_scratch    // $973E
@@ -10924,8 +10924,8 @@ l_253:                     lda  seqED_status_ruler_template,y    // $97A2
                            ldx  #$02    // $97C7
                            bne  l_255    // $97C9  always taken
 l_254:                     ldx  #$03    // $97CB
-l_255:                     stx  COLOR_RAM + $1E2    // $97CD
-                           stx  COLOR_RAM + $1E3    // $97D0
+l_255:                     stx  COLOUR_RAM + $1E2    // $97CD
+                           stx  COLOUR_RAM + $1E3    // $97D0
                            iny    // $97D3
                            asl    // $97D4
                            sta  zp_paint_scratch    // $97D5
@@ -10975,8 +10975,8 @@ l_261:                     sta  screen_ram + $1E9    // $982A
                            ldx  #$02    // $983C
                            bne  l_263    // $983E  always taken
 l_262:                     ldx  #$03    // $9840
-l_263:                     stx  COLOR_RAM + $1EB    // $9842
-                           stx  COLOR_RAM + $1EC    // $9845
+l_263:                     stx  COLOUR_RAM + $1EB    // $9842
+                           stx  COLOUR_RAM + $1EC    // $9845
                            iny    // $9848
                            asl    // $9849
                            sta  zp_paint_scratch    // $984A
@@ -11026,8 +11026,8 @@ l_269:                     sta  screen_ram + $1F2    // $989F
                            ldx  #$02    // $98B2
                            bne  l_271    // $98B4  always taken
 l_270:                     ldx  #$03    // $98B6
-l_271:                     stx  COLOR_RAM + $1F4    // $98B8
-                           stx  COLOR_RAM + $1F5    // $98BB
+l_271:                     stx  COLOUR_RAM + $1F4    // $98B8
+                           stx  COLOUR_RAM + $1F5    // $98BB
                            iny    // $98BE
                            asl    // $98BF
                            sta  zp_paint_scratch    // $98C0
@@ -11090,8 +11090,8 @@ l_278:                     lda  seqED_status_ruler_template,y    // $9924
                            ldx  #$02    // $9949
                            bne  l_280    // $994B  always taken
 l_279:                     ldx  #$03    // $994D
-l_280:                     stx  COLOR_RAM + $20A    // $994F
-                           stx  COLOR_RAM + $20B    // $9952
+l_280:                     stx  COLOUR_RAM + $20A    // $994F
+                           stx  COLOUR_RAM + $20B    // $9952
                            iny    // $9955
                            asl    // $9956
                            sta  zp_paint_scratch    // $9957
@@ -11141,8 +11141,8 @@ l_286:                     sta  screen_ram + $211    // $99AC
                            ldx  #$02    // $99BE
                            bne  l_288    // $99C0  always taken
 l_287:                     ldx  #$03    // $99C2
-l_288:                     stx  COLOR_RAM + $213    // $99C4
-                           stx  COLOR_RAM + $214    // $99C7
+l_288:                     stx  COLOUR_RAM + $213    // $99C4
+                           stx  COLOUR_RAM + $214    // $99C7
                            iny    // $99CA
                            asl    // $99CB
                            sta  zp_paint_scratch    // $99CC
@@ -11192,8 +11192,8 @@ l_294:                     sta  screen_ram + $21A    // $9A21
                            ldx  #$02    // $9A34
                            bne  l_296    // $9A36  always taken
 l_295:                     ldx  #$03    // $9A38
-l_296:                     stx  COLOR_RAM + $21C    // $9A3A
-                           stx  COLOR_RAM + $21D    // $9A3D
+l_296:                     stx  COLOUR_RAM + $21C    // $9A3A
+                           stx  COLOUR_RAM + $21D    // $9A3D
                            iny    // $9A40
                            asl    // $9A41
                            sta  zp_paint_scratch    // $9A42
@@ -11256,8 +11256,8 @@ l_303:                     lda  seqED_status_ruler_template,y    // $9AA6
                            ldx  #$02    // $9ACB
                            bne  l_305    // $9ACD  always taken
 l_304:                     ldx  #$03    // $9ACF
-l_305:                     stx  COLOR_RAM + $232    // $9AD1
-                           stx  COLOR_RAM + $233    // $9AD4
+l_305:                     stx  COLOUR_RAM + $232    // $9AD1
+                           stx  COLOUR_RAM + $233    // $9AD4
                            iny    // $9AD7
                            asl    // $9AD8
                            sta  zp_paint_scratch    // $9AD9
@@ -11307,8 +11307,8 @@ l_311:                     sta  screen_ram + $239    // $9B2E
                            ldx  #$02    // $9B40
                            bne  l_313    // $9B42  always taken
 l_312:                     ldx  #$03    // $9B44
-l_313:                     stx  COLOR_RAM + $23B    // $9B46
-                           stx  COLOR_RAM + $23C    // $9B49
+l_313:                     stx  COLOUR_RAM + $23B    // $9B46
+                           stx  COLOUR_RAM + $23C    // $9B49
                            iny    // $9B4C
                            asl    // $9B4D
                            sta  zp_paint_scratch    // $9B4E
@@ -11358,8 +11358,8 @@ l_319:                     sta  screen_ram + $242    // $9BA3
                            ldx  #$02    // $9BB6
                            bne  l_321    // $9BB8  always taken
 l_320:                     ldx  #$03    // $9BBA
-l_321:                     stx  COLOR_RAM + $244    // $9BBC
-                           stx  COLOR_RAM + $245    // $9BBF
+l_321:                     stx  COLOUR_RAM + $244    // $9BBC
+                           stx  COLOUR_RAM + $245    // $9BBF
                            iny    // $9BC2
                            asl    // $9BC3
                            sta  zp_paint_scratch    // $9BC4
@@ -11422,8 +11422,8 @@ l_328:                     lda  seqED_status_ruler_template,y    // $9C28
                            ldx  #$02    // $9C4D
                            bne  l_330    // $9C4F  always taken
 l_329:                     ldx  #$03    // $9C51
-l_330:                     stx  COLOR_RAM + $25A    // $9C53
-                           stx  COLOR_RAM + $25B    // $9C56
+l_330:                     stx  COLOUR_RAM + $25A    // $9C53
+                           stx  COLOUR_RAM + $25B    // $9C56
                            iny    // $9C59
                            asl    // $9C5A
                            sta  zp_paint_scratch    // $9C5B
@@ -11473,8 +11473,8 @@ l_336:                     sta  screen_ram + $261    // $9CB0
                            ldx  #$02    // $9CC2
                            bne  l_338    // $9CC4  always taken
 l_337:                     ldx  #$03    // $9CC6
-l_338:                     stx  COLOR_RAM + $263    // $9CC8
-                           stx  COLOR_RAM + $264    // $9CCB
+l_338:                     stx  COLOUR_RAM + $263    // $9CC8
+                           stx  COLOUR_RAM + $264    // $9CCB
                            iny    // $9CCE
                            asl    // $9CCF
                            sta  zp_paint_scratch    // $9CD0
@@ -11524,8 +11524,8 @@ l_344:                     sta  screen_ram + $26A    // $9D25
                            ldx  #$02    // $9D38
                            bne  l_346    // $9D3A  always taken
 l_345:                     ldx  #$03    // $9D3C
-l_346:                     stx  COLOR_RAM + $26C    // $9D3E
-                           stx  COLOR_RAM + $26D    // $9D41
+l_346:                     stx  COLOUR_RAM + $26C    // $9D3E
+                           stx  COLOUR_RAM + $26D    // $9D41
                            iny    // $9D44
                            asl    // $9D45
                            sta  zp_paint_scratch    // $9D46
@@ -11588,8 +11588,8 @@ l_353:                     lda  seqED_status_ruler_template,y    // $9DAA
                            ldx  #$02    // $9DCF
                            bne  l_355    // $9DD1  always taken
 l_354:                     ldx  #$03    // $9DD3
-l_355:                     stx  COLOR_RAM + $282    // $9DD5
-                           stx  COLOR_RAM + $283    // $9DD8
+l_355:                     stx  COLOUR_RAM + $282    // $9DD5
+                           stx  COLOUR_RAM + $283    // $9DD8
                            iny    // $9DDB
                            asl    // $9DDC
                            sta  zp_paint_scratch    // $9DDD
@@ -11639,8 +11639,8 @@ l_361:                     sta  screen_ram + $289    // $9E32
                            ldx  #$02    // $9E44
                            bne  l_363    // $9E46  always taken
 l_362:                     ldx  #$03    // $9E48
-l_363:                     stx  COLOR_RAM + $28B    // $9E4A
-                           stx  COLOR_RAM + $28C    // $9E4D
+l_363:                     stx  COLOUR_RAM + $28B    // $9E4A
+                           stx  COLOUR_RAM + $28C    // $9E4D
                            iny    // $9E50
                            asl    // $9E51
                            sta  zp_paint_scratch    // $9E52
@@ -11690,8 +11690,8 @@ l_369:                     sta  screen_ram + $292    // $9EA7
                            ldx  #$02    // $9EBA
                            bne  l_371    // $9EBC  always taken
 l_370:                     ldx  #$03    // $9EBE
-l_371:                     stx  COLOR_RAM + $294    // $9EC0
-                           stx  COLOR_RAM + $295    // $9EC3
+l_371:                     stx  COLOUR_RAM + $294    // $9EC0
+                           stx  COLOUR_RAM + $295    // $9EC3
                            iny    // $9EC6
                            asl    // $9EC7
                            sta  zp_paint_scratch    // $9EC8
@@ -11754,8 +11754,8 @@ l_378:                     lda  seqED_status_ruler_template,y    // $9F2C
                            ldx  #$02    // $9F51
                            bne  l_380    // $9F53  always taken
 l_379:                     ldx  #$03    // $9F55
-l_380:                     stx  COLOR_RAM + $2AA    // $9F57
-                           stx  COLOR_RAM + $2AB    // $9F5A
+l_380:                     stx  COLOUR_RAM + $2AA    // $9F57
+                           stx  COLOUR_RAM + $2AB    // $9F5A
                            iny    // $9F5D
                            asl    // $9F5E
                            sta  zp_paint_scratch    // $9F5F
@@ -11805,8 +11805,8 @@ l_386:                     sta  screen_ram + $2B1    // $9FB4
                            ldx  #$02    // $9FC6
                            bne  l_388    // $9FC8  always taken
 l_387:                     ldx  #$03    // $9FCA
-l_388:                     stx  COLOR_RAM + $2B3    // $9FCC
-                           stx  COLOR_RAM + $2B4    // $9FCF
+l_388:                     stx  COLOUR_RAM + $2B3    // $9FCC
+                           stx  COLOUR_RAM + $2B4    // $9FCF
                            iny    // $9FD2
                            asl    // $9FD3
                            sta  zp_paint_scratch    // $9FD4
@@ -11856,8 +11856,8 @@ l_394:                     sta  screen_ram + $2BA    // $A029
                            ldx  #$02    // $A03C
                            bne  l_396    // $A03E  always taken
 l_395:                     ldx  #$03    // $A040
-l_396:                     stx  COLOR_RAM + $2BC    // $A042
-                           stx  COLOR_RAM + $2BD    // $A045
+l_396:                     stx  COLOUR_RAM + $2BC    // $A042
+                           stx  COLOUR_RAM + $2BD    // $A045
                            iny    // $A048
                            asl    // $A049
                            sta  zp_paint_scratch    // $A04A
@@ -11920,8 +11920,8 @@ l_403:                     lda  seqED_status_ruler_template,y    // $A0AE
                            ldx  #$02    // $A0D3
                            bne  l_405    // $A0D5  always taken
 l_404:                     ldx  #$03    // $A0D7
-l_405:                     stx  COLOR_RAM + $2D2    // $A0D9
-                           stx  COLOR_RAM + $2D3    // $A0DC
+l_405:                     stx  COLOUR_RAM + $2D2    // $A0D9
+                           stx  COLOUR_RAM + $2D3    // $A0DC
                            iny    // $A0DF
                            asl    // $A0E0
                            sta  zp_paint_scratch    // $A0E1
@@ -11971,8 +11971,8 @@ l_411:                     sta  screen_ram + $2D9    // $A136
                            ldx  #$02    // $A148
                            bne  l_413    // $A14A  always taken
 l_412:                     ldx  #$03    // $A14C
-l_413:                     stx  COLOR_RAM + $2DB    // $A14E
-                           stx  COLOR_RAM + $2DC    // $A151
+l_413:                     stx  COLOUR_RAM + $2DB    // $A14E
+                           stx  COLOUR_RAM + $2DC    // $A151
                            iny    // $A154
                            asl    // $A155
                            sta  zp_paint_scratch    // $A156
@@ -12022,8 +12022,8 @@ l_419:                     sta  screen_ram + $2E2    // $A1AB
                            ldx  #$02    // $A1BE
                            bne  l_421    // $A1C0  always taken
 l_420:                     ldx  #$03    // $A1C2
-l_421:                     stx  COLOR_RAM + $2E4    // $A1C4
-                           stx  COLOR_RAM + $2E5    // $A1C7
+l_421:                     stx  COLOUR_RAM + $2E4    // $A1C4
+                           stx  COLOUR_RAM + $2E5    // $A1C7
                            iny    // $A1CA
                            asl    // $A1CB
                            sta  zp_paint_scratch    // $A1CC
@@ -12086,8 +12086,8 @@ l_428:                     lda  seqED_status_ruler_template,y    // $A230
                            ldx  #$02    // $A255
                            bne  l_430    // $A257  always taken
 l_429:                     ldx  #$03    // $A259
-l_430:                     stx  COLOR_RAM + $2FA    // $A25B
-                           stx  COLOR_RAM + $2FB    // $A25E
+l_430:                     stx  COLOUR_RAM + $2FA    // $A25B
+                           stx  COLOUR_RAM + $2FB    // $A25E
                            iny    // $A261
                            asl    // $A262
                            sta  zp_paint_scratch    // $A263
@@ -12137,8 +12137,8 @@ l_436:                     sta  screen_ram + $301    // $A2B8
                            ldx  #$02    // $A2CA
                            bne  l_438    // $A2CC  always taken
 l_437:                     ldx  #$03    // $A2CE
-l_438:                     stx  COLOR_RAM + $303    // $A2D0
-                           stx  COLOR_RAM + $304    // $A2D3
+l_438:                     stx  COLOUR_RAM + $303    // $A2D0
+                           stx  COLOUR_RAM + $304    // $A2D3
                            iny    // $A2D6
                            asl    // $A2D7
                            sta  zp_paint_scratch    // $A2D8
@@ -12188,8 +12188,8 @@ l_444:                     sta  screen_ram + $30A    // $A32D
                            ldx  #$02    // $A340
                            bne  l_446    // $A342  always taken
 l_445:                     ldx  #$03    // $A344
-l_446:                     stx  COLOR_RAM + $30C    // $A346
-                           stx  COLOR_RAM + $30D    // $A349
+l_446:                     stx  COLOUR_RAM + $30C    // $A346
+                           stx  COLOUR_RAM + $30D    // $A349
                            iny    // $A34C
                            asl    // $A34D
                            sta  zp_paint_scratch    // $A34E
@@ -12252,8 +12252,8 @@ l_453:                     lda  seqED_status_ruler_template,y    // $A3B2
                            ldx  #$02    // $A3D7
                            bne  l_455    // $A3D9  always taken
 l_454:                     ldx  #$03    // $A3DB
-l_455:                     stx  COLOR_RAM + $322    // $A3DD
-                           stx  COLOR_RAM + $323    // $A3E0
+l_455:                     stx  COLOUR_RAM + $322    // $A3DD
+                           stx  COLOUR_RAM + $323    // $A3E0
                            iny    // $A3E3
                            asl    // $A3E4
                            sta  zp_paint_scratch    // $A3E5
@@ -12303,8 +12303,8 @@ l_461:                     sta  screen_ram + $329    // $A43A
                            ldx  #$02    // $A44C
                            bne  l_463    // $A44E  always taken
 l_462:                     ldx  #$03    // $A450
-l_463:                     stx  COLOR_RAM + $32B    // $A452
-                           stx  COLOR_RAM + $32C    // $A455
+l_463:                     stx  COLOUR_RAM + $32B    // $A452
+                           stx  COLOUR_RAM + $32C    // $A455
                            iny    // $A458
                            asl    // $A459
                            sta  zp_paint_scratch    // $A45A
@@ -12365,8 +12365,8 @@ l_4:                       sta  screen_ram + $332    // $A4AF
                            ldx  #$02    // $A4C2
                            bne  l_6    // $A4C4  always taken
 l_5:                       ldx  #$03    // $A4C6
-l_6:                       stx  COLOR_RAM + $334    // $A4C8
-                           stx  COLOR_RAM + $335    // $A4CB
+l_6:                       stx  COLOUR_RAM + $334    // $A4C8
+                           stx  COLOUR_RAM + $335    // $A4CB
                            iny    // $A4CE
                            asl    // $A4CF
                            sta  zp_paint_scratch    // $A4D0
@@ -12429,8 +12429,8 @@ l_13:                      lda  seqED_status_ruler_template,y    // $A534
                            ldx  #$02    // $A559
                            bne  l_15    // $A55B  always taken
 l_14:                      ldx  #$03    // $A55D
-l_15:                      stx  COLOR_RAM + $34A    // $A55F
-                           stx  COLOR_RAM + $34B    // $A562
+l_15:                      stx  COLOUR_RAM + $34A    // $A55F
+                           stx  COLOUR_RAM + $34B    // $A562
                            iny    // $A565
                            asl    // $A566
                            sta  zp_paint_scratch    // $A567
@@ -12480,8 +12480,8 @@ l_21:                      sta  screen_ram + $351    // $A5BC
                            ldx  #$02    // $A5CE
                            bne  l_23    // $A5D0  always taken
 l_22:                      ldx  #$03    // $A5D2
-l_23:                      stx  COLOR_RAM + $353    // $A5D4
-                           stx  COLOR_RAM + $354    // $A5D7
+l_23:                      stx  COLOUR_RAM + $353    // $A5D4
+                           stx  COLOUR_RAM + $354    // $A5D7
                            iny    // $A5DA
                            asl    // $A5DB
                            sta  zp_paint_scratch    // $A5DC
@@ -12531,8 +12531,8 @@ l_29:                      sta  screen_ram + $35A    // $A631
                            ldx  #$02    // $A644
                            bne  l_31    // $A646  always taken
 l_30:                      ldx  #$03    // $A648
-l_31:                      stx  COLOR_RAM + $35C    // $A64A
-                           stx  COLOR_RAM + $35D    // $A64D
+l_31:                      stx  COLOUR_RAM + $35C    // $A64A
+                           stx  COLOUR_RAM + $35D    // $A64D
                            iny    // $A650
                            asl    // $A651
                            sta  zp_paint_scratch    // $A652
@@ -12595,8 +12595,8 @@ l_38:                      lda  seqED_status_ruler_template,y    // $A6B6
                            ldx  #$02    // $A6DB
                            bne  l_40    // $A6DD  always taken
 l_39:                      ldx  #$03    // $A6DF
-l_40:                      stx  COLOR_RAM + $372    // $A6E1
-                           stx  COLOR_RAM + $373    // $A6E4
+l_40:                      stx  COLOUR_RAM + $372    // $A6E1
+                           stx  COLOUR_RAM + $373    // $A6E4
                            iny    // $A6E7
                            asl    // $A6E8
                            sta  zp_paint_scratch    // $A6E9
@@ -12646,8 +12646,8 @@ l_46:                      sta  screen_ram + $379    // $A73E
                            ldx  #$02    // $A750
                            bne  l_48    // $A752  always taken
 l_47:                      ldx  #$03    // $A754
-l_48:                      stx  COLOR_RAM + $37B    // $A756
-                           stx  COLOR_RAM + $37C    // $A759
+l_48:                      stx  COLOUR_RAM + $37B    // $A756
+                           stx  COLOUR_RAM + $37C    // $A759
                            iny    // $A75C
                            asl    // $A75D
                            sta  zp_paint_scratch    // $A75E
@@ -12697,8 +12697,8 @@ l_54:                      sta  screen_ram + $382    // $A7B3
                            ldx  #$02    // $A7C6
                            bne  l_56    // $A7C8  always taken
 l_55:                      ldx  #$03    // $A7CA
-l_56:                      stx  COLOR_RAM + $384    // $A7CC
-                           stx  COLOR_RAM + $385    // $A7CF
+l_56:                      stx  COLOUR_RAM + $384    // $A7CC
+                           stx  COLOUR_RAM + $385    // $A7CF
                            iny    // $A7D2
                            asl    // $A7D3
                            sta  zp_paint_scratch    // $A7D4
@@ -12761,8 +12761,8 @@ l_63:                      lda  seqED_status_ruler_template,y    // $A838
                            ldx  #$02    // $A85D
                            bne  l_65    // $A85F  always taken
 l_64:                      ldx  #$03    // $A861
-l_65:                      stx  COLOR_RAM + $39A    // $A863
-                           stx  COLOR_RAM + $39B    // $A866
+l_65:                      stx  COLOUR_RAM + $39A    // $A863
+                           stx  COLOUR_RAM + $39B    // $A866
                            iny    // $A869
                            asl    // $A86A
                            sta  zp_paint_scratch    // $A86B
@@ -12812,8 +12812,8 @@ l_71:                      sta  screen_ram + $3A1    // $A8C0
                            ldx  #$02    // $A8D2
                            bne  l_73    // $A8D4  always taken
 l_72:                      ldx  #$03    // $A8D6
-l_73:                      stx  COLOR_RAM + $3A3    // $A8D8
-                           stx  COLOR_RAM + $3A4    // $A8DB
+l_73:                      stx  COLOUR_RAM + $3A3    // $A8D8
+                           stx  COLOUR_RAM + $3A4    // $A8DB
                            iny    // $A8DE
                            asl    // $A8DF
                            sta  zp_paint_scratch    // $A8E0
@@ -12863,8 +12863,8 @@ l_79:                      sta  screen_ram + $3AA    // $A935
                            ldx  #$02    // $A948
                            bne  l_81    // $A94A  always taken
 l_80:                      ldx  #$03    // $A94C
-l_81:                      stx  COLOR_RAM + $3AC    // $A94E
-                           stx  COLOR_RAM + $3AD    // $A951
+l_81:                      stx  COLOUR_RAM + $3AC    // $A94E
+                           stx  COLOUR_RAM + $3AD    // $A951
                            iny    // $A954
                            asl    // $A955
                            sta  zp_paint_scratch    // $A956
@@ -13008,7 +13008,7 @@ l_1:                       ldx  arranger_v3_sid2,y    // $AA2F
 // ──────────────────────────────────────────────────────────────────────
 // $AA57  vic_sprite_init
 // ──────────────────────────────────────────────────────────────────────
-// sta #$1F → VIC_SPRITE_ENABLE (sprite enable bits 0-4), VIC_SPRITE_BG_PRIO (sprite-bg priority), VIC_SPRITE_MC (multi-color), VIC_SPRITE_X_EXPAND (xscale); sta #$02 → VIC_SPRITE_MC0; sta #$24 → VIC_SPRITE_MC1.
+// sta #$1F → VIC_SPENA (sprite enable bits 0-4), VIC_SPBGPR (sprite-bg priority), VIC_SPMC (multi-color), VIC_XXPAND (xscale); sta #$02 → VIC_SPMC0; sta #$24 → VIC_SPMC1.
 //
 //   callers:             5 code sites: $089B, $8255, $BC05, $BC45, $BC9C
 //   outputs:             X, Y
@@ -13017,37 +13017,37 @@ l_1:                       ldx  arranger_v3_sid2,y    // $AA2F
 //   Sets up VIC-II sprites for the cursor highlight + scroll indicators.
 vic_sprite_init: {
                            lda  #$1F    // $AA57
-                           sta  VIC_SP2_X.VIC_SPRITE_ENABLE    // $AA59  ; VIC_SPRITE_ENABLE := sprites on: 0/1/2/3/4
-                           sta  VIC_SP2_X.VIC_SPRITE_BG_PRIO    // $AA5C
-                           sta  VIC_SP2_X.VIC_SPRITE_X_EXPAND    // $AA5F
-                           sta  VIC_SPRITE_MC    // $AA62
+                           sta  VIC_SP2X.VIC_SPENA    // $AA59  ; VIC_SPENA := sprites on: 0/1/2/3/4
+                           sta  VIC_SP2X.VIC_SPBGPR    // $AA5C
+                           sta  VIC_SP2X.VIC_XXPAND    // $AA5F
+                           sta  VIC_SPMC    // $AA62
                            lda  #$02    // $AA65
-                           sta  VIC_SPRITE_MC0    // $AA67
+                           sta  VIC_SPMC0    // $AA67
                            lda  #$24    // $AA6A
                            sta  ram_under_io    // $AA6C
                            lda  #$54    // $AA6F
-                           sta  VIC_SP1_X    // $AA71
+                           sta  VIC_SP1X    // $AA71
                            lda  #$84    // $AA74
-                           sta  VIC_SP2_X    // $AA76
+                           sta  VIC_SP2X    // $AA76
                            lda  #$B4    // $AA79
-                           sta  VIC_SP2_X.VIC_SP3_X    // $AA7B
+                           sta  VIC_SP2X.VIC_SP3X    // $AA7B
                            lda  #$CC    // $AA7E
-                           sta  VIC_SP2_X.VIC_SP4_X    // $AA80
+                           sta  VIC_SP2X.VIC_SP4X    // $AA80
                            lda  #$81    // $AA83
-                           sta  VIC_SP0_Y    // $AA85
-                           sta  ram_under_io.VIC_SP1_Y    // $AA88
-                           sta  VIC_SP2_Y    // $AA8B
-                           sta  VIC_SP3_Y    // $AA8E
-                           sta  VIC_SP4_Y    // $AA91
+                           sta  VIC_SP0Y    // $AA85
+                           sta  ram_under_io.VIC_SP1Y    // $AA88
+                           sta  VIC_SP2Y    // $AA8B
+                           sta  VIC_SP3Y    // $AA8E
+                           sta  VIC_SP4Y    // $AA91
                            lda  #$00    // $AA94
-                           sta  VIC_SP2_X.VIC_SPRITES_X_MSB    // $AA96
+                           sta  VIC_SP2X.VIC_MSIGX    // $AA96
                            lda  #$0B    // $AA99
                            lda  #$00    // $AA9B
-                           sta  VIC_SP0_COL    // $AA9D
-                           sta  VIC_SP2_X.VIC_SP1_COL    // $AAA0
-                           sta  VIC_SP2_COL    // $AAA3
-                           sta  VIC_SP3_COL    // $AAA6
-                           sta  VIC_SP2_X.VIC_SP4_COL    // $AAA9
+                           sta  VIC_SP0COL    // $AA9D
+                           sta  VIC_SP2X.VIC_SP1COL    // $AAA0
+                           sta  VIC_SP2COL    // $AAA3
+                           sta  VIC_SP3COL    // $AAA6
+                           sta  VIC_SP2X.VIC_SP4COL    // $AAA9
                            lda  #$28    // $AAAC
                            sta  screen_ram + $3F8    // $AAAE
                            sta  screen_ram + $3F9    // $AAB1
@@ -13061,7 +13061,7 @@ vic_sprite_init: {
                            ldx  #$18    // $AAC7
 l_1:                       ldy  #$02    // $AAC9
                            lda  #$20    // $AACB
-l_2:                       sta  VEC_IRQ_HI,y    // $AACD
+l_2:                       sta  CPU_IRQ_VECTOR_HI,y    // $AACD
                            dey    // $AAD0
                            bpl  l_2    // $AAD1  (Y − 1) had bit 7 clear?
                            lda  seqED_paint_end_byte_a    // $AAD3
@@ -13081,10 +13081,10 @@ l_3:                       lda  seqED_header_color_template,x    // $AAE9
                            sta  color_ram_row05,x    // $AAF5
                            sta  color_ram_row06,x    // $AAF8
                            sta  color_ram_row07,x    // $AAFB
-                           sta  COLOR_RAM + $140,x    // $AAFE
-                           sta  COLOR_RAM + $168,x    // $AB01
-                           sta  COLOR_RAM + $190,x    // $AB04
-                           sta  COLOR_RAM + $1B8,x    // $AB07
+                           sta  COLOUR_RAM + $140,x    // $AAFE
+                           sta  COLOUR_RAM + $168,x    // $AB01
+                           sta  COLOUR_RAM + $190,x    // $AB04
+                           sta  COLOUR_RAM + $1B8,x    // $AB07
                            sta  color_ram_row12,x    // $AB0A
                            sta  color_ram_row13,x    // $AB0D
                            sta  color_ram_row14,x    // $AB10
@@ -13098,7 +13098,7 @@ l_3:                       lda  seqED_header_color_template,x    // $AAE9
                            sta  color_ram_row22,x    // $AB28
                            sta  color_ram_row23,x    // $AB2B
                            lda  #$02    // $AB2E
-                           sta  COLOR_RAM,x    // $AB30
+                           sta  COLOUR_RAM,x    // $AB30
                            sta  color_ram_row01,x    // $AB33
                            sta  color_ram_row24,x    // $AB36
                            dex    // $AB39
@@ -13925,7 +13925,7 @@ seqED_auto_advance_octave: {
 //   Loop:
 //     - read writer_loop_stride → write auto_advance_count_slot (count slot) / →auto_advance_loop_body when zero (zero stride, skip).
 //     - read writer_loop_count → write auto_advance_repeat (repeat slot) / →auto_advance_loop_body when zero.
-//     - call VEC_IRQ_HI (self-modded by seqED_auto_advance / seqED_auto_advance_octave to call note_arm_auto_writer or post_write_paint_tail).
+//     - call CPU_IRQ_VECTOR_HI (self-modded by seqED_auto_advance / seqED_auto_advance_octave to call note_arm_auto_writer or post_write_paint_tail).
 //     - decrement auto_advance_repeat / bne → re-fire jsr.
 //     - decrement auto_advance_count_slot / bne → reload count.
 //     - jump post_write_paint_tail (post-write paint).
@@ -13951,7 +13951,7 @@ l_1:                       lda  writer_loop_count    // $B249
 //     $B2BC  seqED_cursor_step_down_bare       [step_cursor down ($B20D arm)]
 //     $B36B  step_cursor_inc_wrap              [step_cursor +1 mod $20 ($B227 arm)]
 //     $B380  step_cursor_dec_wrap              [step_cursor -1 ($B234 arm)]
-l_2:                       jsr  VEC_IRQ_HI    // $B251
+l_2:                       jsr  CPU_IRQ_VECTOR_HI    // $B251
                            dec  auto_advance_repeat    // $B254
                            bne  l_2    // $B257  (auto_advance_repeat − 1) was non-zero?
                            dec  auto_advance_count    // $B259
@@ -15310,7 +15310,7 @@ l_38:                      rts    // $B9D3
         .byte $43, $43, $43, $43, $43, $5B, $43, $43, $43, $43, $5B, $43, $43, $43, $43, $43    // $BA34
         .byte $43, $43, $43, $43, $43, $4B, $20, $20    // $BA44
 l_39:                      ldx  #$00    // $BA4C
-                           stx  VIC_SP2_X.VIC_SPRITE_ENABLE    // $BA4E  ; VIC_SPRITE_ENABLE := sprites on: none
+                           stx  VIC_SP2X.VIC_SPENA    // $BA4E  ; VIC_SPENA := sprites on: none
                            lda  #$20    // $BA51
                            ldx  #$03    // $BA53
 l_40:                      sta  screen_ram + $74,x    // $BA55
@@ -15333,17 +15333,17 @@ l_40:                      sta  screen_ram + $74,x    // $BA55
                            bpl  l_40    // $BA86  (X − 1) had bit 7 clear?
                            ldx  #$27    // $BA88
 l_41:                      lda  seqED_arm_dispatch_lut,x    // $BA8A
-                           sta  COLOR_RAM,x    // $BA8D
+                           sta  COLOUR_RAM,x    // $BA8D
                            sta  color_ram_row02,x    // $BA90
                            sta  color_ram_row03,x    // $BA93
                            sta  color_ram_row04,x    // $BA96
                            sta  color_ram_row05,x    // $BA99
                            sta  color_ram_row06,x    // $BA9C
                            sta  color_ram_row07,x    // $BA9F
-                           sta  COLOR_RAM + $140,x    // $BAA2
-                           sta  COLOR_RAM + $168,x    // $BAA5
-                           sta  COLOR_RAM + $190,x    // $BAA8
-                           sta  COLOR_RAM + $1B8,x    // $BAAB
+                           sta  COLOUR_RAM + $140,x    // $BAA2
+                           sta  COLOUR_RAM + $168,x    // $BAA5
+                           sta  COLOUR_RAM + $190,x    // $BAA8
+                           sta  COLOUR_RAM + $1B8,x    // $BAAB
                            sta  color_ram_row12,x    // $BAAE
                            sta  color_ram_row13,x    // $BAB1
                            sta  color_ram_row14,x    // $BAB4
@@ -15413,8 +15413,8 @@ l_1:                       dex    // $BB19
                            sta  screen_ram + $2A6    // $BB28
                            sta  screen_ram + $2A7    // $BB2B
                            lda  #$05    // $BB2E
-                           sta  COLOR_RAM + $2CE    // $BB30
-                           sta  COLOR_RAM + $2CF    // $BB33
+                           sta  COLOUR_RAM + $2CE    // $BB30
+                           sta  COLOUR_RAM + $2CF    // $BB33
                            ldx  #$27    // $BB36
 l_2:                       lda  seqED_arm_dispatch_lut + $28,x    // $BB38
                            sta  screen_ram,x    // $BB3B
@@ -16586,7 +16586,7 @@ l_1:                       jsr  sidtab_row_decode_to_staging    // $BF4E
                            sta  dl_per_step_counters,y    // $BF54
                            lda  zp_ptr1_hi    // $BF57
                            bne  l_3    // $BF59  zp_ptr1_hi was non-zero?
-l_2:                       inc  VIC_SP2_X.VIC_BG0    // $BF5B
+l_2:                       inc  VIC_SP2X.VIC_BGCOL0    // $BF5B
                            jmp  l_2    // $BF5E
 l_3:                       ldy  #$00    // $BF61
                            lda  sidtab_staging_field1    // $BF63
@@ -16703,7 +16703,7 @@ chipview_step_down: {
 //
 //   code edges:          fall-through from $BFFE in chipview_step_down (2 bytes earlier)
 //
-//   Mirrors the SID#1 player at player_init-player_irq_band_nop_padding — same row-apply / cascade / write-band shape but writes to sid2_base_default (SID#2 base) instead of SID_V1_FREQ_LO (SID#1). Active only when stereo_enable (stereo enable) != 0.
+//   Mirrors the SID#1 player at player_init-player_irq_band_nop_padding — same row-apply / cascade / write-band shape but writes to sid2_base_default (SID#2 base) instead of SID_V_FREQ_LO0 (SID#1). Active only when stereo_enable (stereo enable) != 0.
 sid2_player_band: {
                            jmp  chipview_step_common    // $C000
 }
@@ -17523,7 +17523,7 @@ secondary_disk_bare_return: {
 set_bg_blue: {
 //     $06 = C64 BLUE
                            lda  #$06    // $C4EE
-                           sta  VIC_SP2_X.VIC_BG0    // $C4F0
+                           sta  VIC_SP2X.VIC_BGCOL0    // $C4F0
                            rts    // $C4F3
 }
 
@@ -17539,7 +17539,7 @@ set_bg_blue: {
 set_bg_black: {
 //     $00 = C64 BLACK
                            lda  #$00    // $C4F4
-                           sta  VIC_SP2_X.VIC_BG0    // $C4F6
+                           sta  VIC_SP2X.VIC_BGCOL0    // $C4F6
                            rts    // $C4F9
 }
 
@@ -17633,7 +17633,7 @@ l_7:                       lda  cursor_state_cluster    // $C58D
                            ldy  #$D4    // $C596
                            jmp  l_9    // $C598
 l_8:                       lda  #$00    // $C59B
-                           sta  SID_V1_CTRL    // $C59D  ; SID_V1_CTRL := wave off
+                           sta  SID_V_CTRL0    // $C59D  ; SID_V_CTRL0 := wave off
                            lda  #$4C    // $C5A0
                            ldx  #$53    // $C5A2
                            ldy  #$10    // $C5A4
@@ -17647,7 +17647,7 @@ l_9:                       sta  player_play_body.l_1    // $C5A6
                            ldy  #$D4    // $C5B8
                            jmp  l_11    // $C5BA
 l_10:                      lda  #$00    // $C5BD
-                           sta  save_encode_clear_dedup.SID_V2_CTRL    // $C5BF  ; SID_V2_CTRL := wave off
+                           sta  save_encode_clear_dedup.SID_V_CTRL1    // $C5BF  ; SID_V_CTRL1 := wave off
                            lda  #$4C    // $C5C2
                            ldx  #$84    // $C5C4
                            ldy  #$10    // $C5C6
@@ -17661,7 +17661,7 @@ l_11:                      sta  v1_sid_write_band.l_1    // $C5C8
                            ldy  #$D4    // $C5DA
                            jmp  l_13    // $C5DC
 l_12:                      lda  #$00    // $C5DF
-                           sta  SID_V3_CTRL    // $C5E1  ; SID_V3_CTRL := wave off
+                           sta  SID_V_CTRL2    // $C5E1  ; SID_V_CTRL2 := wave off
                            lda  #$4C    // $C5E4
                            ldx  #$A9    // $C5E6
                            ldy  #$10    // $C5E8
@@ -17920,18 +17920,18 @@ sid2_register_write_body: {
 //   When patched, jumps to:
 //     $C853  sid2_v1_sid_write_band        [skip SID#2 V0 writes]
 //   STX -> JMP: SID#2 analogue of the V0 voice-skip — skips SID#2 voice 0's writes when its wave is off.
-l_1:                       stx  save_encoder_jp_chain_walker.SID2_V1_PW_LO    // $C826
-                           sta  SID2_V1_PW_HI    // $C829
+l_1:                       stx  save_encoder_jp_chain_walker.SID2_V_PW_LO0    // $C826
+                           sta  SID2_V_PW_HI0    // $C829
                            ldx  #$00    // $C82C  ; ← sid2_v0_voice_record_slide_lo
                            lda  #$00    // $C82E  ; ← sid2_v0_voice_record_slide_hi
                            stx  sid2_base_default    // $C830
-                           sta  SID2_V1_FREQ_HI    // $C833
+                           sta  SID2_V_FREQ_HI0    // $C833
                            ldx  #$00    // $C836  ; ← sid2_v0_sid_patch_a
                            ldy  #$00    // $C838  ; ← sid2_v0_sid_patch_b
                            lda  #$00    // $C83A  ; ← sid2_v0_sid_patch_c
                            eor  #$00    // $C83C  ; ← sid2_v0_sid_patch_d
-                           stx  SID2_V1_SR    // $C83E
-                           sty  save_encoder_jp_chain_walker.SID2_V1_AD    // $C841
+                           stx  SID2_V_SR0    // $C83E
+                           sty  save_encoder_jp_chain_walker.SID2_V_AD0    // $C841
                            sta  sid2_alias_d504    // $C844
                            jmp  l_2    // $C847
         .byte $00, $00, $00, $00, $00, $00, $01, $02, $FD    // $C84A
@@ -17943,18 +17943,18 @@ l_2:                       ldx  #$00    // $C853
 //   When patched, jumps to:
 //     $C884  sid2_v2_sid_write_band        [skip SID#2 V1 writes]
 //   STX -> JMP: skips SID#2 voice 1's writes when its wave is off.
-l_3:                       stx  SID2_V2_PW_LO    // $C857
-                           sta  SID2_V2_PW_HI    // $C85A
+l_3:                       stx  SID2_V_PW_LO1    // $C857
+                           sta  SID2_V_PW_HI1    // $C85A
                            ldx  #$00    // $C85D
                            lda  #$00    // $C85F
-                           stx  save_encoder_jp_chain_walker.SID2_V2_FREQ_LO    // $C861
-                           sta  save_encoder_jp_chain_walker.SID2_V2_FREQ_HI    // $C864
+                           stx  save_encoder_jp_chain_walker.SID2_V_FREQ_LO1    // $C861
+                           sta  save_encoder_jp_chain_walker.SID2_V_FREQ_HI1    // $C864
                            ldx  #$00    // $C867
                            ldy  #$00    // $C869
                            lda  #$00    // $C86B
                            eor  #$00    // $C86D
-                           stx  save_encoder_jp_chain_walker.SID2_V2_SR    // $C86F
-                           sty  SID2_V2_AD    // $C872
+                           stx  save_encoder_jp_chain_walker.SID2_V_SR1    // $C86F
+                           sty  SID2_V_AD1    // $C872
                            sta  save_encoder_jp_chain_walker.sid2_alias_d50b    // $C875
                            jmp  l_4    // $C878
         .byte $00, $00, $00, $00, $00, $00, $02, $04, $FB    // $C87B
@@ -17966,8 +17966,8 @@ l_4:                       ldx  #$00    // $C884
 //   When patched, jumps to:
 //     $C8A9  sid2_globals_tail             [skip SID#2 V2 writes]
 //   STX -> JMP: skips SID#2 voice 2's writes when its wave is off.
-l_5:                       stx  SID2_V3_PW_LO    // $C888
-                           sta  SID2_V3_PW_HI    // $C88B
+l_5:                       stx  SID2_V_PW_LO2    // $C888
+                           sta  SID2_V_PW_HI2    // $C88B
                            ldx  #$00    // $C88E
                            lda  #$00    // $C890
                            stx  sid2_alias_d50e    // $C892
@@ -17976,11 +17976,11 @@ l_5:                       stx  SID2_V3_PW_LO    // $C888
                            ldy  #$00    // $C89A
                            lda  #$00    // $C89C
                            eor  #$00    // $C89E
-                           stx  SID2_V3_SR    // $C8A0
-                           sty  SID2_V3_AD    // $C8A3
+                           stx  SID2_V_SR2    // $C8A0
+                           sty  SID2_V_AD2    // $C8A3
                            sta  save_encoder_jp_chain_walker.decoder_state_d512    // $C8A6
                            lda  #$00    // $C8A9  ; ← sid2_silence_latch_acc
-                           sta  SID2_FILTER_RES    // $C8AB
+                           sta  SID2_RES_FILT    // $C8AB
                            lda  #$00    // $C8AE  ; ← (SMC operand at $C8AF, no name)
                            ora  #$0F    // $C8B0
                            sta  sid2_master_volume    // $C8B2
@@ -18080,7 +18080,7 @@ l_3:                       ldx  #$00    // $C947
                            sta  sid2_pattern_base_setup + $91    // $C961
                            sta  sid2_pattern_base_setup + $83    // $C964
                            sta  sid2_pattern_base_setup + $5A    // $C967
-                           lda  VEC_IRQ_HI    // $C96A
+                           lda  CPU_IRQ_VECTOR_HI    // $C96A
                            sta  sid2_pattern_base_setup + $A3    // $C96D
                            asl    // $C970
                            sta  sid2_pattern_base_setup + $70    // $C971
@@ -18092,19 +18092,19 @@ l_3:                       ldx  #$00    // $C947
 l_4:                       ldy  #$01    // $C97F
                            lda  #$FF    // $C981  ; ← (SMC operand at $C982, no name)
                            bpl  l_5    // $C983  sid2_pattern_base_setup_$70 had bit 7 clear?
-                           lda  VEC_IRQ_HI,y    // $C985
+                           lda  CPU_IRQ_VECTOR_HI,y    // $C985
                            sta  sid2_cascade_step_counter    // $C988
                            stx  sid2_filter_slot_cae0    // $C98B
 l_5:                       iny    // $C98E
                            lda  #$FF    // $C98F  ; ← (SMC operand at $C990, no name)
                            bpl  l_6    // $C991  sid2_pattern_base_setup_$7E had bit 7 clear?
-                           lda  VEC_IRQ_HI,y    // $C993
+                           lda  CPU_IRQ_VECTOR_HI,y    // $C993
                            sta  sid2_v2_sc2_counter    // $C996
                            stx  sid2_cascade_inner_gate_counter    // $C999
 l_6:                       iny    // $C99C
                            lda  #$FF    // $C99D  ; ← (SMC operand at $C99E, no name)
                            bpl  l_7    // $C99F  sid2_pattern_base_setup_$8C had bit 7 clear?
-                           lda  VEC_IRQ_HI,y    // $C9A1
+                           lda  CPU_IRQ_VECTOR_HI,y    // $C9A1
                            sta  sid2_v2_sc2_step_counter    // $C9A4
                            sta  sid2_cascade_inner_counter    // $C9A7
                            stx  sid2_voice_record_v0    // $C9AA
@@ -18147,7 +18147,7 @@ l_1:                       ldx  #$00    // $C9CF
                            sta  sid2_v0_row_read_ldy_smc + $5F    // $C9E9
                            sta  sid2_v0_row_read_ldy_smc + $51    // $C9EC
                            sta  sid2_v0_row_read_ldy_smc + $28    // $C9EF
-                           lda  VEC_IRQ_HI    // $C9F2
+                           lda  CPU_IRQ_VECTOR_HI    // $C9F2
                            sta  sid2_v0_row_read_ldy_smc + $71    // $C9F5
                            asl    // $C9F8
                            sta  sid2_v0_row_read_ldy_smc + $3E    // $C9F9
@@ -18159,19 +18159,19 @@ l_1:                       ldx  #$00    // $C9CF
 l_2:                       ldy  #$01    // $CA07
                            lda  #$FF    // $CA09  ; ← (SMC operand at $CA0A, no name)
                            bpl  l_3    // $CA0B  sid2_v0_row_read_ldy_smc_$3E had bit 7 clear?
-                           lda  VEC_IRQ_HI,y    // $CA0D
+                           lda  CPU_IRQ_VECTOR_HI,y    // $CA0D
                            sta  sid2_cascade_silence_latch_counter    // $CA10
                            stx  sid2_v0_sc1_counter    // $CA13
 l_3:                       iny    // $CA16
                            lda  #$FF    // $CA17  ; ← (SMC operand at $CA18, no name)
                            bpl  l_4    // $CA19  sid2_v0_row_read_ldy_smc_$4C had bit 7 clear?
-                           lda  VEC_IRQ_HI,y    // $CA1B
+                           lda  CPU_IRQ_VECTOR_HI,y    // $CA1B
                            sta  sid2_cascade_v0_sc2_silence_counter    // $CA1E
                            stx  sid2_v0_sc2_counter    // $CA21
 l_4:                       iny    // $CA24
                            lda  #$FF    // $CA25  ; ← (SMC operand at $CA26, no name)
                            bpl  l_5    // $CA27  sid2_v0_row_read_ldy_smc_$5A had bit 7 clear?
-                           lda  VEC_IRQ_HI,y    // $CA29
+                           lda  CPU_IRQ_VECTOR_HI,y    // $CA29
                            sta  sid2_v0_cascade_slot_triple + $02    // $CA2C
                            sta  sid2_v0_sc2_cascade_slot_triple + $01    // $CA2F
                            stx  sid2_voice_record_v1    // $CA32
@@ -18214,7 +18214,7 @@ l_1:                       ldx  #$00    // $CA57
                            sta  sid2_row_advance_ldy_smc + $5F    // $CA71
                            sta  sid2_row_advance_ldy_smc + $51    // $CA74
                            sta  sid2_row_advance_ldy_smc + $28    // $CA77
-                           lda  VEC_IRQ_HI    // $CA7A
+                           lda  CPU_IRQ_VECTOR_HI    // $CA7A
                            sta  sid2_row_advance_ldy_smc + $71    // $CA7D
                            asl    // $CA80
                            sta  sid2_row_advance_ldy_smc + $3E    // $CA81
@@ -18226,19 +18226,19 @@ l_1:                       ldx  #$00    // $CA57
 l_2:                       ldy  #$01    // $CA8F
                            lda  #$FF    // $CA91  ; ← (SMC operand at $CA92, no name)
                            bpl  l_3    // $CA93  sid2_row_advance_ldy_smc_$3E had bit 7 clear?
-                           lda  VEC_IRQ_HI,y    // $CA95
+                           lda  CPU_IRQ_VECTOR_HI,y    // $CA95
                            sta  sid2_cascade_v1_silence_counter    // $CA98
                            stx  sid2_v1_sc1_counter    // $CA9B
 l_3:                       iny    // $CA9E
                            lda  #$FF    // $CA9F  ; ← (SMC operand at $CAA0, no name)
                            bpl  l_4    // $CAA1  sid2_row_advance_ldy_smc_$4C had bit 7 clear?
-                           lda  VEC_IRQ_HI,y    // $CAA3
+                           lda  CPU_IRQ_VECTOR_HI,y    // $CAA3
                            sta  sid2_cascade_v1_sc2_silence_counter    // $CAA6
                            stx  sid2_v1_sc2_counter    // $CAA9
 l_4:                       iny    // $CAAC
                            lda  #$FF    // $CAAD  ; ← (SMC operand at $CAAE, no name)
                            bpl  l_5    // $CAAF  sid2_row_advance_ldy_smc_$5A had bit 7 clear?
-                           lda  VEC_IRQ_HI,y    // $CAB1
+                           lda  CPU_IRQ_VECTOR_HI,y    // $CAB1
                            sta  sid2_v1_cascade_slot_triple + $02    // $CAB4
                            sta  sid2_v1_sc2_cascade_slot_triple + $01    // $CAB7
                            stx  sid2_voice_record_v2    // $CABA
@@ -18986,20 +18986,20 @@ save_prep_orchestrator: {
 // ──────────────────────────────────────────────────────────────────────
 // $CEB2  decoder_load_setup
 // ──────────────────────────────────────────────────────────────────────
-// patches the decoder's end-of-stream bound from KERNAL_LOAD_END_LO/KERNAL_LOAD_END_HI (KERNAL LOAD's end-of-program pointer).
+// patches the decoder's end-of-stream bound from EAL/EAH (KERNAL LOAD's end-of-program pointer).
 //
 //   registers clobbered: A, X, Y
 //
 //   Sets $02/$03 src start to ($AE-3, $AF) so decoder_block_helper walks backward from there. Called immediately after KERNAL LOAD completes, before JMP decoder_block_helper to run the decoder. The SBC #$03 backs the pointer up by 3 bytes so the first read at offset +0/+1/+2 examines the last 3 bytes of the loaded body.
 decoder_load_setup: {
 //     read $AE / set-carry / A -= $03 / write decoder_byte_count / write $FD.
-                           lda  KERNAL_LOAD_END_LO    // $CEB2
+                           lda  EAL    // $CEB2
                            sec    // $CEB4
                            sbc  #$03    // $CEB5
                            sta  decoder_byte_count_lo_smc    // $CEB7
                            sta  zp_decoder_dest_lo    // $CEBA
 //     read $AF / A -= $00 / write decoder_byte_count.
-                           lda  KERNAL_LOAD_END_HI    // $CEBC
+                           lda  EAH    // $CEBC
                            sbc  #$00    // $CEBE
                            sta  decoder_byte_count_hi_smc    // $CEC0
                            sta  zp_decoder_dest_hi    // $CEC3
@@ -19023,7 +19023,7 @@ decoder_load_setup: {
 //
 //   code edges:          fall-through from $CED4 in decoder_load_setup (3 bytes earlier)
 //
-//   Static image has $FF $FF at those operands (compares src against VEC_IRQ_HI, never matching). Patches the lo/hi pair to $00/$18 (= sidtab_row_lo) before the call to decoder_block_helper. Net effect: the termination check inside decoder_block_helper compares src against sidtab_row_lo and terminates when src < sidtab_row_lo (NOT src < pitch_lut_band_alt_base).
+//   Static image has $FF $FF at those operands (compares src against CPU_IRQ_VECTOR_HI, never matching). Patches the lo/hi pair to $00/$18 (= sidtab_row_lo) before the call to decoder_block_helper. Net effect: the termination check inside decoder_block_helper compares src against sidtab_row_lo and terminates when src < sidtab_row_lo (NOT src < pitch_lut_band_alt_base).
 load_decoder_src_floor_patch: {
                            lda  #$00    // $CED7
                            sta  decoder_term_lo_smc    // $CED9
@@ -19058,7 +19058,7 @@ post_load_chain: {
 //
 //   code edges:          fall-through from $CEDE post_load_chain (3 bytes earlier)
 //
-//   Preceded at load_decoder_src_floor_patch-post_load_chain by self-mod patches that write src_floor lo/hi into the A-=operand bytes at decoder_term_lo_smc/decoder_term_hi_smc; the static image has $FF/$FF there. Without these patches the decoder would compare src against VEC_IRQ_HI and never terminate. See decoder_block_helper.
+//   Preceded at load_decoder_src_floor_patch-post_load_chain by self-mod patches that write src_floor lo/hi into the A-=operand bytes at decoder_term_lo_smc/decoder_term_hi_smc; the static image has $FF/$FF there. Without these patches the decoder would compare src against CPU_IRQ_VECTOR_HI and never terminate. See decoder_block_helper.
 load_decoder_block_call_site: {
                            jsr  decoder_block_helper    // $CEE1
                            lda  post_load_xform_gate    // $CEE4
@@ -19066,7 +19066,7 @@ load_decoder_block_call_site: {
                            jsr  secondary_song_position_transform    // $CEE9
 l_1:                       lda  post_load_pat_base_gate    // $CEEC
                            beq  l_2    // $CEEF  post_load_pat_base_gate was zero?
-                           jsr  VIC_SP2_X    // $CEF1
+                           jsr  VIC_SP2X    // $CEF1
 l_2:                       lda  post_load_pattern_marker_gate    // $CEF4
                            beq  l_3    // $CEF7  post_load_pattern_marker_gate was zero?
                            jsr  secondary_pattern_marker    // $CEF9
@@ -19251,7 +19251,7 @@ secondary_pattern_marker: {
                            sta  save_prep_state_cfcc    // $CFC2
                            sta  save_prep_state_cfd1    // $CFC5
                            ldx  #$80    // $CFC8
-l_1:                       lda  VEC_IRQ_HI    // $CFCA
+l_1:                       lda  CPU_IRQ_VECTOR_HI    // $CFCA
                            ora  #$80    // $CFCD
                            sta  pattern_bank + 31*PatternStep_size    // $CFCF
                            lda  save_prep_state_cfcb    // $CFD2
@@ -19306,11 +19306,11 @@ l_1:                       sta  pat_base_lo,x    // $CFF3
 //   Accessible only when $01=#$35 (KERNAL ROM banked OUT). defMON's irq_banking_setup sets up the banking; the LOAD decoder and the save-encoder helpers live here. Linter skips this address as a VIC-II SFR; the entry is for emit_defmon_source to label the region in defmon.asm.
 ram_under_io: {
                            sta  post_load_pat_base_gate    // $D000
-VIC_SP1_Y:                 rts    // $D003
+VIC_SP1Y:                  rts    // $D003
 }
 
 // ──────────────────────────────────────────────────────────────────────
-// $D004  VIC_SP2_X
+// $D004  VIC_SP2X
 // ──────────────────────────────────────────────────────────────────────
 // populates pat_base_lo[pat_base_lo]/pat_base_hi[pat_base_hi..pat_base_hi_end] with 128 patterns at pattern_bank + idx*$80 (+$80 stride).
 //
@@ -19325,27 +19325,27 @@ VIC_SP1_Y:                 rts    // $D003
 //   implication: the Tune class can leave pat_base zeroed because secondary_pat_base_init
 //   unconditionally rebuilds the default layout whenever post_load_pat_base_gate=$01 (which
 //   the corpus templates all set).
-VIC_SP2_X: {
-                           lda  #$00    // $D004  ; ← VIC_SP2_Y
-VIC_SP3_X:                 sta  zp_ptr1_lo    // $D006
-VIC_SP4_X:                 lda  #$1F    // $D008  ; ← VIC_SP4_Y
-VIC_SP5_X:                 sta  zp_ptr1_hi    // $D00A
-VIC_SP6_X:                 ldx  #$00    // $D00C  ; ← VIC_SP6_Y
-VIC_SP7_X:                 lda  zp_ptr1_hi    // $D00E
-VIC_SPRITES_X_MSB:         sta  pat_base_hi,x    // $D010
-VIC_LP_X:                  lda  zp_ptr1_lo    // $D013
-VIC_SPRITE_ENABLE:         sta  pat_base_lo,x    // $D015
-VIC_MEM_PTR:               clc    // $D018
-VIC_IRQ_STATUS:            adc  #$80    // $D019  ; ← VIC_IRQ_MASK
-VIC_SPRITE_BG_PRIO:        sta  zp_ptr1_lo    // $D01B
-VIC_SPRITE_X_EXPAND:       bcc  VIC_BG0    // $D01D  zp_ptr1_lo + $80 did not carry?
-VIC_SPRITE_SB_COLL:        inc  zp_ptr1_hi    // $D01F
-VIC_BG0:                   inx    // $D021
-VIC_BG1:                   cpx  #$80    // $D022  ; ← VIC_BG2
-VIC_BG3:                   bne  VIC_SP7_X    // $D024  (X + 1) was not $80?
-VIC_SPRITE_MC1:            lda  #$00    // $D026  ; ← VIC_SP0_COL
-VIC_SP1_COL:               sta  post_load_pat_base_gate    // $D028
-VIC_SP4_COL:               rts    // $D02B
+VIC_SP2X: {
+                           lda  #$00    // $D004  ; ← VIC_SP2Y
+VIC_SP3X:                  sta  zp_ptr1_lo    // $D006
+VIC_SP4X:                  lda  #$1F    // $D008  ; ← VIC_SP4Y
+VIC_SP5X:                  sta  zp_ptr1_hi    // $D00A
+VIC_SP6X:                  ldx  #$00    // $D00C  ; ← VIC_SP6Y
+VIC_SP7X:                  lda  zp_ptr1_hi    // $D00E
+VIC_MSIGX:                 sta  pat_base_hi,x    // $D010
+VIC_LPENX:                 lda  zp_ptr1_lo    // $D013
+VIC_SPENA:                 sta  pat_base_lo,x    // $D015
+VIC_VMCSB:                 clc    // $D018
+VIC_VICIRQ:                adc  #$80    // $D019  ; ← VIC_IRQMSK
+VIC_SPBGPR:                sta  zp_ptr1_lo    // $D01B
+VIC_XXPAND:                bcc  VIC_BGCOL0    // $D01D  zp_ptr1_lo + $80 did not carry?
+VIC_SPBGCL:                inc  zp_ptr1_hi    // $D01F
+VIC_BGCOL0:                inx    // $D021
+VIC_BGCOL1:                cpx  #$80    // $D022  ; ← VIC_BGCOL2
+VIC_BGCOL3:                bne  VIC_SP7X    // $D024  (X + 1) was not $80?
+VIC_SPMC1:                 lda  #$00    // $D026  ; ← VIC_SP0COL
+VIC_SP1COL:                sta  post_load_pat_base_gate    // $D028
+VIC_SP4COL:                rts    // $D02B
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -19924,7 +19924,7 @@ l_6:                       inx    // $D3C1
 save_encode_clear_dedup: {
                            ldx  #$00    // $D3DF
                            txa    // $D3E1
-l_1:                       sta  KERNAL_KEYBUF_SCRATCH,x    // $D3E2
+l_1:                       sta  screen_ram_row06,x    // $D3E2
                            dex    // $D3E5
                            bne  l_1    // $D3E6  (X − 1) was non-zero?
                            ldx  #$00    // $D3E8
@@ -19937,27 +19937,27 @@ l_3:                       lda  (zp_decoder_dest_lo),y    // $D3F6
                            iny    // $D3F8
                            sta  decoder_xy_smc_pair    // $D3F9
                            and  #$40    // $D3FC
-                           beq  SID_V1_PW_HI    // $D3FE  (zp_decoder_dest_lo),Y had bit 6 clear?
-SID_V1_FREQ_LO:            jsr  save_encoder_jp_chain_walker    // $D400
-SID_V1_PW_HI:              lda  decoder_xy_smc_pair    // $D403
-SID_V1_SR:                 iny    // $D406
-SID_V2_FREQ_LO:            and  #$20    // $D407  ; ← SID_V2_FREQ_HI
-SID_V2_PW_LO:              beq  SID_V3_FREQ_LO    // $D409  (decoder_xy_smc_pair & $20) was zero?
-SID_V2_CTRL:               jsr  save_encoder_jp_chain_walker    // $D40B
-SID_V3_FREQ_LO:            iny    // $D40E
-SID_V3_FREQ_HI:            iny    // $D40F
-SID_V3_PW_LO:              lda  decoder_xy_smc_pair    // $D410
-SID_V3_AD:                 bmi  SID_POT_X    // $D413  decoder_xy_smc_pair had bit 7 set?
+                           beq  SID_V_PW_HI0    // $D3FE  (zp_decoder_dest_lo),Y had bit 6 clear?
+SID_V_FREQ_LO0:            jsr  save_encoder_jp_chain_walker    // $D400
+SID_V_PW_HI0:              lda  decoder_xy_smc_pair    // $D403
+SID_V_SR0:                 iny    // $D406
+SID_V_FREQ_LO1:            and  #$20    // $D407  ; ← SID_V_FREQ_HI1
+SID_V_PW_LO1:              beq  SID_V_FREQ_LO2    // $D409  (decoder_xy_smc_pair & $20) was zero?
+SID_V_CTRL1:               jsr  save_encoder_jp_chain_walker    // $D40B
+SID_V_FREQ_LO2:            iny    // $D40E
+SID_V_FREQ_HI2:            iny    // $D40F
+SID_V_PW_LO2:              lda  decoder_xy_smc_pair    // $D410
+SID_V_AD2:                 bmi  SID_POTX    // $D413  decoder_xy_smc_pair had bit 7 set?
 SID_FC_LO:                 cpy  #$80    // $D415  ; ← SID_FC_HI
-SID_FILTER_RES:            bne  l_3    // $D417  (Y + 4) was not $80?
-SID_POT_X:                 inx    // $D419
-SID_POT_Y:                 cpx  save_chain_counter    // $D41A
+SID_RES_FILT:              bne  l_3    // $D417  (Y + 4) was not $80?
+SID_POTX:                  inx    // $D419
+SID_POTY:                  cpx  save_chain_counter    // $D41A
                            bne  l_2    // $D41D  (X + 1) was not save_chain_counter?
                            ldx  #$00    // $D41F
 l_4:                       dex    // $D421
                            beq  l_5    // $D422  (X − 1) was zero?
-                           lda  KERNAL_KEYBUF_SCRATCH,x    // $D424
-                           beq  l_4    // $D427  KERNAL_KEYBUF_SCRATCH,X was zero?
+                           lda  screen_ram_row06,x    // $D424
+                           beq  l_4    // $D427  screen_ram_row06,X was zero?
 l_5:                       stx  song_end_pointer_pre    // $D429
 l_6:                       dex    // $D42C
                            cpx  #$FF    // $D42D
@@ -19965,8 +19965,8 @@ l_6:                       dex    // $D42C
                            jmp  l_19    // $D431
 l_7:                       lda  song_end_pointer_pre    // $D434
                            sta  screen_ram    // $D437
-                           lda  KERNAL_KEYBUF_SCRATCH,x    // $D43A
-                           bne  l_6    // $D43D  KERNAL_KEYBUF_SCRATCH,X was non-zero?
+                           lda  screen_ram_row06,x    // $D43A
+                           bne  l_6    // $D43D  screen_ram_row06,X was non-zero?
                            stx  decoder_xy_smc_d51d    // $D43F
 l_8:                       lda  sidtab_row_hi_byte1,x    // $D442
                            bne  l_9    // $D445  sidtab_row_hi_byte1,X was non-zero?
@@ -20001,7 +20001,7 @@ l_10:                      lda  (zp_scratch_9e),y    // $D480
                            lda  dl_per_step_counters_byte1,x    // $D487
                            sta  dl_per_step_counters,x    // $D48A
 l_11:                      lda  screen_ram + $F1,x    // $D48D
-                           sta  KERNAL_KEYBUF_SCRATCH,x    // $D490
+                           sta  screen_ram_row06,x    // $D490
                            inx    // $D493
                            cpx  song_end_pointer_pre    // $D494
                            bne  l_8    // $D497  (X + 1) was not song_end_pointer_pre?
@@ -20056,34 +20056,34 @@ l_19:                      rts    // $D4F5
 // ──────────────────────────────────────────────────────────────────────
 // Save-encoder JP-chain row walker.
 //
-//   callers:             2 code sites: $D400 SID_V1_FREQ_LO, $D40B SID_V2_CTRL
+//   callers:             2 code sites: $D400 SID_V_FREQ_LO0, $D40B SID_V_CTRL1
 //   inputs:              X, Y
 //   outputs:             X
 //   registers clobbered: A, X
 //
 //   Per-row visit:
 //     - A←X / push A (save caller's X).
-//     - read A=X=($FD),Y / read KERNAL_KEYBUF_SCRATCH,X / →save_encoder_jp_chain_walker when nonzero (already visited — restore X and return).
-//     - increment KERNAL_KEYBUF_SCRATCH,X (mark visited).
+//     - read A=X=($FD),Y / read screen_ram_row06,X / →save_encoder_jp_chain_walker when nonzero (already visited — restore X and return).
+//     - increment screen_ram_row06,X (mark visited).
 //     - read dl_per_step_counters,X (DL byte) / →save_encoder_jp_chain_walker when negative (DL bit 7 set — skip JP follow).
 //     - increment X / read sidtab_row_hi,X (JP marker at row+1) / →save_encoder_jp_chain_walker when nonzero (not a JP).
-//     - else: A←$01 / write KERNAL_KEYBUF_SCRATCH,X / read sidtab_row_lo,X (JP target) / X←A / jump save_encoder_jp_chain_walker (re-enter with new X).
+//     - else: A←$01 / write screen_ram_row06,X / read sidtab_row_lo,X (JP target) / X←A / jump save_encoder_jp_chain_walker (re-enter with new X).
 //
-//   Walks the JP-chain transitively, using KERNAL_KEYBUF_SCRATCH,X as a 256-byte 'visited' bitmap to prevent infinite loops on cyclic JP chains. KERNAL_KEYBUF_SCRATCH,X is a zero-init scratch region in C64 RAM (KERNAL keyboard buffer area — safe to clobber during save-encoder, which is non-interactive). sidtab_row_lo / sidtab_row_hi / dl_per_step_counters are the JP-target / JP-marker / DL-byte tables. Save encoder counts each unique reachable row exactly once.
+//   Walks the JP-chain transitively, using screen_ram_row06,X as a 256-byte 'visited' bitmap to prevent infinite loops on cyclic JP chains. screen_ram_row06,X is a zero-init scratch region in C64 RAM (KERNAL keyboard buffer area — safe to clobber during save-encoder, which is non-interactive). sidtab_row_lo / sidtab_row_hi / dl_per_step_counters are the JP-target / JP-marker / DL-byte tables. Save encoder counts each unique reachable row exactly once.
 save_encoder_jp_chain_walker: {
                            txa    // $D4F6
                            pha    // $D4F7
                            lax  (zp_decoder_dest_lo),y    // $D4F8
-l_1:                       lda  KERNAL_KEYBUF_SCRATCH,x    // $D4FA
-                           bne  l_2    // $D4FD  KERNAL_KEYBUF_SCRATCH,X was non-zero?
-                           inc  KERNAL_KEYBUF_SCRATCH,x    // $D4FF
-SID2_V1_PW_LO:             lda  dl_per_step_counters,x    // $D502
-SID2_V1_AD:                bmi  l_2    // $D505  dl_per_step_counters,X had bit 7 set?
-SID2_V2_FREQ_LO:           inx    // $D507
-SID2_V2_FREQ_HI:           lda  song_position_arrays_hi,x    // $D508
+l_1:                       lda  screen_ram_row06,x    // $D4FA
+                           bne  l_2    // $D4FD  screen_ram_row06,X was non-zero?
+                           inc  screen_ram_row06,x    // $D4FF
+SID2_V_PW_LO0:             lda  dl_per_step_counters,x    // $D502
+SID2_V_AD0:                bmi  l_2    // $D505  dl_per_step_counters,X had bit 7 set?
+SID2_V_FREQ_LO1:           inx    // $D507
+SID2_V_FREQ_HI1:           lda  song_position_arrays_hi,x    // $D508
 sid2_alias_d50b:           bne  l_1    // $D50B  song_position_arrays_hi,X was non-zero?
-SID2_V2_SR:                lda  #$01    // $D50D  ; ← sid2_alias_d50e
-sid2_alias_d50f:           sta  KERNAL_KEYBUF_SCRATCH,x    // $D50F
+SID2_V_SR1:                lda  #$01    // $D50D  ; ← sid2_alias_d50e
+sid2_alias_d50f:           sta  screen_ram_row06,x    // $D50F
 decoder_state_d512:        lda  song_position_arrays_lo,x    // $D512
 SID2_FC_LO:                tax    // $D515
 SID2_FC_HI:                jmp  l_1    // $D516
@@ -20282,12 +20282,12 @@ l_5:                       lda  #$FF    // $D64A  ; ← decoder_save_state_d64b
                            sbc  zp_ptr1_lo    // $D64D
                            eor  #$FF    // $D64F
                            sta  load_decode_chain_walk + $3E    // $D651
-                           beq  l_6    // $D654  (($FF − zp_ptr1_lo) ^ $FF) was zero?
+                           beq  l_6    // $D654  ((decoder_save_state_d64b − zp_ptr1_lo) ^ $FF) was zero?
                            dec  load_decode_chain_walk + $3E    // $D656
-l_6:                       bcs  l_7    // $D659  $FF − zp_ptr1_lo did not borrow?
+l_6:                       bcs  l_7    // $D659  decoder_save_state_d64b − zp_ptr1_lo did not borrow?
                            lda  #$FF    // $D65B  ; ← decoder_save_state_d65c
                            sbc  zp_ptr1_hi    // $D65D
-                           bcs  l_7    // $D65F  $FF − zp_ptr1_hi with carry did not borrow?
+                           bcs  l_7    // $D65F  decoder_save_state_d65c − zp_ptr1_hi with carry did not borrow?
                            txa    // $D661
                            sec    // $D662
                            sbc  #$FF    // $D663  ; ← (SMC operand at $D664, no name)
@@ -20683,7 +20683,7 @@ configurable_emitter_post_write_hook_writeonly: {
 //   to advance the dest pointer or not (sparse bitmap fields skip advances
 //   on cleared bits).
 self_modifying_byte_emitter: {
-                           sta  VEC_IRQ_HI    // $D77D
+                           sta  CPU_IRQ_VECTOR_HI    // $D77D
 // ──── SMC-patched JMP (2 catalogued targets) ────
 //   Patched at: $D769, $D76E, $D774, $D779
 //   SMC-JMP selecting the configurable emitter's post-write hook. Two
@@ -20693,7 +20693,7 @@ self_modifying_byte_emitter: {
 //   Targets:
 //     $D784  configurable_emitter_advance_hook  [advance ($D767 arm)]
 //     $D790  configurable_emitter_noop_tail    [noop ($D772 arm)]
-                           jmp  VEC_IRQ_HI    // $D780
+                           jmp  CPU_IRQ_VECTOR_HI    // $D780
         .byte $60    // $D783
 }
 
@@ -20836,7 +20836,7 @@ decoder_context_struct_setup: {
 //   outputs:             X
 //   registers clobbered: A, X
 //
-//   Runs with RAM banked in under I/O, so its operands in the colour-RAM address range read RAM/code, not the COLOR_RAM overlay. Copies the load screen template into screen RAM and stamps per-pattern markers. The bank=ram flag tells the emitter to resolve its colour-RAM-range operands as code/RAM rather than COLOR_RAM.
+//   Runs with RAM banked in under I/O, so its operands in the colour-RAM address range read RAM/code, not the COLOUR_RAM overlay. Copies the load screen template into screen RAM and stamps per-pattern markers. The bank=ram flag tells the emitter to resolve its colour-RAM-range operands as code/RAM rather than COLOUR_RAM.
 ram_screen_repaint: {
                            ldx  #$B6    // $D92A
 l_1:                       lda  $D873,x    // $D92C
@@ -21792,7 +21792,7 @@ seqlist_row_insert_setup: {
 //   Walks Y = $7F..0, reading the source via an LDA abs,Y whose operand is patched by the row-duplicate setups, and storing through zp_decoder_dst. The shared tail of seqlist_row_clone_setup / seqlist_row_insert_setup.
 seqlist_row_copy_loop: {
                            ldy  #$7F    // $E517
-l_1:                       lda  VEC_IRQ_HI,y    // $E519
+l_1:                       lda  CPU_IRQ_VECTOR_HI,y    // $E519
                            sta  (zp_decoder_dest_lo),y    // $E51C
                            dey    // $E51E
                            cpy  #$FF    // $E51F

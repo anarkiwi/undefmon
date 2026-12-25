@@ -6,26 +6,10 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterator
 
 import dejennings
 
-from tools.re import decoder, values
-from tools.re.emit_defmon_source import Analysis, analyse
-
-
-def impossible(analysis: Analysis, notes: dejennings.Project) -> Iterator[str]:
-    """The immediates the code compares with, or stores in, a variable that never
-    holds them."""
-    image, _, code = analysis
-    for found in (*values.compared(code, image), *values.stored(code, image)):
-        if not notes.holds(found.address, found.value, found.mask):
-            masked = "" if found.mask == 0xFF else f" & ${found.mask:02X}"
-            yield (
-                f"${found.site:04X}: {image.instr_at[found.site][0].lower()} "
-                f"{notes.entries[found.address]['name']}{masked}, "
-                f"#${found.value:02X} is not one of its values"
-            )
+from tools.re import decoder
 
 
 def profile(listing: dejennings.Listing, notes: dejennings.Project) -> str:
@@ -66,8 +50,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.profile:
         print(profile(listing, notes))
         return 0
-    problems = notes.check(listing, names)
-    problems += sorted(impossible(analyse(listing), notes))
+    found = dejennings.analyse(listing, notes, [decoder.LOAD_ADDR])
+    problems = notes.check(listing, names, found.code.constants())
     print("\n".join([*problems, f"{len(problems)} problems"]))
     return int(bool(problems))
 

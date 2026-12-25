@@ -2,6 +2,19 @@
 # instructions the disassembly starts from.
 
 [names]
+# Screen positions the editor paints.
+"$0401" = "SCREEN_RAM_ROW0_COL1"
+"$0419" = "SCREEN_RAM_ROW0_COL25"
+"$0426" = "SCREEN_RAM_ROW0_COL38"
+"$0427" = "SCREEN_RAM_ROW0_COL39"
+"$0450" = "screen_ram_row02"
+"$045B" = "SCREEN_RAM_ROW2_COL27"
+"$04F0" = "screen_ram_row06"
+"$0500" = "SCREEN_RAM_P2"
+"$0600" = "SCREEN_RAM_P3"
+"$0700" = "SCREEN_RAM_P4"
+"$0748" = "SCREEN_RAM_SIDTAB_GLYPH"
+"$07FF" = "SCREEN_RAM_END"
 # Kbd-scan state vars ($0E43-$0E46). $00/$02 byte values would
 # otherwise be classified as BRK code-starts.
 "$0E43" = "kbd_modifiers_prev"  # prev-frame modifier mask
@@ -327,8 +340,8 @@
 "$7378" = "sidtab_dispatch_lut4"
 "$73A0" = "sidtab_dispatch_lut5"
 "$73C8" = "sidtab_dispatch_lut6"
-# Color RAM per-row paint anchors (COLOR_RAM + row*$28; LDA/STA $XXXX,X
-# targets in the unrolled seqED paint pages). Rows 1..23; row 0 = COLOR_RAM
+# Color RAM per-row paint anchors (COLOUR_RAM + row*$28; LDA/STA $XXXX,X
+# targets in the unrolled seqED paint pages). Rows 1..23; row 0 = COLOUR_RAM
 # and row 24 = COLOR_RAM_ROW24 below (incomplete in some pages).
 "$D828" = "color_ram_row01"
 "$D850" = "color_ram_row02"
@@ -356,10 +369,10 @@
 "$DBC0" = "color_ram_row24"
 # Screen RAM per-row paint anchors (SCREEN_RAM + row*$28; mirrors
 # of color_ram_rowNN at $D8xx). Row 0 = SCREEN_RAM ($0400).
-"$0428" = "screen_ram_row01"  # ($0450 already labelled SCREEN_RAM_ROW2_COL16)
+"$0428" = "screen_ram_row01"
 "$0478" = "screen_ram_row03"
 "$04A0" = "screen_ram_row04"
-"$04C8" = "screen_ram_row05"  # ($04F0 = KERNAL_KEYBUF_SCRATCH — row6 alias skipped)
+"$04C8" = "screen_ram_row05"
 "$0518" = "screen_ram_row07"
 "$0540" = "screen_ram_row08"
 "$0568" = "screen_ram_row09"
@@ -374,7 +387,6 @@
 "$06D0" = "screen_ram_row18"
 "$06F8" = "screen_ram_row19"
 "$0720" = "screen_ram_row20"
-# ($0748 already labelled as SCREEN_RAM_SIDTAB_GLYPH = row21)
 "$0770" = "screen_ram_row22"
 "$0798" = "screen_ram_row23"
 "$07C0" = "screen_ram_row24"

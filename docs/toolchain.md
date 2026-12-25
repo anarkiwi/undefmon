@@ -9,7 +9,6 @@
 | `tools/re/annotations.toml` | names, prose, values, text, patched instructions | written by hand, guarded by `make lint` |
 | `tools/re/memory.toml` | data segments, their record layouts, state variables | written by hand |
 | `tools/re/names.toml` | names that win over the annotations', and entry points | written by hand |
-| `tools/re/hardware.toml` | register, vector and KERNAL names | written by hand |
 | `tools/re/layout.toml` | title, overview, headings, memory map | written by hand |
 | `tools/re/checks.toml` | what names, roles and prose must look like | written by hand |
 
@@ -35,20 +34,15 @@ each documented command executed.
 
 1. `tools/re/decoder.py`: `dejennings` finds the instructions, starting from the
    named entry points and the trace. Executed code wins over a conflicting decode.
-2. `tools/re/smc.py` finds the instructions the program patches: call targets,
-   branch offsets and opcodes, from `cloudchaymber`'s analysis of what the whole
-   program stores over its own code.
-3. `tools/re/branches.py` and `reg_effects.py` derive branch conditions and
-   register use. The conditions and the registers are
-   `cloudchaymber`'s; `branches.py` puts the conditions in words.
-4. `tools/re/values.py` finds the constants compared with or stored in each
-   variable, which take the names of its declared values.
-5. `tools/re/emit_defmon_source.py` hands all of it to `dejennings.source`, which
-   writes `defmon.asm`.
+2. `tools/re/emit_defmon_source.py` has `dejennings` analyse the code: the instructions
+   the program patches, what each branch tests, runs of compares as switches, the
+   registers each function uses, the constants that meet each variable and what stores
+   set in chip registers (its `docs/annotations.md`, *Derived facts*).
+3. The annotations, those facts and the listing go to `dejennings.source`, which writes
+   `defmon.asm`.
 
-Opcode sizes, addressing modes, register effects and data flow are `cloudchaymber`'s;
-operands and control flow are decoded by `dejennings`. The effects of KERNAL calls and the
-meaning of chip register values are `vagrant-moses`'.
+Control flow, value flow and self-modification are `cloudchaymber`'s analyses. The
+effects of KERNAL calls and the meaning of chip register values are `vagrant-moses`'.
 
 ## Debugging
 

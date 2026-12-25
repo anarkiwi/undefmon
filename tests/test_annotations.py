@@ -46,7 +46,7 @@ def test_nothing_is_left_to_rename(monkeypatch, tmp_path):
         ({"role": "Runs LDA."}, "mnemonic in a role: 'LDA'"),
         ({"notes": "Reads $1234."}, "address without a name: '$1234'"),
         ({"evidence": "Perhaps, says $1234."}, ""),
-        ({"name": "VIC_SP0_X"}, ""),
+        ({"name": "VIC_SP0X"}, ""),
         ({"name": "disk_menu_R_seqED"}, ""),
     ],
 )
