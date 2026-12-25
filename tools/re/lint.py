@@ -8,32 +8,11 @@ from __future__ import annotations
 import argparse
 
 import dejennings
+from dejennings.info import profile, profile_text
 
 from tools.re import decoder
 
-
-def profile(listing: dejennings.Listing, notes: dejennings.Project) -> str:
-    """The bytes of each sort, and the largest data without notes of any kind."""
-    spans = dejennings.data_spans(listing, notes.entries)
-    held = {(lo, hi): int((listing.mem[lo:hi] != 0).sum()) for lo, hi in spans}
-    bare = {
-        span: n
-        for span, n in held.items()
-        if n and not notes.entries.get(span[0], {}).keys() & {"notes", "internal_notes"}
-    }
-    total = decoder.END_ADDR_EXCL - decoder.LOAD_ADDR
-    data, filled = sum(hi - lo for lo, hi in spans), sum(held.values())
-    sorts = {
-        "instructions": total - data,
-        "zero data": data - filled,
-        "data with notes": filled - sum(bare.values()),
-        "data without notes": sum(bare.values()),
-    }
-    rows = [f"{n:6d} B {n / total:6.1%}  {sort}" for sort, n in sorts.items()]
-    for (lo, hi), n in sorted(bare.items(), key=lambda kv: -kv[1])[:20]:
-        name = notes.entries.get(lo, {}).get("name", "")
-        rows.append(f"  ${lo:04X}-${hi - 1:04X} {n:5d} B  {name}")
-    return "\n".join(rows)
+NOTES = ("notes", "internal_notes")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -48,7 +27,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     listing = decoder.load_listing()
     if args.profile:
-        print(profile(listing, notes))
+        print(profile_text(profile(listing, notes, noted=NOTES)), end="")
         return 0
     found = dejennings.analyse(listing, notes, [decoder.LOAD_ADDR])
     problems = notes.check(listing, names, found.code.constants())

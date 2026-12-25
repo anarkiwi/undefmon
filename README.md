@@ -8,8 +8,7 @@ it.
 
 ## Use
 
-Needs Python 3.12+; `make roundtrip` also needs Java and Kick Assembler 5.25
-(set `KICKASS_JAR`).
+Needs Python 3.12+.
 
     pip install -r requirements-dev.txt
     make fetch-static    # unpack the defMON release into artefacts/
@@ -23,7 +22,6 @@ Needs Python 3.12+; `make roundtrip` also needs Java and Kick Assembler 5.25
 | `make roundtrip` | assembles `defmon.asm` and compares the bytes |
 | `make sweep` | records the code defMON executes into `trace/entrypoints.json` |
 | `python3 -m tools.debug` | debugs a running defMON by the names in `defmon.asm` |
-| `make unreachable-triage` | reports code nothing leads to |
 
 `FIXTURECACHE_DIR` shares the downloaded release between checkouts, and
 `FIXTURECACHE_OFFLINE=1` forbids downloads.

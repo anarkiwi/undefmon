@@ -9,12 +9,10 @@ from __future__ import annotations
 
 import shutil
 import tempfile
-from collections import defaultdict
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-import numpy as np
 from defmon_driver import defmon
 from vagrant_moses import Machine, NativeSid, kernal, memmap, roms
 from vagrant_moses.monitor import EmuMon, MachineClock
@@ -22,26 +20,11 @@ from vagrant_moses.runlog import RunLog
 
 LOAD_ADDR = 0x0800
 END_ADDR_EXCL = 0xE787
+IMAGE = LOAD_ADDR, END_ADDR_EXCL
 CURRENT_DEVICE = 0xBA
 DRIVE = 8
 # Emulated seconds per second the driver waits: its waits assume a warped emulator.
 WARP = 5
-_JSR, _JMP = 0x20, 0x4C
-
-
-def executed(log: RunLog) -> np.ndarray:
-    """The image addresses executed since the last call, ascending."""
-    pcs = log.take()
-    return pcs[(pcs >= LOAD_ADDR) & (pcs < END_ADDR_EXCL)]
-
-
-def dispatched(log: RunLog, image: bytes) -> dict[int, set[int]]:
-    """The targets that the patched operands of the image's JSRs and JMPs took."""
-    rows, found = log.patched(image), defaultdict(set)
-    for pc, (op, low, high) in zip(rows["pc"].tolist(), rows["bytes"].tolist()):
-        if op in (_JSR, _JMP) and LOAD_ADDR <= pc < END_ADDR_EXCL:
-            found[pc].add(low | high << 8)
-    return dict(found)
 
 
 @contextmanager

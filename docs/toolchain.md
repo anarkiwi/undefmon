@@ -22,7 +22,9 @@ waits run the machine, so a sweep gives the same trace every time.
 
 For each example tune it runs every documented editor command from each editor
 screen, then the disk commands on a scratch copy of the disk. It also plays the tune
-with a slide typed into its sidTAB. A second pass presses every key with every
+with a slide typed into its sidTAB. A few actions stand for what no documented command does:
+keys held until they repeat, a super command on the seqLIST's third voice, and disk
+commands on the directory's header line. A second pass presses every key with every
 modifier, on every screen and where the cursor wraps or the next row is on another
 page, once per SID model.
 
@@ -61,13 +63,10 @@ its listings.
 ## Checks
 
 `make verify` regenerates `defmon.asm`, requires it to equal the committed file,
-assembles it with Kick Assembler, requires the result to equal the image, and runs
-the lints. CI runs the same, plus the tests, one of which sweeps a tune and
-requires the committed trace to contain what it finds.
+assembles it with `jennings`, which writes the bytes Kick Assembler does, requires the
+result to equal the image, and runs the lints. CI runs the same, plus the tests, one of
+which sweeps a tune and requires the committed trace to contain what it finds.
 
 `python3 -m tools.re.lint --profile` reports how much of the image is code, buffers
 and documented data; `--apply` replaces addresses and values cited in hex by their
 names.
-
-Kick Assembler is pinned to 5.25: the jar is an asset of this repo's `kickass-5.25`
-release, because the upstream site refuses CI runners.

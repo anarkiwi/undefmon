@@ -1,10 +1,10 @@
 cloudchaymber==0.20.0
-defmon-driver==0.5.0
-dejennings==0.11.0
-jennings==0.54.0
-jennings-handler==0.44.0
+defmon-driver==0.6.1
+dejennings==0.12.0
+jennings==0.56.0
+jennings-handler==0.45.1
 numpy==2.5.5
 pyfixturecache==0.1.0
 tqdm==4.70.2
-vagrant-moses[images]==0.60.1
+vagrant-moses[images]==0.61.0
 vice-driver==0.13.0

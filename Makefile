@@ -1,8 +1,6 @@
 # Build and check defmon.asm. See README.md for the targets.
 
 PYTHON       ?= python3
-JAVA         ?= java
-KICKASS_JAR  ?= /usr/local/kickass/KickAss.jar
 
 OUT          := defmon.asm
 BUILD        := build
@@ -10,8 +8,7 @@ STATIC_BIN   := artefacts/defmon-static.bin
 INPUTS       := $(STATIC_BIN) trace/entrypoints.json $(wildcard tools/re/*.toml) \
                 $(wildcard tools/re/*.py)
 
-.PHONY: all fetch-static roundtrip sweep lint unreachable-triage \
-        verify clean distclean
+.PHONY: all fetch-static roundtrip sweep lint verify clean distclean
 
 all: $(OUT)
 
@@ -26,15 +23,11 @@ $(OUT): $(INPUTS)
 $(BUILD):
 	mkdir -p $@
 
-roundtrip: $(OUT) $(STATIC_BIN) | $(BUILD)
-	$(JAVA) -jar $(KICKASS_JAR) $(OUT) -o $(BUILD)/defmon-reassembled.prg
-	$(PYTHON) -m tools.roundtrip_check --reassembled $(BUILD)/defmon-reassembled.prg
+roundtrip: $(OUT) $(STATIC_BIN)
+	$(PYTHON) -m tools.roundtrip_check
 
 sweep: $(STATIC_BIN)
 	$(PYTHON) -m tools.sweep
-
-unreachable-triage: $(STATIC_BIN)
-	$(PYTHON) -m tools.re.unreachable_triage
 
 lint: $(STATIC_BIN)
 	$(PYTHON) -m tools.re.lint

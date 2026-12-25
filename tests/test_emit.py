@@ -1,8 +1,5 @@
 """The committed defmon.asm is what the emitter writes, and assembles back."""
 
-import os
-import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -13,8 +10,6 @@ from tools.re import emit_defmon_source
 ROOT = Path(__file__).resolve().parent.parent
 DEFMON_ASM = ROOT / "defmon.asm"
 STATIC_BIN = ROOT / "artefacts" / "defmon-static.bin"
-KICKASS_JAR = Path(os.environ.get("KICKASS_JAR", "/usr/local/kickass/KickAss.jar"))
-JAVA = os.environ.get("JAVA", "java")
 
 
 def test_emit_reproduces_defmon_asm(tmp_path):
@@ -24,37 +19,20 @@ def test_emit_reproduces_defmon_asm(tmp_path):
     assert out.read_bytes() == DEFMON_ASM.read_bytes(), "re-run `make`"
 
 
-@pytest.mark.skipif(
-    not (shutil.which(JAVA) and KICKASS_JAR.is_file()),
-    reason="needs java and KICKASS_JAR",
-)
-def test_defmon_asm_assembles_to_the_image(tmp_path):
-    """Kick Assembler rebuilds the static image from defmon.asm."""
-    source = shutil.copy(DEFMON_ASM, tmp_path)
-    rebuilt = tmp_path / "defmon.prg"
-    subprocess.run(
-        [JAVA, "-jar", KICKASS_JAR, source, "-o", rebuilt],
-        cwd=tmp_path,
-        check=True,
-        capture_output=True,
-    )
-    args = ["--static", str(STATIC_BIN), "--reassembled", str(rebuilt)]
-    assert roundtrip_check.main(args) == 0
+def test_defmon_asm_assembles_to_the_image():
+    """defmon.asm assembles to the static image."""
+    assert roundtrip_check.main(["--static", str(STATIC_BIN)]) == 0
 
 
 @pytest.mark.parametrize(
-    "header, change, status",
-    [
-        (b"\x00\x08", 0, 0),
-        (b"\x00\x08", 1, 1),
-        (b"\x01\x08", 0, 1),
-    ],
+    "old, new",
+    [("*=$0800", "*=$0801"), ("lda  #$9B", "lda  #$9C"), ("ldx  #$FF", "nop")],
 )
-def test_roundtrip_check(tmp_path, header, change, status):
-    """Only the right address, length and bytes pass."""
-    body = bytearray(STATIC_BIN.read_bytes()[0x0800:0xE787])
-    body[5] ^= change
-    prg = tmp_path / "x.prg"
-    prg.write_bytes(header + body)
-    args = ["--static", str(STATIC_BIN), "--reassembled", str(prg)]
-    assert roundtrip_check.main(args) == status
+def test_roundtrip_check(tmp_path, old, new):
+    """A wrong address, byte or length fails."""
+    text = DEFMON_ASM.read_text("utf-8")
+    assert old in text
+    source = tmp_path / "x.asm"
+    source.write_text(text.replace(old, new, 1), "utf-8")
+    args = ["--static", str(STATIC_BIN), "--source", str(source)]
+    assert roundtrip_check.main(args) == 1

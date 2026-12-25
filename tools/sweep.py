@@ -25,7 +25,9 @@ from itertools import combinations, product
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-from cloudchaymber import isa
+import numpy as np
+from cloudchaymber import masks
+from cloudchaymber.flow.graph import instruction_bytes
 from tqdm import tqdm
 
 from tools.fixtures import ensure_disk
@@ -45,6 +47,8 @@ SCREENS = ("seqed", "seqlist", "sidtab", "seqed_sid2")
 EDGES = ("seqed_first_step", "seqed_last_step", "sidtab_page_end")
 MODIFIERS = ("LSHIFT", "CTRL", "CBM")
 FRAMES_HELD, FRAMES_AFTER = 5, 15
+# Longer than the 12 scans before a held key repeats.
+FRAMES_REPEATED = 20
 # The sidTAB row each voice plays next, the cursor steps to the slide column, and
 # the row whose successor lies past a page boundary.
 NEXT_ROWS, SLIDE_COLUMN, PAGE_END_ROW = (0x1382, 0x13B3, 0x13E4), 10, 17
@@ -115,6 +119,38 @@ def slide_playing_row(driver: Defmon) -> None:
     driver.clock.sleep(1)
 
 
+def undocumented(driver: Defmon) -> dict[str, tuple[Callable[[], object], ...]]:
+    """``{name: commands}`` that no documented command stands for: keys held until they
+    repeat, then with another modifier, a super command on the seqLIST's third voice,
+    and disk commands on the directory's header line."""
+    from vagrant_moses import memmap  # pylint: disable=import-outside-toplevel
+
+    frame = memmap.PAL.cycles_per_frame
+
+    def hold(key: str) -> None:
+        with driver.bm.held(key):
+            driver.bm.run_cycles(frame * FRAMES_REPEATED)
+            with driver.bm.held("LSHIFT"):
+                driver.bm.run_cycles(frame * FRAMES_HELD)
+
+    return {
+        "seqed/hold_cursor": (partial(hold, "CRSRUD"),),
+        "seqed/hold_letter": (partial(hold, "A"),),
+        "seqlist/third_voice": (
+            driver.toggle_seqed_seqlist,
+            partial(driver.cursor_right, 4),
+            driver.super_steps_4,
+        ),
+        "disk_menu/header_line": (
+            driver.open_disk_menu,
+            partial(driver.tap, "RETURN"),
+            partial(driver.tap, "LSHIFT", "S"),
+            driver.disk_pack_song,
+            partial(driver.tap, "N"),
+        ),
+    }
+
+
 def sweep_tune(
     image: bytes, disk: Path, dir_index: int, screens: Collection[str] = SCREENS
 ) -> TuneSweep:
@@ -124,7 +160,7 @@ def sweep_tune(
     from defmon_driver.tune_manifest import TUNES
     from defmon_driver.tune_navigation import cursor_load_tune, state_reset
 
-    from tools.emulator import DRIVE, branch, dispatched, executed, session
+    from tools.emulator import DRIVE, IMAGE, branch, session
 
     tune = next(t for t in TUNES if t.dir_index == dir_index)
     actions = {}
@@ -133,7 +169,7 @@ def sweep_tune(
         def finish(name: str) -> None:
             driver.clock.sleep(SETTLE)
             driver.bm.wait_drive_idle(DRIVE)
-            actions[name] = executed(log).tolist()
+            actions[name] = log.take(*IMAGE).tolist()
 
         finish("boot")
         cursor_load_tune(driver, tune)
@@ -145,6 +181,11 @@ def sweep_tune(
         with branch(driver):
             slide_playing_row(driver)
             finish("seqed/slide")
+        for name, commands in undocumented(driver).items():
+            with branch(driver):
+                for command in commands:
+                    command()
+                finish(name)
         entering = editor_screens(driver)
         for screen in screens:
             with branch(driver):
@@ -160,11 +201,12 @@ def sweep_tune(
             driver.ensure_seqed()
             action()
             finish(f"session/{name}")
+        # The last leaves the program it saved running, so nothing may run after it.
         for name, action in driver.all_documented_disk_actions():
             driver.open_disk_menu()
             action()
-            finish(name)
-    return TuneSweep(tune.name, actions, dispatched(log, image))
+            actions[name] = log.take(*IMAGE).tolist()
+    return TuneSweep(tune.name, actions, log.dispatched(image, *IMAGE))
 
 
 def scan_keys(
@@ -178,7 +220,7 @@ def scan_keys(
     # pylint: disable=import-outside-toplevel
     from vagrant_moses import memmap
 
-    from tools.emulator import branch, dispatched, executed, session
+    from tools.emulator import IMAGE, branch, session
 
     frame = memmap.PAL.cycles_per_frame
     modifier_sets = [
@@ -200,19 +242,16 @@ def scan_keys(
                                 driver.bm.run_cycles(frame * FRAMES_HELD)
                             driver.bm.run_cycles(frame * FRAMES_AFTER)
                     name = "+".join((*chord, "keys"))
-                    actions[f"{screen}/{name}"] = executed(log).tolist()
-    return TuneSweep(f"key scan, {sid}", actions, dispatched(log, image))
+                    actions[f"{screen}/{name}"] = log.take(*IMAGE).tolist()
+    return TuneSweep(f"key scan, {sid}", actions, log.dispatched(image, *IMAGE))
 
 
 def spans(image: bytes, pcs: Iterable[int]) -> list[str]:
     """``pcs`` as ``"first-last"`` runs of adjacent instructions of ``image``."""
-    runs: list[list[int]] = []
-    for pc in sorted(pcs):
-        if runs and runs[-1][1] + isa.length(image[runs[-1][1]]) == pc:
-            runs[-1][1] = pc
-        else:
-            runs.append([pc, pc])
-    return [f"{first:04x}-{last:04x}" for first, last in runs]
+    starts = np.array(sorted(pcs), np.int64)
+    runs = masks.runs(instruction_bytes(image, masks.mask(at=starts)))
+    lasts = starts[np.searchsorted(starts, [lo + size for lo, size in runs]) - 1]
+    return [f"{lo:04x}-{last:04x}" for (lo, _), last in zip(runs, lasts.tolist())]
 
 
 def aggregate(image: bytes, sweeps: Iterable[TuneSweep]) -> dict:
