@@ -7,4 +7,4 @@ numpy==2.5.5
 pyfixturecache==0.1.0
 tqdm==4.70.2
 vagrant-moses[images]==0.61.0
-vice-driver==0.13.0
+vice-driver==0.14.0
