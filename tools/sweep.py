@@ -25,7 +25,9 @@ from itertools import combinations, product
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-from cloudchaymber import isa
+import numpy as np
+from cloudchaymber import masks
+from cloudchaymber.flow.graph import instruction_bytes
 from tqdm import tqdm
 
 from tools.fixtures import ensure_disk
@@ -158,7 +160,7 @@ def sweep_tune(
     from defmon_driver.tune_manifest import TUNES
     from defmon_driver.tune_navigation import cursor_load_tune, state_reset
 
-    from tools.emulator import DRIVE, branch, dispatched, executed, session
+    from tools.emulator import DRIVE, IMAGE, branch, session
 
     tune = next(t for t in TUNES if t.dir_index == dir_index)
     actions = {}
@@ -167,7 +169,7 @@ def sweep_tune(
         def finish(name: str) -> None:
             driver.clock.sleep(SETTLE)
             driver.bm.wait_drive_idle(DRIVE)
-            actions[name] = executed(log).tolist()
+            actions[name] = log.take(*IMAGE).tolist()
 
         finish("boot")
         cursor_load_tune(driver, tune)
@@ -203,8 +205,8 @@ def sweep_tune(
         for name, action in driver.all_documented_disk_actions():
             driver.open_disk_menu()
             action()
-            actions[name] = executed(log).tolist()
-    return TuneSweep(tune.name, actions, dispatched(log, image))
+            actions[name] = log.take(*IMAGE).tolist()
+    return TuneSweep(tune.name, actions, log.dispatched(image, *IMAGE))
 
 
 def scan_keys(
@@ -218,7 +220,7 @@ def scan_keys(
     # pylint: disable=import-outside-toplevel
     from vagrant_moses import memmap
 
-    from tools.emulator import branch, dispatched, executed, session
+    from tools.emulator import IMAGE, branch, session
 
     frame = memmap.PAL.cycles_per_frame
     modifier_sets = [
@@ -240,19 +242,16 @@ def scan_keys(
                                 driver.bm.run_cycles(frame * FRAMES_HELD)
                             driver.bm.run_cycles(frame * FRAMES_AFTER)
                     name = "+".join((*chord, "keys"))
-                    actions[f"{screen}/{name}"] = executed(log).tolist()
-    return TuneSweep(f"key scan, {sid}", actions, dispatched(log, image))
+                    actions[f"{screen}/{name}"] = log.take(*IMAGE).tolist()
+    return TuneSweep(f"key scan, {sid}", actions, log.dispatched(image, *IMAGE))
 
 
 def spans(image: bytes, pcs: Iterable[int]) -> list[str]:
     """``pcs`` as ``"first-last"`` runs of adjacent instructions of ``image``."""
-    runs: list[list[int]] = []
-    for pc in sorted(pcs):
-        if runs and runs[-1][1] + isa.length(image[runs[-1][1]]) == pc:
-            runs[-1][1] = pc
-        else:
-            runs.append([pc, pc])
-    return [f"{first:04x}-{last:04x}" for first, last in runs]
+    starts = np.array(sorted(pcs), np.int64)
+    runs = masks.runs(instruction_bytes(image, masks.mask(at=starts)))
+    lasts = starts[np.searchsorted(starts, [lo + size for lo, size in runs]) - 1]
+    return [f"{lo:04x}-{last:04x}" for (lo, _), last in zip(runs, lasts.tolist())]
 
 
 def aggregate(image: bytes, sweeps: Iterable[TuneSweep]) -> dict:

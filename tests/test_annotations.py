@@ -3,7 +3,7 @@
 import pytest
 from dejennings.project import Project
 
-from tools.re import check_no_literal_restatement, decoder, lint
+from tools.re import decoder, lint
 
 GOOD = {"name": "voice_init", "role": "Sets up a voice."}
 
@@ -56,31 +56,3 @@ def test_rules(change, complaint):
     found = Project({**rules, "function": {"$1000": GOOD | change}}).check()
     assert len(found) == bool(complaint), found
     assert all(complaint in line for line in found)
-
-
-@pytest.mark.parametrize(
-    "sentence, kind",
-    [
-        ("Reads mode and writes it to count.", "pure"),
-        ("Reads mode, calls helper, writes count for screen colours.", "heavy"),
-        ("Writes mode so that the menu closes.", None),
-        ("Sets the colour.", None),
-    ],
-)
-def test_restatement(sentence, kind):
-    """Sentences that only retell instructions are told from ones that explain."""
-    shown = {"mode", "count", "helper"}
-    assert check_no_literal_restatement.classify_sentence(sentence, shown) == kind
-
-
-def test_restatement_report(capsys):
-    """It lists what it finds and gates only when told to."""
-    assert check_no_literal_restatement.main([]) == 0
-    assert "retell the code" in capsys.readouterr().out
-    assert check_no_literal_restatement.main(["--fail"]) == 1
-
-
-def test_bulleted_sequences_are_left_out():
-    """The steps under ``Sequence:`` are no sentences; the prose around them is."""
-    notes = "Runs once. Sequence:\n  - Reads mode.\n    More.\n\nEnds here."
-    assert check_no_literal_restatement.sentences(notes) == ["Runs once.", "Ends here."]

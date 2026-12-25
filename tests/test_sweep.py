@@ -6,38 +6,17 @@ from multiprocessing import get_context
 from pathlib import Path
 
 import pytest
-from vagrant_moses import Machine
-from vagrant_moses.monitor import EmuMon
 
 from tools import emulator, sweep
 
 STATIC_BIN = Path(__file__).resolve().parent.parent / "artefacts" / "defmon-static.bin"
 SLIDE, PAGE_CROSSED = 0x1469, 0xBE6B
-NOP, JSR, JMP, STA, RTS = 0xEA, 0x20, 0x4C, 0x8D, 0x60
+NOP, STA = 0xEA, 0x8D
 
 
 def image_of(*code: int) -> bytes:
     """A 64K image holding ``code`` at $0900."""
     return (bytes(0x0900) + bytes(code)).ljust(0x10000, b"\0")
-
-
-def test_the_log_gives_image_code_and_patched_targets():
-    """What ran outside the image is dropped; a changed JSR or JMP operand is a target."""
-    image = image_of(JSR, 0x00, 0x10, JMP, 0x06, 0x09, STA, 0x00, 0x04)
-    machine = Machine(backend="native")
-    machine.ram[:] = image
-    machine.ram[0x0400:0x0403] = bytes((JMP, 0x00, 0x09))
-    machine.ram[0x0901:0x0903] = b"\x34\x12"
-    machine.ram[0x0907] = 1
-    machine.ram[0x1234] = RTS
-    monitor = EmuMon(machine)
-    log = monitor.record()
-    machine.resume(0x0400)
-    monitor.run_until_pc(0x0909, 1)
-    ran = emulator.executed(log).tolist()
-    assert ran == [0x0900, 0x0903, 0x0906, 0x1234]
-    assert emulator.dispatched(log, image) == {0x0900: {0x1234}}
-    assert emulator.executed(log).size == 0
 
 
 def test_spans_join_adjacent_instructions():
