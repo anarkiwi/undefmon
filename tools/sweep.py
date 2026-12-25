@@ -45,6 +45,8 @@ SCREENS = ("seqed", "seqlist", "sidtab", "seqed_sid2")
 EDGES = ("seqed_first_step", "seqed_last_step", "sidtab_page_end")
 MODIFIERS = ("LSHIFT", "CTRL", "CBM")
 FRAMES_HELD, FRAMES_AFTER = 5, 15
+# Longer than the 12 scans before a held key repeats.
+FRAMES_REPEATED = 20
 # The sidTAB row each voice plays next, the cursor steps to the slide column, and
 # the row whose successor lies past a page boundary.
 NEXT_ROWS, SLIDE_COLUMN, PAGE_END_ROW = (0x1382, 0x13B3, 0x13E4), 10, 17
@@ -115,6 +117,38 @@ def slide_playing_row(driver: Defmon) -> None:
     driver.clock.sleep(1)
 
 
+def undocumented(driver: Defmon) -> dict[str, tuple[Callable[[], object], ...]]:
+    """``{name: commands}`` that no documented command stands for: keys held until they
+    repeat, then with another modifier, a super command on the seqLIST's third voice,
+    and disk commands on the directory's header line."""
+    from vagrant_moses import memmap  # pylint: disable=import-outside-toplevel
+
+    frame = memmap.PAL.cycles_per_frame
+
+    def hold(key: str) -> None:
+        with driver.bm.held(key):
+            driver.bm.run_cycles(frame * FRAMES_REPEATED)
+            with driver.bm.held("LSHIFT"):
+                driver.bm.run_cycles(frame * FRAMES_HELD)
+
+    return {
+        "seqed/hold_cursor": (partial(hold, "CRSRUD"),),
+        "seqed/hold_letter": (partial(hold, "A"),),
+        "seqlist/third_voice": (
+            driver.toggle_seqed_seqlist,
+            partial(driver.cursor_right, 4),
+            driver.super_steps_4,
+        ),
+        "disk_menu/header_line": (
+            driver.open_disk_menu,
+            partial(driver.tap, "RETURN"),
+            partial(driver.tap, "LSHIFT", "S"),
+            driver.disk_pack_song,
+            partial(driver.tap, "N"),
+        ),
+    }
+
+
 def sweep_tune(
     image: bytes, disk: Path, dir_index: int, screens: Collection[str] = SCREENS
 ) -> TuneSweep:
@@ -145,6 +179,11 @@ def sweep_tune(
         with branch(driver):
             slide_playing_row(driver)
             finish("seqed/slide")
+        for name, commands in undocumented(driver).items():
+            with branch(driver):
+                for command in commands:
+                    command()
+                finish(name)
         entering = editor_screens(driver)
         for screen in screens:
             with branch(driver):
@@ -160,10 +199,11 @@ def sweep_tune(
             driver.ensure_seqed()
             action()
             finish(f"session/{name}")
+        # The last leaves the program it saved running, so nothing may run after it.
         for name, action in driver.all_documented_disk_actions():
             driver.open_disk_menu()
             action()
-            finish(name)
+            actions[name] = executed(log).tolist()
     return TuneSweep(tune.name, actions, dispatched(log, image))
 
 

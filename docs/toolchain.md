@@ -22,7 +22,9 @@ waits run the machine, so a sweep gives the same trace every time.
 
 For each example tune it runs every documented editor command from each editor
 screen, then the disk commands on a scratch copy of the disk. It also plays the tune
-with a slide typed into its sidTAB. A second pass presses every key with every
+with a slide typed into its sidTAB. A few actions stand for what no documented command does:
+keys held until they repeat, a super command on the seqLIST's third voice, and disk
+commands on the directory's header line. A second pass presses every key with every
 modifier, on every screen and where the cursor wraps or the next row is on another
 page, once per SID model.
 
