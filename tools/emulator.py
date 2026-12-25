@@ -23,8 +23,6 @@ END_ADDR_EXCL = 0xE787
 IMAGE = LOAD_ADDR, END_ADDR_EXCL
 CURRENT_DEVICE = 0xBA
 DRIVE = 8
-# Emulated seconds per second the driver waits: its waits assume a warped emulator.
-WARP = 5
 
 
 @contextmanager
@@ -55,7 +53,7 @@ def session(
     machine.ram[LOAD_ADDR:END_ADDR_EXCL] = image[LOAD_ADDR:END_ADDR_EXCL]
     machine.ram[CURRENT_DEVICE] = DRIVE
     monitor = EmuMon(machine)
-    monitor.clock = MachineClock(monitor, WARP)
+    monitor.clock = MachineClock(monitor)
     with tempfile.TemporaryDirectory(prefix="defmon-") as workdir:
         if disk is not None:
             copy = Path(workdir) / disk.name

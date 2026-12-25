@@ -29,6 +29,7 @@ import numpy as np
 from cloudchaymber import masks
 from cloudchaymber.flow.graph import instruction_bytes
 from tqdm import tqdm
+from vice_driver.binmon import REGISTER_IDS
 
 from tools.fixtures import ensure_disk
 
@@ -39,8 +40,6 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_BIN = REPO_ROOT / "artefacts" / "defmon-static.bin"
 DEFAULT_D64 = REPO_ROOT / "artefacts" / "defmon-withtunes.d64"
 DEFAULT_OUT = REPO_ROOT / "trace" / "entrypoints.json"
-SETTLE = 0.1
-PLAY = 12
 VOICE_CURSOR, STEP_CURSOR, STEPS = 0x71CD, 0x71D2, 32
 SIDS = ("6581", "8580")
 SCREENS = ("seqed", "seqlist", "sidtab", "seqed_sid2")
@@ -49,9 +48,24 @@ MODIFIERS = ("LSHIFT", "CTRL", "CBM")
 FRAMES_HELD, FRAMES_AFTER = 5, 15
 # Longer than the 12 scans before a held key repeats.
 FRAMES_REPEATED = 20
-# The sidTAB row each voice plays next, the cursor steps to the slide column, and
-# the row whose successor lies past a page boundary.
-NEXT_ROWS, SLIDE_COLUMN, PAGE_END_ROW = (0x1382, 0x13B3, 0x13E4), 10, 17
+# The cursor steps to the slide column, and the row whose successor lies past a page
+# boundary.
+SLIDE_COLUMN, PAGE_END_ROW = 10, 17
+# The page of each sidTAB row's data: zero for a row holding none, which takes no digit.
+ROW_DATA_PAGES = 0x1900, 0x19FF
+# The player stores its next arranger row (in Y) here, and takes an upward slide here.
+ARRANGER_ROW_STORED, SLIDE_TAKEN = 0x1144, 0x1469
+# Each voice stores the sidTAB row after the one it is playing (in Y) here.
+ROW_PLAYED = 0x139B, 0x13CC, 0x13FD
+# A repeated section is counted in these: the row of its jump, and the passes left.
+REPEATED_SECTION = 0x14EC, 0x14ED
+# A pattern's steps at the longest step, a duration nibble of $F plus two frames: the
+# player stores a row at least this often, and the editor scans the keyboard far sooner.
+ROW_SECONDS = STEPS * (0xF + 2) / 50
+# Non-zero while the player runs.
+PLAYING = 0x0AF7
+# The editor's frame work depends on the low nibble of a counter of its passes.
+EDITOR_CYCLE = 16
 
 
 class TuneSweep(NamedTuple):
@@ -105,24 +119,65 @@ def cursor_edges(driver: Defmon) -> dict[str, tuple[Callable[[], object], ...]]:
     }
 
 
-def slide_playing_row(driver: Defmon) -> None:
-    """Play the tune with an upward slide in the sidTAB row a voice is about to play."""
+def settle(driver: Defmon) -> None:
+    """Run what follows a command: a playing tune to its next arranger row, then the
+    loop waiting for input through every phase of the editor's frame work, up to
+    the keyboard scan that reads the next command's key."""
+    from defmon_driver.keyhandler import (  # pylint: disable=import-outside-toplevel
+        SCAN_ENTRY,
+    )
+
+    if driver.bm.mem_get(PLAYING, PLAYING)[0]:
+        driver.bm.advance_instructions(1)
+        driver.bm.run_until_pc(ARRANGER_ROW_STORED, timeout=ROW_SECONDS)
+    for _ in range(EDITOR_CYCLE):
+        driver.next_scan(ROW_SECONDS)
+    driver.bm.run_until_pc(SCAN_ENTRY, timeout=ROW_SECONDS)
+
+
+def play_until(driver: Defmon, *pcs: int) -> bool:
+    """Play the tune from its start until the player executes one of ``pcs``. False
+    once its arranger is where it has been before instead: at a row, in a repeated
+    section, with as many passes left."""
+    monitor = driver.bm
+    row_stored = monitor.stop_checkpoint(ARRANGER_ROW_STORED)
+    stops = [row_stored, *map(monitor.stop_checkpoint, pcs)]
+    seen = set()
     driver.play_from_start()
-    driver.clock.sleep(1)
-    row = max(driver.bm.mem_get(at, at)[0] for at in NEXT_ROWS)
+    with monitor.enabled(*stops):
+        while True:
+            hits = monitor.wait_for_checkpoints(
+                [stop.checknum for stop in stops], timeout=ROW_SECONDS
+            )
+            if hits != {row_stored.checknum}:
+                return True
+            section = monitor.mem_get(*REPEATED_SECTION)
+            position = bytes([monitor.registers_get()[REGISTER_IDS["Y"]], *section])
+            if position in seen:
+                return False
+            seen.add(position)
+
+
+def slide_playing_row(driver: Defmon) -> None:
+    """Play the tune until it takes an upward slide, put in the first sidTAB row a
+    voice plays."""
+    if not play_until(driver, *ROW_PLAYED):
+        raise RuntimeError("the tune plays no sidTAB row")
+    row = driver.bm.registers_get()[REGISTER_IDS["Y"]] - 1
     driver.stop_playback()
     driver.enter_sidtab()
     driver.cursor_down(row)
     driver.cursor_right(SLIDE_COLUMN)
     driver.type_hex_byte(0x40)
-    driver.play_from_start()
-    driver.clock.sleep(1)
+    if not play_until(driver, SLIDE_TAKEN):
+        raise RuntimeError(f"sidTAB row {row} took no slide")
 
 
 def undocumented(driver: Defmon) -> dict[str, tuple[Callable[[], object], ...]]:
     """``{name: commands}`` that no documented command stands for: keys held until they
     repeat, then with another modifier, a super command on the seqLIST's third voice,
-    and disk commands on the directory's header line."""
+    a digit typed in a sidTAB row holding no data, and disk commands on the directory's
+    header line."""
     from vagrant_moses import memmap  # pylint: disable=import-outside-toplevel
 
     frame = memmap.PAL.cycles_per_frame
@@ -140,6 +195,12 @@ def undocumented(driver: Defmon) -> dict[str, tuple[Callable[[], object], ...]]:
             driver.toggle_seqed_seqlist,
             partial(driver.cursor_right, 4),
             driver.super_steps_4,
+        ),
+        "sidtab/dataless_row": (
+            driver.enter_sidtab,
+            lambda: driver.cursor_down(driver.bm.mem_get(*ROW_DATA_PAGES).index(0)),
+            partial(driver.cursor_right, SLIDE_COLUMN),
+            partial(driver.type_hex_byte, 0x40),
         ),
         "disk_menu/header_line": (
             driver.open_disk_menu,
@@ -167,7 +228,7 @@ def sweep_tune(
     with session(image, disk) as (driver, log):
 
         def finish(name: str) -> None:
-            driver.clock.sleep(SETTLE)
+            settle(driver)
             driver.bm.wait_drive_idle(DRIVE)
             actions[name] = log.take(*IMAGE).tolist()
 
@@ -175,8 +236,7 @@ def sweep_tune(
         cursor_load_tune(driver, tune)
         finish("load_tune")
         with branch(driver):
-            driver.play_from_start()
-            driver.clock.sleep(PLAY)
+            play_until(driver)
             finish("play")
         with branch(driver):
             slide_playing_row(driver)
@@ -234,7 +294,7 @@ def scan_keys(
             with branch(driver):
                 for command in entering[screen]:
                     command()
-                driver.clock.sleep(SETTLE)
+                settle(driver)
                 for chord in modifier_sets:
                     for key in product(range(8), range(8)):
                         with branch(driver):

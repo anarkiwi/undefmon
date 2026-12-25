@@ -61,7 +61,7 @@ def fixture_booted():
 def test_boot_runs_the_cold_start(booted):
     """The recorder sees the image's entry point and its main loop."""
     driver, log = booted
-    driver.clock.sleep(0.1)
+    sweep.settle(driver)
     executed = set(log.take().tolist())
     assert {0x0800, 0x092C} <= executed
     assert driver.screen().contains("VOC0")
@@ -78,7 +78,7 @@ def test_editor_screens(booted, screen, mode, chip):
     with emulator.branch(driver):
         for command in sweep.editor_screens(driver)[screen]:
             command()
-        driver.clock.sleep(sweep.SETTLE)
+        sweep.settle(driver)
         ram = driver.bm.m.ram
         assert (ram[0x7167], ram[0x7171]) == (mode, chip)
     assert driver.bm is parent
