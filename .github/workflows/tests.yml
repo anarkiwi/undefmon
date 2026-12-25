@@ -57,7 +57,7 @@ jobs:
       - run: pylint tools tests
       - run: >-
           pysayme check --behaviour tools tests
-          --dist cloudchaymber dejennings defmon-driver pydexomizer pyfixturecache vagrant-moses
+          --dist cloudchaymber dejennings defmon-driver jennings-handler pyfixturecache vagrant-moses
       - run: make fetch-static
       - name: Tests
         run: pytest -n auto --dist=worksteal --cov --cov-report=term

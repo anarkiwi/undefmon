@@ -124,16 +124,16 @@ def sweep_tune(
     from defmon_driver.tune_manifest import TUNES
     from defmon_driver.tune_navigation import cursor_load_tune, state_reset
 
-    from tools.emulator import branch, session, wait_disk_idle
+    from tools.emulator import DRIVE, branch, dispatched, executed, session
 
     tune = next(t for t in TUNES if t.dir_index == dir_index)
     actions = {}
-    with session(image, disk) as (driver, recorder):
+    with session(image, disk) as (driver, log):
 
         def finish(name: str) -> None:
             driver.clock.sleep(SETTLE)
-            wait_disk_idle(driver)
-            actions[name] = recorder.take().tolist()
+            driver.bm.wait_drive_idle(DRIVE)
+            actions[name] = executed(log).tolist()
 
         finish("boot")
         cursor_load_tune(driver, tune)
@@ -164,7 +164,7 @@ def sweep_tune(
             driver.open_disk_menu()
             action()
             finish(name)
-    return TuneSweep(tune.name, actions, dict(recorder.dispatch))
+    return TuneSweep(tune.name, actions, dispatched(log, image))
 
 
 def scan_keys(
@@ -177,17 +177,16 @@ def scan_keys(
     on its own copy of the machine."""
     # pylint: disable=import-outside-toplevel
     from vagrant_moses import memmap
-    from vice_driver.keys import lookup
 
-    from tools.emulator import branch, session
+    from tools.emulator import branch, dispatched, executed, session
 
     frame = memmap.PAL.cycles_per_frame
     modifier_sets = [
         chord for n in range(len(modifiers) + 1) for chord in combinations(modifiers, n)
     ]
     actions = {}
-    with session(image, sid=sid) as (driver, recorder):
-        recorder.take()
+    with session(image, sid=sid) as (driver, log):
+        log.take()
         entering = editor_screens(driver) | cursor_edges(driver)
         for screen in screens:
             with branch(driver):
@@ -195,19 +194,14 @@ def scan_keys(
                     command()
                 driver.clock.sleep(SETTLE)
                 for chord in modifier_sets:
-                    held = [lookup(name) for name in chord]
                     for key in product(range(8), range(8)):
-                        machine = driver.bm.m.clone()
-                        machine.history_arm(frame * (FRAMES_HELD + FRAMES_AFTER))
-                        for row, col in (*held, key):
-                            machine.set_key(row, col, True)
-                        machine.run(machine.cycle + frame * FRAMES_HELD)
-                        machine.release_all()
-                        machine.run(machine.cycle + frame * FRAMES_AFTER)
-                        recorder.add(machine.history_array())
+                        with branch(driver):
+                            with driver.bm.held(*chord, key):
+                                driver.bm.run_cycles(frame * FRAMES_HELD)
+                            driver.bm.run_cycles(frame * FRAMES_AFTER)
                     name = "+".join((*chord, "keys"))
-                    actions[f"{screen}/{name}"] = recorder.take().tolist()
-    return TuneSweep(f"key scan, {sid}", actions, dict(recorder.dispatch))
+                    actions[f"{screen}/{name}"] = executed(log).tolist()
+    return TuneSweep(f"key scan, {sid}", actions, dispatched(log, image))
 
 
 def spans(image: bytes, pcs: Iterable[int]) -> list[str]:
