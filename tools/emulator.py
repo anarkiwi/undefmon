@@ -45,8 +45,6 @@ class Recorder:
     def __call__(self, machine: Machine) -> None:
         """Record what ``machine`` ran since its history was last read."""
         self.add(machine.history_array())
-        if machine.jammed:
-            raise RuntimeError(f"CPU jammed at ${machine.mpu.pc:04X}")
 
     def add(self, history: np.ndarray) -> None:
         """Record the instructions of a ``Machine.history_array``."""
