@@ -24,8 +24,8 @@ import re
 import sys
 from pathlib import Path
 
-from tools.re.dasm6502 import fmt_operand
-from tools.re.dasm6502 import operand_bytes
+from dejennings.decode import decode
+
 from tools.re.decoder import straight_line
 from tools.re.emit_defmon_source import (
     extract_annotation_labels,
@@ -354,11 +354,9 @@ def _function_operand_labels(instr_at, mem, labels, addr) -> set[str]:
     block. Includes JSR/JMP/branch targets and absolute memory operands."""
     out: set[str] = set()
     for pc in straight_line(mem, instr_at, addr, 128):
-        _, mode, n = instr_at[pc]
-        p1, p2 = operand_bytes(mem, pc, n)
-        _, tgt = fmt_operand(mode, p1, p2, pc, labels)
-        if tgt is not None and tgt in labels:
-            out.add(labels[tgt])
+        insn = decode(mem, pc)
+        if insn.mode != "imm" and insn.ref in labels:
+            out.add(labels[insn.ref])
     return out
 
 

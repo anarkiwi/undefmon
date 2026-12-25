@@ -37,7 +37,9 @@ each documented command executed.
    `branches.py` puts them in words.
 4. `tools/re/emit_defmon_source.py` writes `defmon.asm` from all of it.
 
-Opcode sizes, addressing modes, register effects and data flow are `cloudchaymber`'s.
+Opcode sizes, addressing modes, register effects and data flow are `cloudchaymber`'s;
+operands and control flow are decoded by `dejennings`. `dejennings dis` lists any range
+of the image.
 
 ## Checks
 
