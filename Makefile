@@ -10,7 +10,7 @@ STATIC_BIN   := artefacts/defmon-static.bin
 INPUTS       := $(STATIC_BIN) trace/entrypoints.json $(wildcard tools/re/*.toml) \
                 $(wildcard tools/re/*.py)
 
-.PHONY: all fetch-static roundtrip sweep lint reg-effects unreachable-triage \
+.PHONY: all fetch-static roundtrip sweep lint unreachable-triage \
         verify clean distclean
 
 all: $(OUT)
@@ -23,9 +23,6 @@ fetch-static: $(STATIC_BIN)
 $(OUT): $(INPUTS)
 	$(PYTHON) -m tools.re.emit_defmon_source
 
-$(BUILD)/reg_effects.json: $(INPUTS) | $(BUILD)
-	$(PYTHON) -m tools.re.reg_effects --out $@
-
 $(BUILD):
 	mkdir -p $@
 
@@ -35,9 +32,6 @@ roundtrip: $(OUT) $(STATIC_BIN) | $(BUILD)
 
 sweep: $(STATIC_BIN)
 	$(PYTHON) -m tools.sweep
-
-reg-effects: $(BUILD)/reg_effects.json
-	$(PYTHON) -m tools.re.reg_effects --report
 
 unreachable-triage: $(STATIC_BIN)
 	$(PYTHON) -m tools.re.unreachable_triage

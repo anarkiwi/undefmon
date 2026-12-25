@@ -20282,12 +20282,12 @@ l_5:                       lda  #$FF    // $D64A  ; ← decoder_save_state_d64b
                            sbc  zp_ptr1_lo    // $D64D
                            eor  #$FF    // $D64F
                            sta  load_decode_chain_walk + $3E    // $D651
-                           beq  l_6    // $D654  (($FF − zp_ptr1_lo) ^ $FF) was zero?
+                           beq  l_6    // $D654  ((decoder_save_state_d64b − zp_ptr1_lo) ^ $FF) was zero?
                            dec  load_decode_chain_walk + $3E    // $D656
-l_6:                       bcs  l_7    // $D659  $FF − zp_ptr1_lo did not borrow?
+l_6:                       bcs  l_7    // $D659  decoder_save_state_d64b − zp_ptr1_lo did not borrow?
                            lda  #$FF    // $D65B  ; ← decoder_save_state_d65c
                            sbc  zp_ptr1_hi    // $D65D
-                           bcs  l_7    // $D65F  $FF − zp_ptr1_hi with carry did not borrow?
+                           bcs  l_7    // $D65F  decoder_save_state_d65c − zp_ptr1_hi with carry did not borrow?
                            txa    // $D661
                            sec    // $D662
                            sbc  #$FF    // $D663  ; ← (SMC operand at $D664, no name)
