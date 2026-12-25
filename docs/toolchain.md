@@ -63,13 +63,10 @@ its listings.
 ## Checks
 
 `make verify` regenerates `defmon.asm`, requires it to equal the committed file,
-assembles it with Kick Assembler, requires the result to equal the image, and runs
-the lints. CI runs the same, plus the tests, one of which sweeps a tune and
-requires the committed trace to contain what it finds.
+assembles it with `jennings`, which writes the bytes Kick Assembler does, requires the
+result to equal the image, and runs the lints. CI runs the same, plus the tests, one of
+which sweeps a tune and requires the committed trace to contain what it finds.
 
 `python3 -m tools.re.lint --profile` reports how much of the image is code, buffers
 and documented data; `--apply` replaces addresses and values cited in hex by their
 names.
-
-Kick Assembler is pinned to 5.25: the jar is an asset of this repo's `kickass-5.25`
-release, because the upstream site refuses CI runners.

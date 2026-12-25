@@ -8,8 +8,7 @@ it.
 
 ## Use
 
-Needs Python 3.12+; `make roundtrip` also needs Java and Kick Assembler 5.25
-(set `KICKASS_JAR`).
+Needs Python 3.12+.
 
     pip install -r requirements-dev.txt
     make fetch-static    # unpack the defMON release into artefacts/

@@ -1,8 +1,6 @@
 # Build and check defmon.asm. See README.md for the targets.
 
 PYTHON       ?= python3
-JAVA         ?= java
-KICKASS_JAR  ?= /usr/local/kickass/KickAss.jar
 
 OUT          := defmon.asm
 BUILD        := build
@@ -26,9 +24,8 @@ $(OUT): $(INPUTS)
 $(BUILD):
 	mkdir -p $@
 
-roundtrip: $(OUT) $(STATIC_BIN) | $(BUILD)
-	$(JAVA) -jar $(KICKASS_JAR) $(OUT) -o $(BUILD)/defmon-reassembled.prg
-	$(PYTHON) -m tools.roundtrip_check --reassembled $(BUILD)/defmon-reassembled.prg
+roundtrip: $(OUT) $(STATIC_BIN)
+	$(PYTHON) -m tools.roundtrip_check
 
 sweep: $(STATIC_BIN)
 	$(PYTHON) -m tools.sweep

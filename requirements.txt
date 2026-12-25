@@ -1,7 +1,7 @@
 cloudchaymber==0.20.0
 defmon-driver==0.6.1
 dejennings==0.11.0
-jennings==0.54.0
+jennings==0.56.0
 jennings-handler==0.45.1
 numpy==2.5.5
 pyfixturecache==0.1.0
