@@ -141,7 +141,7 @@ role                = "VIC + CIA quiesce."
 callers             = "cold_boot_origin (cold-boot entry, 3rd instruction); save_ui_entry (disk_menu open paint)"
 registers_clobbered = "A"
 notes               = """
-Mask CIA1/CIA2 IRQs, clear sprite-enable + raster-IRQ bookkeeping, point break/IRQ vectors (VEC_CBINV_LO-VEC_NMINV_HI) at cold_boot_origin (cold-boot entry), set $01=#$37 (default banking, KERNAL ROM in).
+Mask CIA1/CIA2 IRQs, clear sprite-enable + raster-IRQ bookkeeping, point break/IRQ vectors (CBINV-NMINV_HI) at cold_boot_origin (cold-boot entry), set $01=#$37 (default banking, KERNAL ROM in).
 
 Defensive 'silence everything' helper run before any code that wants
 clean control of the CPU. The cold-boot caller uses it to escape any
@@ -151,10 +151,10 @@ disk_menu_input_loop UI loop owns the screen.
 
 Internal label (NOT a separate entry):
  vic_cia_quiesce_body  fall-through after the IRQ mask: writes $7F to
- both CIA ICRs, zeros VIC_IRQ_MASK, patches IRQ/BRK vectors
+ both CIA ICRs, zeros VIC_IRQMSK, patches IRQ/BRK vectors
  (BRK → CPU_DDR, IRQ → cold_boot_origin), zeros sprite-enable
- VIC_SPRITE_ENABLE, ORs $08 into VIC_CR1 (text mode +
- screen-on bit), ACKs pending IRQs (ASL VIC_IRQ_STATUS; BIT
+ VIC_SPENA, ORs $08 into VIC_SCROLY (text mode +
+ screen-on bit), ACKs pending IRQs (ASL VIC_VICIRQ; BIT
  CIA1_ICR/CIA2_ICR), then `LDA #$37; STA $01` (KERNAL banking).
 
 defMON has no BASIC stub; cold start lands directly at
@@ -175,7 +175,7 @@ INC is what releases the spin and lets one frame's worth of editor
 work run.
 
 Once unblocked, the body does (in order):
- - border-colour + super-cmd repaint (VIC_BORDER := ui_mode_range_bound;
+ - border-colour + super-cmd repaint (VIC_EXTCOL := ui_mode_range_bound;
    statusline_tick; green-border tint when super_cmd_extra is set);
  - frame-timer ratchet (increments ui_mode_range_bound, ANDs $0F;
    when the bottom 4 bits land on 0 or 4, bumps the sub-frame counter);
@@ -227,7 +227,7 @@ conditional branch beyond the BEQ at nmi_irq_entry.
 Internal labels (sub-labels of nmi_irq_entry):
  boot_init_band exit tail: BIT CIA2_ICR (clear CIA2 IRQ flag), restore regs,
  RTI via nmi_sid2_silence_cont (the $40 byte that ends the exit fragment).
- nmi_irq_entry playing branch: red border (VIC_BORDER=$02), then JSR player_sound_update,
+ nmi_irq_entry playing branch: red border (VIC_EXTCOL=$02), then JSR player_sound_update,
  optional sid2_subframe_forced_variant, JMP nmi_post_player_tail.
  nmi_irq_entry alt path (when playback_state self-modify counter hits a phase) —
  decides whether this NMI handles a sub-frame or a full
@@ -295,7 +295,7 @@ value happens to point at kbd_page_band_end, but the runtime never executes
 that target.
 
 $01 = #$30 banks out KERNAL ROM + BASIC ROM + I/O simultaneously,
-making RAM at paint_page_smc_af_aa_c8-harness_coverage_end / ram_under_io-ram_under_io_end / seqLIST_status_painter-VEC_IRQ_HI visible. defMON
+making RAM at paint_page_smc_af_aa_c8-harness_coverage_end / ram_under_io-ram_under_io_end / seqLIST_status_painter-CPU_IRQ_VECTOR_HI visible. defMON
 uses this to access its post-LOAD decoder code that lives in
 RAM-under-I/O at the RAM-with-I/O decoder band (decoder_block_helper / secondary_song_position_transform / secondary_pat_base_init / secondary_pattern_marker etc.).
 """
@@ -306,10 +306,10 @@ name                = "sid_silence_and_reinit"
 role                = "sid_silence_and_reinit."
 callers             = "save_ui_entry (disk-menu screen init, after stop_playback); global_pre_dispatch_statusline_epilogue, supercmd_cbm_shift_fallthrough, supercmd_cbm_shift_fallthrough (3 super-cmd handlers in the CTRL+R super-cmd band — speed-change + tune-init paths that also silence the voices first)."
 inputs              = "stereo_enable = stereo_enable (controls SID#2 mirror)"
-outputs             = "SID_V1_FREQ_LO-SID_FILTER_RES (and sid2_base_default-save_encoder_jp_chain_walker if stereo) = 0 except SID_VOL_FILTER=$0F, save_encoder_jp_chain_walker=$0F if stereo, SID_V1_CTRL/B/2=$08 voice-CTRL test-bit, save_encoder_jp_chain_walker/B/2=$08 if stereo."
+outputs             = "SID_V_FREQ_LO0-SID_RES_FILT (and sid2_base_default-save_encoder_jp_chain_walker if stereo) = 0 except SID_MODE_VOL=$0F, save_encoder_jp_chain_walker=$0F if stereo, SID_V_CTRL0/B/2=$08 voice-CTRL test-bit, save_encoder_jp_chain_walker/B/2=$08 if stereo."
 registers_clobbered = "A, X, Y"
 notes               = """
-Set master volume to $0F (full open), zero all 24 SID#1 registers SID_V1_FREQ_LO-SID_FILTER_RES (descending X=$11..STEREO_OFF, also writing to SID#2 sid2_base_default,X when stereo_enable stereo flag is set), then raise the TEST bit ($08) on each voice's CTRL register (SID_V1_CTRL/SID_V2_CTRL/SID_V3_CTRL plus the SID#2 mirrors at save_encoder_jp_chain_walker when stereo). The TEST bit holds each oscillator in reset/silence — the voice is muted but ready to start cleanly on the next GATE event.
+Set master volume to $0F (full open), zero all 24 SID#1 registers SID_V_FREQ_LO0-SID_RES_FILT (descending X=$11..STEREO_OFF, also writing to SID#2 sid2_base_default,X when stereo_enable stereo flag is set), then raise the TEST bit ($08) on each voice's CTRL register (SID_V_CTRL0/SID_V_CTRL1/SID_V_CTRL2 plus the SID#2 mirrors at save_encoder_jp_chain_walker when stereo). The TEST bit holds each oscillator in reset/silence — the voice is muted but ready to start cleanly on the next GATE event.
 
 Distinct from player_init_body which zeros SID regs but does
 NOT set the TEST bit and does NOT touch SID#2. sid_silence_and_reinit is the
@@ -334,7 +334,7 @@ role                = "Border-color set + state mirror."
 callers             = "post_load_startup (cold-boot, A=$00 → black border); mode_transition_color_arm (mode-transition super-cmd recolour, A=$00 or $05); other UI handlers via mode_transition_wrapper tail."
 inputs              = "A = palette index ($00 = black, $05 = green, etc.)"
 notes               = """
-Stores A into ui_mode_range_bound (UI state byte for 'current border color') and VIC_BORDER (VIC border).
+Stores A into ui_mode_range_bound (UI state byte for 'current border color') and VIC_EXTCOL (VIC border).
 
 Companion routine at border_set_b follows the same shape against ui_mode_range_bound (a second mirrored state byte) — paired with border_set_a for two-state UI feedback (e.g. play vs edit indicator).
 """
@@ -344,7 +344,7 @@ evidence            = "harness/probe_boot_init.py 2026-05-14"
 name                = "border_set_b"
 role                = "Border-color set + state mirror — companion to border_set_a with a second slot at ui_mode_range_bound."
 inputs              = "A = palette index."
-notes               = "Body: write ui_mode_range_bound / write VIC_BORDER / return. Both routines write the SAME border register (VIC_BORDER); they differ only in which state-mirror byte they update — border_set_a owns ui_mode_range_bound, border_set_b owns ui_mode_range_bound — letting callers track two parallel visual-feedback states (e.g. play indicator + super-cmd indicator) without trampling each other's saved value."
+notes               = "Body: write ui_mode_range_bound / write VIC_EXTCOL / return. Both routines write the SAME border register (VIC_EXTCOL); they differ only in which state-mirror byte they update — border_set_a owns ui_mode_range_bound, border_set_b owns ui_mode_range_bound — letting callers track two parallel visual-feedback states (e.g. play indicator + super-cmd indicator) without trampling each other's saved value."
 evidence            = "tools/re/dasm6502 --start 0x0CD7 --len 6 shows STA $716C / STA $D020 / RTS."
 internal_notes      = "Earlier prose claimed 6 caller sites but 2 of the 6 candidate JSR-$0CD7 byte-occurrences ($E4CA, $E529) sit inside orphan wrappers $E4C8 / $E527 that are unreachable from any static path — no JSR targets them, the addresses are never constructed at runtime, and no JMP-abs sleds carry them. The graph's 4 live callers are authoritative."
 
@@ -416,7 +416,7 @@ name            = "speedadj_writeback_tail"
 role            = "Timer-A write-back tail (shared by all 6 speed-adjust super-cmd arms)."
 callers         = "7 internal sites in speedadj_block_header-speedadj_ldy_smc speed-adjust block: speedadj_bump_up (INC carry-clear from speedadj_bump_up), speedadj_bump_up (post-INC fall-through), speedadj_bump_down (DEC carry-set from speedadj_bump_down), speedadj_bump_down (post-DEC fall-through), speedadj_shift_left (post-ROL ×2), speedadj_shift_right (post-LSR /2 with clamp), speedadj_preset_loader (post-preset write from speedadj_preset_loader)."
 inputs          = "cia2_timer_lo / cia2_timer_hi = new Timer-A reload."
-outputs         = "CIA2_TA_LO / CIA2_TA_HI = Timer-A registers; status line repainted."
+outputs         = "CIA2_TALO / CIA2_TAHI = Timer-A registers; status line repainted."
 notes           = "Installs the new Timer-A reload into the CIA registers, then repaints the status line with the current Timer-A value as hex digits."
 inline_comments = { "$0DBB" = "$14 = 'T' (Timer status-line column glyph)", "$0DC0" = "$20 = space (separator)", "$0DC5" = "$24 = '$' (hex marker)" }
 evidence        = "tools/re/xref.py --target 0x0DAC → 7 callers (all internal to $0D24-$0DA2 block); tools/re/dasm6502 --start 0x0DAC --len 64."
@@ -453,7 +453,7 @@ kbd_scan_modifier_operand_bytes..paint_ui_selection_cell is a 7-byte status-line
 
 [function."$0C76"]
 name   = "panic_color_loop"
-role   = "Panic loop: increment VIC_BORDER; jump panic_color_loop."
+role   = "Panic loop: increment VIC_EXTCOL; jump panic_color_loop."
 inputs = "(none — terminal loop)"
 notes  = "Reached only via ui_mode_to_slot_idx fall-through when ui_mode is not UI_MODE_SEQED / UI_MODE_SEQLIST / UI_MODE_SIDTAB — a should-never-happen panic. Three border-color INCs per iteration produce a fast colour-cycle on screen until reset. Only reference is the panic_color_loop JMP panic_color_loop self-jump — no external entry points. The cold-boot path always passes A=UI_MODE_SEQED through ui_mode_to_slot_idx's first arm, so this panic is unreachable from a clean boot."
 
@@ -464,7 +464,7 @@ callers             = "12 sites across the field-writer band, the cursor-highlig
 inputs              = "A = selected flag ($00 = unselected → glyph $D1 / color $00; non-zero → glyph $A0 / color $02); X = color-RAM row index (used in seqED/seqLIST path, 4-cell stride); Y = screen-RAM offset within SCREEN_RAM_SIDTAB_GLYPH+ (used in sidTAB/disk path)."
 registers_clobbered = "A"
 notes               = """
-Mode-aware: in seqED ($01) / seqLIST ($02), paint 4 color-RAM cells at COLOR_RAM+x..psid_export_template+x; in sidTAB / disk modes, paint one screen-RAM glyph at SCREEN_RAM_SIDTAB_GLYPH+y. INCs boot_init_band (paint-count instrumentation byte) on entry.
+Mode-aware: in seqED ($01) / seqLIST ($02), paint 4 color-RAM cells at COLOUR_RAM+x..psid_export_template+x; in sidTAB / disk modes, paint one screen-RAM glyph at SCREEN_RAM_SIDTAB_GLYPH+y. INCs boot_init_band (paint-count instrumentation byte) on entry.
 
 The fork at paint_ui_selection_cell (CMP #$01 / CMP #$02) routes to the 4-color-cell
 painter; everything else (notably ui_mode UI_MODE_SIDTAB = sidTAB, UI_MODE_DISK =
@@ -544,7 +544,7 @@ callers             = "super_cmd_state_save (save), super_cmd_state_load (restor
 inputs              = "A = ui_mode (must be UI_MODE_SEQED / UI_MODE_SEQLIST / UI_MODE_SIDTAB)"
 outputs             = "X = slot index ($00 / $01 / $02)"
 registers_clobbered = "X"
-notes               = "A=UI_MODE_SEQED → X=$00, A=UI_MODE_SEQLIST → X=UI_MODE_SEQED, A=UI_MODE_SIDTAB → X=UI_MODE_SEQLIST. Used by super_cmd_state_save/super_cmd_state_load super-cmd save/restore. If A is none of those three, falls through to the infinite panic loop at panic_color_loop (increment VIC_BORDER / jump panic_color_loop — flashes border forever); the function relies on a should-never-happen contract that A is one of those three. ui_mode = UI_MODE_DISK (secondary-disk) is NEVER routed through here — mode_transition_wrapper's three-arm cascade ($BC2 / $BDE / $BF5) only feeds UI_MODE_SEQED/UI_MODE_SEQLIST/UI_MODE_SIDTAB into super_cmd_state_save/super_cmd_state_load."
+notes               = "A=UI_MODE_SEQED → X=$00, A=UI_MODE_SEQLIST → X=UI_MODE_SEQED, A=UI_MODE_SIDTAB → X=UI_MODE_SEQLIST. Used by super_cmd_state_save/super_cmd_state_load super-cmd save/restore. If A is none of those three, falls through to the infinite panic loop at panic_color_loop (increment VIC_EXTCOL / jump panic_color_loop — flashes border forever); the function relies on a should-never-happen contract that A is one of those three. ui_mode = UI_MODE_DISK (secondary-disk) is NEVER routed through here — mode_transition_wrapper's three-arm cascade ($BC2 / $BDE / $BF5) only feeds UI_MODE_SEQED/UI_MODE_SEQLIST/UI_MODE_SIDTAB into super_cmd_state_save/super_cmd_state_load."
 evidence            = "harness/probe_boot_init.py 2026-05-14 pass-2 (boot_init_only, count=2 cold boot = one call per save+restore pair); disasm $0C61-$0C75."
 
 [function."$0CE9"]
@@ -598,7 +598,7 @@ evidence = "harness/probe_load_decoder_verify.py 2026-05-12 (drives a real LOAD 
 name     = "raster_wait"
 role     = "wait one full VBL frame."
 callers  = "irq_banking_setup (player NMI body — raster sync before paint), raster_wait BPL self-loop, global_pre_dispatch_statusline_epilogue (status-line paint epilogue inside global_pre_dispatch's global_pre_dispatch_statusline_epilogue region)."
-notes    = "bit-test VIC_CR1 / →raster_wait when positive (busy-wait until raster is in the upper half) / bit-test VIC_CR1 / →raster_wait when negative (busy-wait until raster crosses into the lower half) / return. Guarantees the caller sees exactly one VIC_CR1 bit-7 transition per call (≈ half a PAL frame = ~8.3 ms)."
+notes    = "bit-test VIC_SCROLY / →raster_wait when positive (busy-wait until raster is in the upper half) / bit-test VIC_SCROLY / →raster_wait when negative (busy-wait until raster crosses into the lower half) / return. Guarantees the caller sees exactly one VIC_SCROLY bit-7 transition per call (≈ half a PAL frame = ~8.3 ms)."
 evidence = "tools/re/xref.py --target 0x73F0 → 3 callers; body matches the classic 'wait for raster transition' idiom."
 
 [function."$73FB"]
@@ -641,7 +641,7 @@ kbd_probe_excluded = true
 name               = "disk_confirm_prompt_loop"
 role               = "Disk-band confirm-prompt input loop ('overwrite Y/N?')."
 callers            = "Only reached as JMP disk_confirm_prompt_jmp_trampoline → disk_confirm_prompt_loop fall-through from the prompt-paint at disk_confirm_prompt_template (paints the prompt string disk_confirm_prompt_template = '\\x12\\x05\\x01\\x04 \\x0f\\x0f\\x12\\x05\\x3f ' = REV-ON 'READ OR?' style banner). 1 references (disk_confirm_prompt_jmp_trampoline JMP disk_confirm_prompt_loop)."
-inputs             = "kbd_decoded_key = decoded key (set by kbd_scan); VIC_BORDER = border color (used as flash buffer)."
+inputs             = "kbd_decoded_key = decoded key (set by kbd_scan); VIC_EXTCOL = border color (used as flash buffer)."
 outputs            = "On confirm: JSR disk_menu_screen_init fires the staged action. On decline: file 1 closed via dir_read_close_tail. Border restored to $00 on either decision."
 notes              = "Polls kbd_scan and dispatches on the decoded key. 'N' (screen code $0E) takes the decline path — clears the border and jumps to dir_read_close_tail (close file 1 + CLRCHN). 'Y' ($19) takes the confirm path — clears the border, calls disk_menu_screen_init to run the gated action, then drains the CHRIN channel via dir_chrin_drain. Any other key flashes the border (EOR with $07) and re-polls — purely cosmetic feedback that the input was seen but rejected."
 evidence           = "tools/re/xref.py --target 0x7598 → 1 caller ($75C1); tools/re/dasm6502 --start 0x7598 --len 48."
@@ -651,9 +651,9 @@ kbd_probe_excluded = true
 [function."$76DE"]
 name               = "load_failure_panic_loop"
 role               = "LOAD-failure border-flash panic loop."
-callers            = "disk_menu_return_handler (BCS load_failure_panic_loop = post-KERNAL-LOAD failure; the JSR tune_load_entry → kernal_load_call_site JSR KERNAL_LOAD returned with carry set), load_failure_panic_loop (JMP load_failure_panic_loop = post-OPEN failure in the secondary chain at disk_menu_save_arm)."
+callers            = "disk_menu_return_handler (BCS load_failure_panic_loop = post-KERNAL-LOAD failure; the JSR tune_load_entry → kernal_load_call_site JSR LOAD returned with carry set), load_failure_panic_loop (JMP load_failure_panic_loop = post-OPEN failure in the secondary chain at disk_menu_save_arm)."
 inputs             = "(none — terminal loop)"
-notes              = "increment VIC_BORDER / jump load_failure_panic_loop — fast colour-cycle on screen until reset. Same shape as panic_color_loop, border_flash_panic, save_failure_panic_loop. Reached only on KERNAL LOAD/OPEN errors during tune load."
+notes              = "increment VIC_EXTCOL / jump load_failure_panic_loop — fast colour-cycle on screen until reset. Same shape as panic_color_loop, border_flash_panic, save_failure_panic_loop. Reached only on KERNAL LOAD/OPEN errors during tune load."
 evidence           = "tools/re/xref.py --target 0x76DE → 2 callers."
 internal_notes     = "probe_function_attribution disk_action_sweep never fires this because the sweep operates on valid filenames; a broader sweep with a deliberately corrupt filename would fire it."
 kbd_probe_excluded = true
@@ -663,7 +663,7 @@ name               = "save_failure_panic_loop"
 role               = "SAVE-failure / encoder-error border-flash panic loop."
 callers            = "save_failure_panic_loop (self-jump tail). Entry is fall-through from save_overwrite_body, reachable on BCS/BCC from an earlier IEC routine in the save-side disk band."
 inputs             = "(none — terminal loop)"
-notes              = "increment VIC_BORDER / jump save_failure_panic_loop. Companion to load_failure_panic_loop — reached during the SAVE / encode chain when an IEC bit-bang write or RLE encode step fails. Same shape as panic_color_loop / border_flash_panic / load_failure_panic_loop. Reached only on SAVE-failure error paths."
+notes              = "increment VIC_EXTCOL / jump save_failure_panic_loop. Companion to load_failure_panic_loop — reached during the SAVE / encode chain when an IEC bit-bang write or RLE encode step fails. Same shape as panic_color_loop / border_flash_panic / load_failure_panic_loop. Reached only on SAVE-failure error paths."
 evidence           = "tools/re/xref.py --target 0x7735 → 1 caller (self-jump); tools/re/dasm6502 --start 0x7735 --len 8 confirms the INC $D020 / JMP shape."
 internal_notes     = "Documentation-grade — annotated for completeness even though no probe phase reaches it. A broader save sweep that targets a write-protected disk or a full disk would fire it."
 kbd_probe_excluded = true
@@ -680,14 +680,14 @@ registers_clobbered = "A, X, Y"
 name  = "kernal_load_wrapper"
 role  = "KERNAL LOAD wrapper: SETNAM + SETLFS + LOAD."
 notes = """
-The single JSR KERNAL_LOAD in the entire static image is here at kernal_load_call_site.
+The single JSR LOAD in the entire static image is here at kernal_load_call_site.
 kernal_load_call_site is the canonical decoder-window start: KERNAL LOAD returns
 control to defMON at this address.
 """
 
 [function."$79B2"]
 name     = "kernal_load_call_site"
-role     = "call KERNAL_LOAD — the one and only KERNAL LOAD call site."
+role     = "call LOAD — the one and only KERNAL LOAD call site."
 evidence = "grep across defmon.asm"
 
 [function."$0889"]
@@ -698,7 +698,7 @@ Sequence:
   - X→$72,Y (zero ZP byte).
   - write digit_phase := 0 (digit phase reset).
   - A←$00 / call border_set_a (set border colour to black).
-  - write VIC_BORDER / write VIC_BG0 (force border + bg to black).
+  - write VIC_EXTCOL / write VIC_BGCOL0 (force border + bg to black).
   - call vic_sprite_init.
   - X←$F2 / Y←$0F / A←$08 / call print_zstring (print the 8-digit date '20201008' from splash_build_date_string to the status line; A=$08 is the character count, so the trailing build-time digits are not shown).
   - increment editor_frame_barrier (kick the busy-wait counter) → fall into editor_frame_barrier.
@@ -961,15 +961,15 @@ to the encoder band at encoder_state_flag+).
 Body layout:
  disk_status_read SETNAM(CPU_DDR) / SETLFS(LFN=$0F, dev=$08-or-$BA, secondary
  =$0F) / OPEN; BCS border_flash_panic on error (border-flash panic).
- disk_status_read LDX #$0F / CHKIN (KERNAL_CHKIN) — point default input at file
+ disk_status_read LDX #$0F / CHKIN (CHKIN) — point default input at file
  $0F (the command channel).
  disk_status_inner_top-disk_status_inner_trampoline Stream-read inner loop:
- LDY #$00; JSR READST (KERNAL_READST); BNE disk_status_cleanup_tail (EOF/error);
- JSR CHRIN (KERNAL_CHRIN); JSR CHROUT (KERNAL_CHROUT); JMP disk_status_inner_top.
+ LDY #$00; JSR READST (READST); BNE disk_status_cleanup_tail (EOF/error);
+ JSR CHRIN (CHRIN); JSR CHROUT (CHROUT); JMP disk_status_inner_top.
  Prints the drive error string to screen one char at a
  time until READST goes non-zero.
- disk_status_cleanup_tail Tail / cleanup: LDA #$0F / JSR CLOSE (KERNAL_CLOSE); LDX #$00
- / JSR CHKIN (KERNAL_CHKIN) — restore default input (keyboard);
+ disk_status_cleanup_tail Tail / cleanup: LDA #$0F / JSR CLOSE (CLOSE); LDX #$00
+ / JSR CHKIN (CHKIN) — restore default input (keyboard);
  RTS.
 
 Internal labels (NOT separate functions):
@@ -977,7 +977,7 @@ Internal labels (NOT separate functions):
  disk_status_cleanup_tail tail entry. Reached on stream-EOF/error (BNE from disk_status_inner_top) AND
  via JMP disk_status_alt_cleanup_trampoline (alternate cleanup path from the post-RTS dead
  bytes at border_flash_panic-disk_status_alt_cleanup_trampoline — an orphan branch; the
- border_flash_panic infinite-INC-VIC_BORDER sequence is the same border-flash
+ border_flash_panic infinite-INC-VIC_EXTCOL sequence is the same border-flash
  panic shape as panic_color_loop).
 """
 
@@ -986,7 +986,7 @@ name     = "iec_tx_byte"
 role     = "IEC fast-save TX-byte primitive (custom bit-bang, not KERNAL)."
 callers  = "supercmd_cbm_shift_fallthrough (CTRL+F1 / CTRL+F3 stop-playback super-cmd arms in the CBM+F-key parser)."
 inputs   = "encoder_state_flag — must be non-zero (the BEQ at iec_tx_byte abandons the TX otherwise, jumping to the iec_tx_byte abort/cleanup tail with SEC)."
-outputs  = "CIA2 PA (CIA2_PRA) driven through ATN+CLK toggles to clock one byte out to the drive. Border (VIC_BORDER) flashed CYAN ($03) during the TX as a visual debug indicator. Returns CLC on success, SEC on abort."
+outputs  = "CIA2 PA (CIA2_PRA) driven through ATN+CLK toggles to clock one byte out to the drive. Border (VIC_EXTCOL) flashed CYAN ($03) during the TX as a visual debug indicator. Returns CLC on success, SEC on abort."
 notes    = """
 Sends one byte to the 1541 via the serial bus's ATN/CLK/DATA handshake
 protocol. Asserts ATN (CIA2_PRA bit 5), flashes the border CYAN as a
@@ -1014,19 +1014,19 @@ evidence = "tools/re/dasm6502 --start 0x7F4E --len 32."
 name    = "vic_display_on"
 role    = "VIC raster-IRQ-enable bit setter."
 callers = "player_helper_band (post-iec_bus_quiesce quiesce tail, restores screen after a save session)."
-notes   = "Sets bit 4 of VIC_CR1 (VIC control register 1), which on a real C64 enables the 24-row text display (not raster IRQ per se; the raster IRQ enable is on VIC_IRQ_MASK). Used as a 'show screen' helper after the IEC quiesce path blanks the display."
+notes   = "Sets bit 4 of VIC_SCROLY (VIC control register 1), which on a real C64 enables the 24-row text display (not raster IRQ per se; the raster IRQ enable is on VIC_IRQMSK). Used as a 'show screen' helper after the IEC quiesce path blanks the display."
 
 [function."$7F78"]
 name    = "vic_display_off"
 role    = "VIC display-blank helper."
 callers = "iec_bus_quiesce (inside iec_bus_quiesce quiesce prologue)."
-notes   = "Clears bit 4 of VIC_CR1, blanking the 24-row text display. Paired with vic_display_on (set). Used to blank the screen during the IEC bit-bang loop at iec_bus_quiesce so VIC bus contention doesn't disturb the timing-critical CIA2 PA toggles."
+notes   = "Clears bit 4 of VIC_SCROLY, blanking the 24-row text display. Paired with vic_display_on (set). Used to blank the screen during the IEC bit-bang loop at iec_bus_quiesce so VIC bus contention doesn't disturb the timing-critical CIA2 PA toggles."
 
 [function."$7F81"]
 name     = "iec_bus_quiesce"
 role     = "IEC bus init / quiesce."
 callers  = "save_ui_entry (inside save_ui_entry prologue), disk_menu_close_tail (inside disk_menu_close_tail save_ui_entry cleanup tail)."
-outputs  = "CIA2_PRA = $C7 (IEC idle), VIC_CR1 bit 4 = 0 (display blanked), I-flag set (interrupts off — caller must CLI). 256 full toggle cycles burned to settle the bus."
+outputs  = "CIA2_PRA = $C7 (IEC idle), VIC_SCROLY bit 4 = 0 (display blanked), I-flag set (interrupts off — caller must CLI). 256 full toggle cycles burned to settle the bus."
 notes    = """
 Called from save_ui_entry prologue and disk_menu_close_tail cleanup tail, also from supercmd_cbm_shift_fallthrough (CTRL+F-key stop-playback paths). Disables interrupts (IRQ-off), blanks the VIC display (call vic_display_off), then runs a 256-iteration loop (iec_bus_quiesce) of alternating sta/X→CIA2_PRA writes — bit-banging the IEC CLK+DATA lines into a known idle state via paired transitions. Finishes with the canonical idle byte (CIA2_PRA = $C7).
 
@@ -1367,13 +1367,13 @@ role     = "Save-encoder JP-chain row walker."
 notes    = """
 Per-row visit:
   - A←X / push A (save caller's X).
-  - read A=X=($FD),Y / read KERNAL_KEYBUF_SCRATCH,X / →save_encoder_jp_chain_walker when nonzero (already visited — restore X and return).
-  - increment KERNAL_KEYBUF_SCRATCH,X (mark visited).
+  - read A=X=($FD),Y / read screen_ram_row06,X / →save_encoder_jp_chain_walker when nonzero (already visited — restore X and return).
+  - increment screen_ram_row06,X (mark visited).
   - read dl_per_step_counters,X (DL byte) / →save_encoder_jp_chain_walker when negative (DL bit 7 set — skip JP follow).
   - increment X / read sidtab_row_hi,X (JP marker at row+1) / →save_encoder_jp_chain_walker when nonzero (not a JP).
-  - else: A←$01 / write KERNAL_KEYBUF_SCRATCH,X / read sidtab_row_lo,X (JP target) / X←A / jump save_encoder_jp_chain_walker (re-enter with new X).
+  - else: A←$01 / write screen_ram_row06,X / read sidtab_row_lo,X (JP target) / X←A / jump save_encoder_jp_chain_walker (re-enter with new X).
 
-Walks the JP-chain transitively, using KERNAL_KEYBUF_SCRATCH,X as a 256-byte 'visited' bitmap to prevent infinite loops on cyclic JP chains. KERNAL_KEYBUF_SCRATCH,X is a zero-init scratch region in C64 RAM (KERNAL keyboard buffer area — safe to clobber during save-encoder, which is non-interactive). sidtab_row_lo / sidtab_row_hi / dl_per_step_counters are the JP-target / JP-marker / DL-byte tables. Save encoder counts each unique reachable row exactly once.
+Walks the JP-chain transitively, using screen_ram_row06,X as a 256-byte 'visited' bitmap to prevent infinite loops on cyclic JP chains. screen_ram_row06,X is a zero-init scratch region in C64 RAM (KERNAL keyboard buffer area — safe to clobber during save-encoder, which is non-interactive). sidtab_row_lo / sidtab_row_hi / dl_per_step_counters are the JP-target / JP-marker / DL-byte tables. Save encoder counts each unique reachable row exactly once.
 """
 evidence = "tools/re/xref.py --target 0xD4F6 → 2 JSR callers ($D400, $D40B); raw bytes match JP-chain walker shape (LAX/PHA/INC bitmap)."
 
@@ -1506,13 +1506,13 @@ pitch_slide_oscillator. Reordering instructions in this band will break those re
 the per-voice offsets are baked into the instruction layout.
 
 SID-write band writes per voice:
- V0 → SID_V1_FREQ_LO-SID_V1_SR (freq lo/hi, pulse lo/hi, control + EOR-gate, A/D, S/R)
- V1 → SID_V2_FREQ_LO-SID_V2_SR
- V2 → SID_V3_FREQ_LO-SID_V3_SR
+ V0 → SID_V_FREQ_LO0-SID_V_SR0 (freq lo/hi, pulse lo/hi, control + EOR-gate, A/D, S/R)
+ V1 → SID_V_FREQ_LO1-SID_V_SR1
+ V2 → SID_V_FREQ_LO2-SID_V_SR2
 plus globals at v2_sid_write_band..filter_cutoff_block_end:
  SID_FC_LO filter cutoff lo (immediate; usually 0)
- SID_FILTER_RES filter resonance/routing (from filter_resonance_routing)
- SID_VOL_FILTER volume ($0F OR filter_volume_or_mode mode)
+ SID_RES_FILT filter resonance/routing (from filter_resonance_routing)
+ SID_MODE_VOL volume ($0F OR filter_volume_or_mode mode)
  SID_FC_HI filter cutoff hi (driven by slide accumulator filter_cutoff_slide_accumulator..)
 
 Pattern row advance (row_advance_gate-row_advance_band_end): decrements per-voice row timers
@@ -1588,7 +1588,7 @@ evidence = "Run on vagrant-moses with each chip model from 16 different start cy
 [function."$1522"]
 name     = "player_init_body"
 role     = "A=tune index → current_arranger_row."
-notes    = "Clears all 24 SID #1 regs (SID_V1_FREQ_LO-SID_FILTER_RES) via the dey loop at player_init_body; zeros filter/slide globals filter_cutoff_acc_lo/filter_cutoff_slide_acc_hi/filter_cutoff_slide_accumulator/filter_cutoff_slide_acc_hi/filter_cutoff_slide_saturation_step/filter_resonance_routing/filter_volume_or_mode; JSRs sid_model_detect for the filter scaling. Then for each voice (X = $62, $31, $00) zeros per-voice runtime state (v0_sc1_row_idx/v0_sc2_row_idx sidcall row indices; pw_hi_patch_v0 SID-write patch slots; slide_mode_v0/ps_depth_v0 mode flags; current_note_v0 current note) and sets sidcall step counters v0_sc1_counter,X / v0_sc2_counter,X = SILENCE_FLAG_EOS so the cascade re-fetches a row on the first tick. Sets silence_or_endsong_flag = SILENCE_FLAG_QUIET (silence) so playback stays muted until the next pattern row promotes the voice."
+notes    = "Clears all 24 SID #1 regs (SID_V_FREQ_LO0-SID_RES_FILT) via the dey loop at player_init_body; zeros filter/slide globals filter_cutoff_acc_lo/filter_cutoff_slide_acc_hi/filter_cutoff_slide_accumulator/filter_cutoff_slide_acc_hi/filter_cutoff_slide_saturation_step/filter_resonance_routing/filter_volume_or_mode; JSRs sid_model_detect for the filter scaling. Then for each voice (X = $62, $31, $00) zeros per-voice runtime state (v0_sc1_row_idx/v0_sc2_row_idx sidcall row indices; pw_hi_patch_v0 SID-write patch slots; slide_mode_v0/ps_depth_v0 mode flags; current_note_v0 current note) and sets sidcall step counters v0_sc1_counter,X / v0_sc2_counter,X = SILENCE_FLAG_EOS so the cascade re-fetches a row on the first tick. Sets silence_or_endsong_flag = SILENCE_FLAG_QUIET (silence) so playback stays muted until the next pattern row promotes the voice."
 evidence = "tools/re/xref.py --target 0x1522 → 1 caller ($1000 JMP). $0..$23 clear walked against SID register map; per-voice zeros verified against the X-offset map documented at $1019."
 
 [function."$16B0"]
@@ -1602,7 +1602,7 @@ A = row low byte; sets ($FB) = full row pointer. Reads the row's first bitmap by
   - bit 4 → pw_hi_patch_v0,X (sustain/release, SR column).
   - bit 3 → current_note_v0,X (current_note + optional transpose from v0_transpose_buffer,X; TR column).
   - bit 2 → slide_mode_v0,X (slide mode, AF column).
-  - bit 1 → pw_hi_patch_v0 / pw_lo_patch_v0,X (PULSE-WIDTH pair: byte → pw_hi_patch_v0, byte & $F0 → pw_lo_patch_v0; 12-bit `$YX` PW encoding writes SID_V1_PW_HI = full byte, SID_V1_PW_LO = byte & $F0).
+  - bit 1 → pw_hi_patch_v0 / pw_lo_patch_v0,X (PULSE-WIDTH pair: byte → pw_hi_patch_v0, byte & $F0 → pw_lo_patch_v0; 12-bit `$YX` PW encoding writes SID_V_PW_HI0 = full byte, SID_V_PW_LO0 = byte & $F0).
 
 Reads second bitmap byte and dispatches further fields:
   - filter resonance/routing (filter_resonance_routing / filter_volume_or_mode).
@@ -1620,7 +1620,7 @@ bytes it actually changes.
 Bit ordering: bit 6 = WGh, bit 7 = WGl, bit 5 = AD, bit 4 = SR,
 bit 3 = TR, bit 2 = AF, bit 1 = PW. The PW pair at pw_lo_patch_v0/pw_hi_patch_v0 are the
 operand bytes of LDX/LDA immediates inside the V0 SID-write band at
-player_play_body that get STX'd into SID_V1_PW_LO / STA'd into SID_V1_PW_HI; freq lo/hi slots
+player_play_body that get STX'd into SID_V_PW_LO0 / STA'd into SID_V_PW_HI0; freq lo/hi slots
 are separately at pw_hi_patch_v0 (one LDX/LDA pair later in the band).
 
 The filter-cutoff slide path (pitch_lut_tail_smc-player_irq_tail_anc_smc) is the only branch that can
@@ -1633,20 +1633,20 @@ evidence = "tools/re/xref.py --target 0x16B0 → 6 callers (all inside the sidTA
 [function."$CED7"]
 name           = "load_decoder_src_floor_patch"
 role           = "LOAD-decoder src-floor patcher — sets the sbc-immediate operand bytes at decoder_term_lo_smc / decoder_term_hi_smc to lo/hi of the src_floor (typically $00 / $18 = sidtab_row_lo)."
-notes          = "Static image has $FF $FF at those operands (compares src against VEC_IRQ_HI, never matching). Patches the lo/hi pair to $00/$18 (= sidtab_row_lo) before the call to decoder_block_helper. Net effect: the termination check inside decoder_block_helper compares src against sidtab_row_lo and terminates when src < sidtab_row_lo (NOT src < pitch_lut_band_alt_base)."
+notes          = "Static image has $FF $FF at those operands (compares src against CPU_IRQ_VECTOR_HI, never matching). Patches the lo/hi pair to $00/$18 (= sidtab_row_lo) before the call to decoder_block_helper. Net effect: the termination check inside decoder_block_helper compares src against sidtab_row_lo and terminates when src < sidtab_row_lo (NOT src < pitch_lut_band_alt_base)."
 evidence       = "harness/probe_jp_target_origin.py 2026-05-14 PM; defmon.asm $CED0-$CEE1; tools/re/dasm6502 disasm of $D6D5-$D6E1."
 internal_notes = "2-iteration discrepancy vs `src < src_floor + 2` affected preframr's `_load_format.py` decoder before 2026-05-14 PM and caused the .AUTOMATAS2017 V1 cascade divergence."
 
 [function."$1053"]
 name     = "v1_sid_write_band"
 role     = "V1 SID-write band — voice-1 analog of player_play_body."
-notes    = "Falls through from pw_hi_patch_v0 jmp at end of V0 band. Same shape as V0: stx/write pulse-width into SID_V2_PW_LO/SID_V2_PW_HI (v1_sid_write_band), freq lo/hi into SID_V2_FREQ_LO/SID_V2_FREQ_HI (v1_sid_write_band), then S/R into SID_V2_SR (v1_sid_write_band), A/D into SID_V2_AD (v1_sid_write_band), ctrl_main eor ctrl_eor into SID_V2_CTRL (v1_sid_write_band). Per-voice working record at voice_record_v1 (offsets voice_record_v1..v1_voice_record_pad = slide accumulator lo/hi/mode; v1_sid_write_band = SID-write patch slots indexed by X=$31). Tail JMPs to v2_sid_write_band (V2 SID-write band). Pulse-width pair at v1_sid_write_band = V0's pw_lo_patch_v0/pw_hi_patch_v0 offset by $31. Freq pair at v1_sid_write_band = V0's pw_hi_patch_v0 + $31. Self-modifying — operand bytes serve as per-voice working registers and must not be reordered. The X=$31 base offset is hard-coded into the slide oscillator (pitch_slide_oscillator) and into sidtab_row_apply dispatch."
+notes    = "Falls through from pw_hi_patch_v0 jmp at end of V0 band. Same shape as V0: stx/write pulse-width into SID_V_PW_LO1/SID_V_PW_HI1 (v1_sid_write_band), freq lo/hi into SID_V_FREQ_LO1/SID_V_FREQ_HI1 (v1_sid_write_band), then S/R into SID_V_SR1 (v1_sid_write_band), A/D into SID_V_AD1 (v1_sid_write_band), ctrl_main eor ctrl_eor into SID_V_CTRL1 (v1_sid_write_band). Per-voice working record at voice_record_v1 (offsets voice_record_v1..v1_voice_record_pad = slide accumulator lo/hi/mode; v1_sid_write_band = SID-write patch slots indexed by X=$31). Tail JMPs to v2_sid_write_band (V2 SID-write band). Pulse-width pair at v1_sid_write_band = V0's pw_lo_patch_v0/pw_hi_patch_v0 offset by $31. Freq pair at v1_sid_write_band = V0's pw_hi_patch_v0 + $31. Self-modifying — operand bytes serve as per-voice working registers and must not be reordered. The X=$31 base offset is hard-coded into the slide oscillator (pitch_slide_oscillator) and into sidtab_row_apply dispatch."
 evidence = "Walked the band against the V0 prototype at $1022; same instruction sequence with $D40n addresses shifted by 7 (V1) and operand bytes shifted by $31 from V0."
 
 [function."$1084"]
 name     = "v2_sid_write_band"
 role     = "V2 SID-write band + SID#1 globals tail."
-notes    = "V2 analog of v1_sid_write_band: writes SID_V3_FREQ_LO..SID_V3_SR (freq/PW/ctrl/ADSR) from V2's per-voice working record (voice_record_v2, X=$62), then falls through into the shared SID#1 globals tail (filter resonance/routing patched from filter_resonance_routing; volume + filter mode from filter_volume_or_mode; the filter-cutoff slide accumulator). The volume ORA $0F at filter_volume_or_mode forces volume to $0F (max) and ORs in the high-nibble filter-mode bits, so defMON tunes can't quiet the volume below max via this path — per-voice volume comes from envelope S/R only."
+notes    = "V2 analog of v1_sid_write_band: writes SID_V_FREQ_LO2..SID_V_SR2 (freq/PW/ctrl/ADSR) from V2's per-voice working record (voice_record_v2, X=$62), then falls through into the shared SID#1 globals tail (filter resonance/routing patched from filter_resonance_routing; volume + filter mode from filter_volume_or_mode; the filter-cutoff slide accumulator). The volume ORA $0F at filter_volume_or_mode forces volume to $0F (max) and ORs in the high-nibble filter-mode bits, so defMON tunes can't quiet the volume below max via this path — per-voice volume comes from envelope S/R only."
 evidence = "Walked the band against V0/V1 prototypes; verified the globals tail body in $1022's existing notes references $10A9-$10D7."
 
 [function."$10B5"]
@@ -1696,11 +1696,11 @@ What this band DOES emit:
  - reloads V0 row timer (v0_row_timer) with the row's dur nibble
 
 What this band does NOT emit:
- - SID_V1_CTRL-SID_V1_SR (V0 ctrl/AD/SR) — these are emitted by player_play_body's
+ - SID_V_CTRL0-SID_V_SR0 (V0 ctrl/AD/SR) — these are emitted by player_play_body's
  SID-write band reading the patched operand bytes at pw_hi_patch_v0/
  pw_hi_patch_v0; the operand bytes are patched by sidtab_row_apply
  when the cascade arm at sidtab_cascade_entry refetches.
- - Pulse width (SID_V1_PW_LO/SID_V1_PW_HI) — patched at pw_lo_patch_v0/pw_hi_patch_v0 by sidtab_row_apply too.
+ - Pulse width (SID_V_PW_LO0/SID_V_PW_HI0) — patched at pw_lo_patch_v0/pw_hi_patch_v0 by sidtab_row_apply too.
  - Any other env-program byte (PS, AF, TR, RE, FV, CP, ACID) — all
  flow through sidtab_row_apply → operand-patch slots → player_play_body SID-write band.
 
@@ -1751,7 +1751,7 @@ byte. See V0_gate_n_branch for the GATE_N specifics.
 [function."$11CF"]
 name  = "row_advance_band_v1"
 role  = "voice-1 analog of row_advance_band_v0."
-notes = "X←$00 at entry, but row_read_body_v1's mirror-store at X→voice_record_v1/v1_voice_record_pad has shifted X to $31 by the time the band finishes (V1's slide accumulator sits at offset $31 from V0's voice_record_v0/v0_slide_acc/slide_mode_v0). Same shape as V0's row_advance_band_v0: →row_read_body_v1 when negative fires row read, decrement v1_row_timer + →row_advance_band_v2 when positive skips. Pattern row addresses come from row_read_body_v1 (set by arranger_load_pat_bases). On GATE_N fires, zeros voice_record_v1/v1_voice_record_pad. Per-NMI cadence + env-program emit timing: see row_advance_band_v0 notes. V1 mirrors V0's model — runs only on main-tick NMIs; does NOT emit V1 env-program bytes (SID_V2_CTRL/SID_V2_AD/SID_V2_SR), those flow through sidtab_row_apply → v1_sid_write_band operand slots → v1_sid_write_band V1 SID-write band. Cascade-fire NMI for V1 sc1 lives on the sidtab_cascade_v1_sc1 arm (V1 sc1 counter at v1_sc1_counter)."
+notes = "X←$00 at entry, but row_read_body_v1's mirror-store at X→voice_record_v1/v1_voice_record_pad has shifted X to $31 by the time the band finishes (V1's slide accumulator sits at offset $31 from V0's voice_record_v0/v0_slide_acc/slide_mode_v0). Same shape as V0's row_advance_band_v0: →row_read_body_v1 when negative fires row read, decrement v1_row_timer + →row_advance_band_v2 when positive skips. Pattern row addresses come from row_read_body_v1 (set by arranger_load_pat_bases). On GATE_N fires, zeros voice_record_v1/v1_voice_record_pad. Per-NMI cadence + env-program emit timing: see row_advance_band_v0 notes. V1 mirrors V0's model — runs only on main-tick NMIs; does NOT emit V1 env-program bytes (SID_V_CTRL1/SID_V_AD1/SID_V_SR1), those flow through sidtab_row_apply → v1_sid_write_band operand slots → v1_sid_write_band V1 SID-write band. Cascade-fire NMI for V1 sc1 lives on the sidtab_cascade_v1_sc1 arm (V1 sc1 counter at v1_sc1_counter)."
 
 [function."$1207"]
 name  = "row_read_body_v1"
@@ -1761,7 +1761,7 @@ notes = "Reads 4-byte row at (pat_base_v1 + Y) via row_read_body_v1. Y=$01 → v
 [function."$1257"]
 name  = "row_advance_band_v2"
 role  = "voice-2 analog of row_advance_band_v0/row_advance_band_v1."
-notes = "Same shape; pat_base from row_read_body_v2; row timer at v2_row_timer; GATE_N branch at row_read_body_v2 writes v2_cascade_slot_triple/v2_sc2_cascade_slot_triple (V2 sc1/sc2 row index mirrors) + zeros voice_record_v2 (V2 slide accumulator/mode at offset $62 from V0's voice_record_v0). Per-NMI cadence + env-program emit timing: see row_advance_band_v0 notes. V2 mirrors V0's model — runs only on main-tick NMIs; does NOT emit V2 env-program bytes (SID_V3_CTRL/SID_V3_AD/SID_V3_SR), those flow through sidtab_row_apply → v2_sid_write_band operand slots → v2_sid_write_band V2 SID-write band. Cascade-fire NMI for V2 sc1 lives on the sidtab_cascade_v2_sc1 arm (V2 sc1 counter at v2_sc1_counter)."
+notes = "Same shape; pat_base from row_read_body_v2; row timer at v2_row_timer; GATE_N branch at row_read_body_v2 writes v2_cascade_slot_triple/v2_sc2_cascade_slot_triple (V2 sc1/sc2 row index mirrors) + zeros voice_record_v2 (V2 slide accumulator/mode at offset $62 from V0's voice_record_v0). Per-NMI cadence + env-program emit timing: see row_advance_band_v0 notes. V2 mirrors V0's model — runs only on main-tick NMIs; does NOT emit V2 env-program bytes (SID_V_CTRL2/SID_V_AD2/SID_V_SR2), those flow through sidtab_row_apply → v2_sid_write_band operand slots → v2_sid_write_band V2 SID-write band. Cascade-fire NMI for V2 sc1 lives on the sidtab_cascade_v2_sc1 arm (V2 sc1 counter at v2_sc1_counter)."
 
 [function."$128F"]
 name  = "row_read_body_v2"
@@ -2575,7 +2575,7 @@ Inverse of the LOAD-side secondary_pat_base_init/secondary_song_position_transfo
 
 [function."$CEB2"]
 name  = "decoder_load_setup"
-role  = "patches the decoder's end-of-stream bound from KERNAL_LOAD_END_LO/KERNAL_LOAD_END_HI (KERNAL LOAD's end-of-program pointer)."
+role  = "patches the decoder's end-of-stream bound from EAL/EAH (KERNAL LOAD's end-of-program pointer)."
 inline_comments = { "$CEB2" = "read $AE / set-carry / A -= $03 / write decoder_byte_count / write $FD.", "$CEBC" = "read $AF / A -= $00 / write decoder_byte_count." }
 notes = "Sets $02/$03 src start to ($AE-3, $AF) so decoder_block_helper walks backward from there. Called immediately after KERNAL LOAD completes, before JMP decoder_block_helper to run the decoder. The SBC #$03 backs the pointer up by 3 bytes so the first read at offset +0/+1/+2 examines the last 3 bytes of the loaded body."
 
@@ -2630,7 +2630,7 @@ Body at selfmod_smc_entry_e50a onward:
   - LDA pat_base_hi,X / STA selfmod_smc_entry_e50a.
   - LDY #$7F.
   - copy loop:
-      LDA VEC_IRQ_HI,Y / STA ($FD),Y / DEY / CPY #$FF / BNE.
+      LDA CPU_IRQ_VECTOR_HI,Y / STA ($FD),Y / DEY / CPY #$FF / BNE.
 
 i.e. copies 128 bytes (a full pattern bank slot) from a self-modified source addr to ($FD).
 """
@@ -2642,7 +2642,7 @@ Body at selfmod_smc_entry_e50a onward:
   - LDA pat_base_hi,X / STA selfmod_smc_entry_e50a.
   - LDY #$7F.
   - copy loop:
-      LDA VEC_IRQ_HI,Y / STA ($FD),Y / DEY / CPY #$FF / BNE.
+      LDA CPU_IRQ_VECTOR_HI,Y / STA ($FD),Y / DEY / CPY #$FF / BNE.
 
 i.e. copies 128 bytes (a full pattern bank slot) from a self-modified source addr to ($FD).
 """
@@ -2659,7 +2659,7 @@ name                = "color_ram_fill"
 role                = "Color-RAM fill."
 callers             = "disk_menu_screen_init (disk_menu_screen_init paints green color RAM); disk_menu_drive_info_paint (save-overwrite path repaint)"
 inputs              = "A = palette index (e.g. $05 = green for the disk-menu repaint)"
-notes               = "X←$00; write COLOR_RAM,X / load_decoder_tail_jump,X / load_decoder_tail_jump,X / load_decoder_tail_jump,X; decrement X; bne — writes A into all 1000 color-RAM bytes (COLOR_RAM-load_decoder_tail_jump). Companion to screen_ram_zero_fill's screen-RAM zero-fill."
+notes               = "X←$00; write COLOUR_RAM,X / load_decoder_tail_jump,X / load_decoder_tail_jump,X / load_decoder_tail_jump,X; decrement X; bne — writes A into all 1000 color-RAM bytes (COLOUR_RAM-load_decoder_tail_jump). Companion to screen_ram_zero_fill's screen-RAM zero-fill."
 evidence            = "trace/entrypoints.json commands disk_read_directory, disk_prev_drive, disk_pack_song_throwaway; harness/probe_function_attribution.py 2026-05-14 (multi_phase, 17 hits during load_tune)."
 
 [function."$7460"]
@@ -2699,7 +2699,7 @@ Sequence:
       SETNAM len=1 / name=disk_dir_selector_char (current drive's directory selector char).
       OPEN, CHKIN(1).
       bcs → dir_read_close_tail on error.
-  - Skip 4 BAM header bytes via 4× call KERNAL_CHRIN.
+  - Skip 4 BAM header bytes via 4× call CHRIN.
   - call kbd_scan (key-poll for user abort) / read kbd_decoded_key / compare =KEY_STOP (CLR) → dir_read_close_tail abort.
   - Falls through to the directory-entry loop at dir_entry_inner_loop.
 
@@ -2753,7 +2753,7 @@ evidence            = "trace/entrypoints.json commands disk_read_directory; harn
 [function."$756D"]
 name                = "dir_read_close_tail"
 role                = "Directory-read close tail."
-callers             = "dir_read_open (CHKOUT error); dir_read_open (CHKIN error); dir_entry_inner_loop (CLR-abort); dir_entry_inner_loop (KERNAL_READST STATUS-error); disk_confirm_prompt_loop (RUN/STOP cancel branch from input loop); fall-through from disk_confirm_prompt_template (24-line cap)"
+callers             = "dir_read_open (CHKOUT error); dir_read_open (CHKIN error); dir_entry_inner_loop (CLR-abort); dir_entry_inner_loop (READST STATUS-error); disk_confirm_prompt_loop (RUN/STOP cancel branch from input loop); fall-through from disk_confirm_prompt_template (24-line cap)"
 registers_clobbered = "A, X, Y"
 notes               = "Reached from any error path in dir_read_open/dir_entry_inner_loop (4 jump sites) plus the natural disk_clear_loop_smc → dir_read_open return — every directory-listing path funnels back here to release the IEC channel (CLOSE 1 + CLRCHN)."
 evidence            = "trace/entrypoints.json; harness/probe_function_attribution.py 2026-05-14 (multi_phase, 16 hits during load_tune)."
@@ -2976,7 +2976,7 @@ evidence = "tools/re/xref.py --target 0xAA02 → 23 callers."
 
 [function."$AA57"]
 name     = "vic_sprite_init"
-role     = "sta #$1F → VIC_SPRITE_ENABLE (sprite enable bits 0-4), VIC_SPRITE_BG_PRIO (sprite-bg priority), VIC_SPRITE_MC (multi-color), VIC_SPRITE_X_EXPAND (xscale); sta #$02 → VIC_SPRITE_MC0; sta #$24 → VIC_SPRITE_MC1."
+role     = "sta #$1F → VIC_SPENA (sprite enable bits 0-4), VIC_SPBGPR (sprite-bg priority), VIC_SPMC (multi-color), VIC_XXPAND (xscale); sta #$02 → VIC_SPMC0; sta #$24 → VIC_SPMC1."
 notes    = "Sets up VIC-II sprites for the cursor highlight + scroll indicators."
 evidence = "tools/re/xref.py --target 0xAA57 → 2 callers."
 
@@ -3215,7 +3215,7 @@ Setup:
   - A←$FF → write super_arg_count / write super_arg (mark super-write 'fresh').
   - A←$FF / →super_cmd_write_dispatch_bare_return when zero (abort path — only taken if writer_loop_count was pre-zeroed).
   - write super_cmd_writer_loop_count_smc (loop counter init).
-  - call VEC_IRQ_HI (writer call; operand super_cmd_write_dispatch self-modded by field_writer_dispatcher from caller's X,Y).
+  - call CPU_IRQ_VECTOR_HI (writer call; operand super_cmd_write_dispatch self-modded by field_writer_dispatcher from caller's X,Y).
 
 After writer returns:
   - read super_cmd_writer_step_smc + A+=writer_loop_stride → write super_cmd_writer_step_smc (walk current_step by the per-iter stride from writer_loop_stride).
@@ -3224,7 +3224,7 @@ After writer returns:
       - Y == 2 (seqLIST): A+=super_cmd_write_dispatch / →super_cmd_write_dispatch_bare_return when carry / write $02 / decrement loop / →field_writer_jsr_smc when nonzero.
       - Y == 4 (sidTAB): A+=super_cmd_write_dispatch / →super_cmd_write_dispatch when no-carry (continue) else increment Y $03 / compare Y=$6E (sidTAB ceiling) / →super_cmd_write_dispatch_bare_return when zero / Y→$03 / decrement loop / →field_writer_jsr_smc when nonzero.
 
-super_cmd_write_dispatch_bare_return is a bare RTS reached on every overflow/abort path. The JSR VEC_IRQ_HI at field_writer_jsr_smc is self-modified by field_writer_dispatcher's caller chain — the writer call dispatches to one of the per-field writers.
+super_cmd_write_dispatch_bare_return is a bare RTS reached on every overflow/abort path. The JSR CPU_IRQ_VECTOR_HI at field_writer_jsr_smc is self-modified by field_writer_dispatcher's caller chain — the writer call dispatches to one of the per-field writers.
 """
 evidence = "probe_function_attribution super_command_only; tools/re/xref.py --target 0x8564 → 3 callers; self-mod $84F3 readers: $8572 STA (this fn) + 3 DECs ($8597/$85AD/$85CC) drive the loop counter."
 
@@ -3431,7 +3431,7 @@ evidence = "tools/re/xref.py --target 0x0B33 → 1 caller; harness/probe_functio
 [region."$0B50"]
 name     = "nmi_post_player_tail"
 role     = "Post-player tail inside nmi_irq_entry."
-inline_comments = { "$0B50" = "read ui_mode_range_bound → write VIC_BORDER (restore border).", "$0B56" = "read sub_frame_phase / A+=SUB_FRAME_1X (advance arranger ratchet) / compare sub_frame_count → write sub_frame_phase (wrap to 0 at target).", "$0B61" = "read current_arranger_row / compare =$FF → →nmi_post_player_tail when zero.", "$0B6D" = "X←v0_row_timer / →skip when positive.", "$0B72" = "write nmi_post_player_tail / call iec_clk_pulse (IEC encode emit)." }
+inline_comments = { "$0B50" = "read ui_mode_range_bound → write VIC_EXTCOL (restore border).", "$0B56" = "read sub_frame_phase / A+=SUB_FRAME_1X (advance arranger ratchet) / compare sub_frame_count → write sub_frame_phase (wrap to 0 at target).", "$0B61" = "read current_arranger_row / compare =$FF → →nmi_post_player_tail when zero.", "$0B6D" = "X←v0_row_timer / →skip when positive.", "$0B72" = "write nmi_post_player_tail / call iec_clk_pulse (IEC encode emit)." }
 notes    = "Reached from nmi_irq_entry jump and nmi_subframe_call_site beq."
 evidence = "tools/re/xref.py --target 0x0B50 → 3 callers; harness/probe_function_attribution.py 2026-05-15 (playthrough_only, 6,479 hits)."
 
@@ -3570,7 +3570,7 @@ Not a separate function — see super_cmd_state_load.
 [region."$75C1"]
 name               = "disk_confirm_prompt_jmp_trampoline"
 role               = "Fall-through-only jump disk_confirm_prompt_loop trampoline at the tail of the confirm-prompt paint (disk_confirm_prompt_template)."
-notes              = "Sets border color via write VIC_BORDER from disk_confirm_prompt_loop then JMPs into disk_confirm_prompt_loop's input-poll loop. Not a separate function — see disk_confirm_prompt_loop."
+notes              = "Sets border color via write VIC_EXTCOL from disk_confirm_prompt_loop then JMPs into disk_confirm_prompt_loop's input-poll loop. Not a separate function — see disk_confirm_prompt_loop."
 evidence           = "tools/re/xref.py --target 0x75C1 → 0 direct callers (fall-through only)."
 kbd_probe_excluded = true
 
@@ -3624,12 +3624,12 @@ internal_notes = "Incremented by decoder_emit_byte_inc each time a byte is emitt
 [region."$CEE1"]
 name  = "load_decoder_block_call_site"
 role  = "call decoder_block_helper call site — the single invocation of the LOAD-time decoder."
-notes = "Preceded at load_decoder_src_floor_patch-post_load_chain by self-mod patches that write src_floor lo/hi into the A-=operand bytes at decoder_term_lo_smc/decoder_term_hi_smc; the static image has $FF/$FF there. Without these patches the decoder would compare src against VEC_IRQ_HI and never terminate. See decoder_block_helper."
+notes = "Preceded at load_decoder_src_floor_patch-post_load_chain by self-mod patches that write src_floor lo/hi into the A-=operand bytes at decoder_term_lo_smc/decoder_term_hi_smc; the static image has $FF/$FF there. Without these patches the decoder would compare src against CPU_IRQ_VECTOR_HI and never terminate. See decoder_block_helper."
 
 [region."$D8FC"]
 name     = "load_decoder_tail_jump"
 role     = "Tail jump post_load_startup inside the psid_export_template-load_decoder_tail_jump LOAD-decoder CIA-NMI-setup block."
-notes    = "The preceding bytes raster-sync (psid_export_template compare VIC_RASTER / bne), arm CIA-2 Timer-A as the NMI source (write CIA2_TA_HI = hi, write CIA2_CRA = $11 (start, one-shot), write CIA2_ICR = $81 (enable Timer-A interrupt)), clear pending CIA1+CIA2 interrupts (bit-test CIA1_ICR / bit-test CIA2_ICR), IRQ-on, then jump post_load_startup to hand off to the editor's post_load_startup."
+notes    = "The preceding bytes raster-sync (psid_export_template compare VIC_RASTER / bne), arm CIA-2 Timer-A as the NMI source (write CIA2_TAHI = hi, write CIA2_CRA = $11 (start, one-shot), write CIA2_ICR = $81 (enable Timer-A interrupt)), clear pending CIA1+CIA2 interrupts (bit-test CIA1_ICR / bit-test CIA2_ICR), IRQ-on, then jump post_load_startup to hand off to the editor's post_load_startup."
 evidence = "tools/re/xref.py --target 0xD8FC → 1 apparent caller (self-mod store, never executed under harness phases); $D8FC reached by fall-through from the LOAD-decoder finale."
 
 [region."$80A2"]
@@ -3651,7 +3651,7 @@ notes = "Fall-through-only landing for the inner-loop CHRIN/CHROUT body. Not a s
 [region."$80C1"]
 name               = "disk_status_alt_cleanup_trampoline"
 role               = "1-byte jump disk_status_cleanup_tail trampoline (alternate cleanup path) at the dead-code tail of disk_status_read."
-internal_notes = "Reached only by the orphan border_flash_panic infinite-inc-VIC_BORDER panic block fall-through (a dead path — the panic block infinite-loops before reaching here). Not a separate function — see disk_status_read."
+internal_notes = "Reached only by the orphan border_flash_panic infinite-inc-VIC_EXTCOL panic block fall-through (a dead path — the panic block infinite-loops before reaching here). Not a separate function — see disk_status_read."
 kbd_probe_excluded = true
 
 [region."$7167"]
@@ -3721,7 +3721,7 @@ notes = "Boot default $D5; with sid2_base_lo = $00 it selects the default SID#2 
 [region."$715A"]
 name     = "cia2_timer_lo"
 role     = "low byte of CIA2 Timer A interval."
-internal_notes = "defMON's irq_banking_setup IRQ install does `read cia2_timer_lo; write CIA2_TA_LO`. Combined with cia2_timer_hi as a 16-bit count; effective player main-tick rate = (cia2_timer_lo | cia2_timer_hi<<8) × sub_frame_count cycles. Per-tune. Saved in the tune's runtime-state region (runtime_state_page-super_cmd_staged), which lives in the LOAD-decoded snapshot."
+internal_notes = "defMON's irq_banking_setup IRQ install does `read cia2_timer_lo; write CIA2_TALO`. Combined with cia2_timer_hi as a 16-bit count; effective player main-tick rate = (cia2_timer_lo | cia2_timer_hi<<8) × sub_frame_count cycles. Per-tune. Saved in the tune's runtime-state region (runtime_state_page-super_cmd_staged), which lives in the LOAD-decoded snapshot."
 values   = "Per-tune. Example: $F9 (single-tick layout); $98 (8-sub-frame layout, 2456 cycles per NMI)."
 notes    = "Combined with cia2_timer_hi as a 16-bit count; effective player main-tick rate = (cia2_timer_lo | cia2_timer_hi<<8) × sub_frame_count cycles. Per-tune. Saved in the tune's runtime-state region (runtime_state_page-super_cmd_staged), which lives in the LOAD-decoded snapshot."
 evidence = "harness/probe_player_init_state.py 2026-05-14; defmon.asm $0A98 LDA $715A."
@@ -3952,7 +3952,7 @@ kbd_probe_excluded = true
 [region."$C000"]
 name     = "sid2_player_band"
 role     = "SID#2 player band start (sid2_player_band-save_prep_zero_pat_base)."
-notes    = "Mirrors the SID#1 player at player_init-player_irq_band_nop_padding — same row-apply / cascade / write-band shape but writes to sid2_base_default (SID#2 base) instead of SID_V1_FREQ_LO (SID#1). Active only when stereo_enable (stereo enable) != 0."
+notes    = "Mirrors the SID#1 player at player_init-player_irq_band_nop_padding — same row-apply / cascade / write-band shape but writes to sid2_base_default (SID#2 base) instead of SID_V_FREQ_LO0 (SID#1). Active only when stereo_enable (stereo enable) != 0."
 evidence = "static caller scan 2026-05-15 found 123 JSR/JMP targets in $C000-$DFFF (54 already annotated, 105 unannotated — most are SID#2 mirrors of SID#1 player paths)."
 
 [region."$CB41"]
@@ -4048,13 +4048,13 @@ evidence = "Documented inline in the $1019 notes block; mentioned in AGENTS cros
 
 [region."$1023"]
 name     = "pw_lo_patch_v0"
-role     = "V0 pulse-width LOW patch slot — immediate operand of the `X→SID_V1_PW_LO` ldx# at player_play_body."
+role     = "V0 pulse-width LOW patch slot — immediate operand of the `X→SID_V_PW_LO0` ldx# at player_play_body."
 internal_notes = "Per-voice mirrors at v1_sid_write_band (V1) and v2_sid_write_band (V2), stride $31; addressed as `pw_lo_patch_v0,X` with X = $00/$31/$62. Dual-purpose: the sidTAB writer at sidtab_row_apply stores PW-lo here (bit 1 of low bitmap → `(pw_lo_patch_v0,X = byte & $F0)`), and the slide oscillator at pitch_slide_oscillator borrows the same byte as the pitch slide accumulator's working register between sidTAB writes."
 evidence = "Documented inline in the $1019 notes block; broken out as its own region for direct address-lookup."
 
 [region."$1025"]
 name     = "pw_hi_patch_v0"
-role     = "V0 pulse-width HIGH patch slot — immediate operand of the `write SID_V1_PW_HI` lda# at pw_lo_patch_v0."
+role     = "V0 pulse-width HIGH patch slot — immediate operand of the `write SID_V_PW_HI0` lda# at pw_lo_patch_v0."
 internal_notes = "Per-voice mirrors at v1_sid_write_band (V1) and v2_sid_write_band (V2), stride $31; addressed as `pw_hi_patch_v0,X`. The sidTAB writer at sidtab_row_apply stores the FULL byte here (bit 1 of low bitmap → `pw_hi_patch_v0,X = byte`; pw_lo_patch_v0,X gets `byte & $F0`), implementing defMON's 12-bit pulse-width packing where pw_hi_patch_v0 is the top 8 bits and pw_lo_patch_v0's high nibble is the bottom 4. Slide oscillator at pitch_slide_oscillator also borrows this slot as the pitch slide accumulator hi byte."
 evidence = "Documented inline in the $1019 notes block; broken out as its own region for direct address-lookup."
 
@@ -4204,13 +4204,13 @@ notes = "Together with decoder_term_lo_smc patches the LOAD-decoder's terminatio
 
 [region."$10AA"]
 name  = "filter_resonance_routing"
-role  = "operand byte of lda-imm at v2_sid_write_band, immediately written to SID_FILTER_RES by sta at filter_resonance_routing."
+role  = "operand byte of lda-imm at v2_sid_write_band, immediately written to SID_RES_FILT by sta at filter_resonance_routing."
 internal_notes = "Sets SID filter resonance (high nibble) + routing (bit 0=V0, bit 1=V1, bit 2=V2, bit 3=ext-in to filter). Patched by sidtab_row_apply's RE-column handler (sidtab_row_apply_tr_tail) with three-way dispatch: row_byte==0 → and with ps_depth_v0,X (clear voice's routing bit); bit 3 of row_byte set → OR (row & $0F) with voice-routing bit ps_depth_v0,X; else → direct write. Cleared to $00 by player_init_body."
 notes = "Sets SID filter resonance (high nibble) + routing (bit 0=V0, bit 1=V1, bit 2=V2, bit 3=ext-in to filter)."
 
 [region."$10AF"]
 name  = "filter_volume_or_mode"
-role  = "operand byte of lda-imm at filter_resonance_routing, ORed with #$0F then written to SID_VOL_FILTER by sta at filter_volume_or_mode."
+role  = "operand byte of lda-imm at filter_resonance_routing, ORed with #$0F then written to SID_MODE_VOL by sta at filter_volume_or_mode."
 internal_notes = "Sets SID filter mode (high nibble bits: $10 = LP, $20 = BP, $40 = HP, $80 = 3-off) + volume (always $0F). Patched by sidtab_row_apply's FV-column handler. Cleared to $00 by player_init_body."
 notes = "Sets SID filter mode (high nibble bits: $10 = LP, $20 = BP, $40 = HP, $80 = 3-off) + volume (always $0F)."
 
@@ -4756,7 +4756,7 @@ role = "Last byte of the defMON static image (57,223 B from cold_boot_origin)."
 
 [region."$FF00"]
 name = "high_mem_scratch_ff00"
-role = "Dead-store target in the stock-KERNAL no-man's-land between defmon_image_end and the KERNAL jumptable (KERNAL_CINT)."
+role = "Dead-store target in the stock-KERNAL no-man's-land between defmon_image_end and the KERNAL jumptable (CINT)."
 internal_notes = "Written three times in immediate succession from load_decoder_setup_chain (`sta high_mem_scratch_ff00,y` with Y=$00 throughout — no INY between the stores). Last write wins (the arranger_v5_sid2 value), and no instruction anywhere in the cold_boot_origin-defmon_image_end image reads high_mem_scratch_ff00 back. Almost certainly a leftover stub from an earlier defMON revision; either the writes were meant to land in three separate slots (an INY went missing) or the entire three-store sequence was meant to be replaced by SMC-patched operand bytes that never got wired up."
 notes = "Almost certainly a leftover stub from an earlier defMON revision; either the writes were meant to land in three separate slots (an INY went missing) or the entire three-store sequence was meant to be replaced by SMC-patched operand bytes that never got wired up."
 
@@ -4919,7 +4919,7 @@ internal_notes = "Also boundary of the sidTAB handler band ($BB-$BF) just below 
 kbd_probe_excluded = true
 
 [region."$D000"]
-name  = "VIC_SP0_X"
+name  = "VIC_SP0X"
 role  = "Start of the RAM-under-I/O region (ram_under_io-ram_under_io_end)."
 notes = "Accessible only when $01=#$35 (KERNAL ROM banked OUT). defMON's irq_banking_setup sets up the banking; the LOAD decoder and the save-encoder helpers live here. Linter skips this address as a VIC-II SFR; the entry is for emit_defmon_source to label the region in defmon.asm."
 
@@ -5030,7 +5030,7 @@ evidence = "tools/re/xref.py --target 0x815E → 1 caller; harness/probe_functio
 
 [region."$80BB"]
 name               = "border_flash_panic"
-role               = "Border-flash panic loop (`increment VIC_BORDER / jump border_flash_panic`)."
+role               = "Border-flash panic loop (`increment VIC_EXTCOL / jump border_flash_panic`)."
 notes              = "Reached on disk_status_read KERNAL OPEN failure (disk_status_read →border_flash_panic) when carry and from border_flash_panic jump (alternate path). Visually freezes the screen with rapidly cycling border colors — only escape is RESET. Same shape as panic_color_loop boot panic. Not a separate function — see disk_status_read."
 evidence           = "tools/re/xref.py --target 0x80BB → 2 callers; harness/probe_function_attribution.py 2026-05-15 never_hit (KERNAL OPEN never fails under the harness phases)."
 kbd_probe_excluded = true
@@ -5130,7 +5130,7 @@ notes    = """
 Loop:
   - read writer_loop_stride → write auto_advance_count_slot (count slot) / →auto_advance_loop_body when zero (zero stride, skip).
   - read writer_loop_count → write auto_advance_repeat (repeat slot) / →auto_advance_loop_body when zero.
-  - call VEC_IRQ_HI (self-modded by seqED_auto_advance / seqED_auto_advance_octave to call note_arm_auto_writer or post_write_paint_tail).
+  - call CPU_IRQ_VECTOR_HI (self-modded by seqED_auto_advance / seqED_auto_advance_octave to call note_arm_auto_writer or post_write_paint_tail).
   - decrement auto_advance_repeat / bne → re-fire jsr.
   - decrement auto_advance_count_slot / bne → reload count.
   - jump post_write_paint_tail (post-write paint).
@@ -5224,7 +5224,7 @@ kbd_probe_excluded = true
 [region."$7755"]
 name               = "disk_subtitle_template"
 role               = "12-byte disk-menu sub-title screen-code template (drive number / sub-mode line)."
-internal_notes = "Copied to SCREEN_RAM_ROW2_COL16-SCREEN_RAM_ROW2_COL27 by disk_menu_drive_info_paint."
+internal_notes = "Copied to screen_ram_row02-SCREEN_RAM_ROW2_COL27 by disk_menu_drive_info_paint."
 kbd_probe_excluded = true
 
 [region."$7A0A"]
@@ -5287,7 +5287,7 @@ evidence = "Bytewise inspection: artefacts/defmon-static.bin[$AB8F:$AC00] = $EA 
 [region."$AC00"]
 name  = "seqED_color_lut"
 role  = "seqED color/highlight LUT (page-aligned, 128 bytes seqED_color_lut)."
-internal_notes = "Small ints $01-$08 (C64 color palette indices). Read at paint_page_smc_af_aa_c8 via read seqED_color_lut,X from the unrolled paint pages, written to COLOR_RAM,Y color RAM. Pattern: $01 ×20, $03 ×20, $04 ×20, $06 ×20, $07 ×20 = 5 sustained color bands across 100 of the 128 entries, with $02/$05/$08 used as transition cells. The full 128-byte cycle ($01,$01,$02,$03,$03,$04,$04,$05,$06,$06,$07,$07,$08-? — repeated) implements the seqED row-stripe coloring: alternating low/high intensity per beat, plus a highlight color every fourth row."
+internal_notes = "Small ints $01-$08 (C64 color palette indices). Read at paint_page_smc_af_aa_c8 via read seqED_color_lut,X from the unrolled paint pages, written to COLOUR_RAM,Y color RAM. Pattern: $01 ×20, $03 ×20, $04 ×20, $06 ×20, $07 ×20 = 5 sustained color bands across 100 of the 128 entries, with $02/$05/$08 used as transition cells. The full 128-byte cycle ($01,$01,$02,$03,$03,$04,$04,$05,$06,$06,$07,$07,$08-? — repeated) implements the seqED row-stripe coloring: alternating low/high intensity per beat, plus a highlight color every fourth row."
 notes = "Small ints $01-$08 (C64 color palette indices). Pattern: $01 ×20, $03 ×20, $04 ×20, $06 ×20, $07 ×20 = 5 sustained color bands across 100 of the 128 entries, with $02/$05/$08 used as transition cells. The full 128-byte cycle ($01,$01,$02,$03,$03,$04,$04,$05,$06,$06,$07,$07,$08-? — repeated) implements the seqED row-stripe coloring: alternating low/high intensity per beat, plus a highlight color every fourth row."
 
 [region."$AC80"]
@@ -6682,7 +6682,7 @@ role = "Cycles the SID#2 base address to the next entry in the secondary-disk ba
 name = "ram_screen_repaint"
 role = "RAM-under-I/O screen repaint, reached only through the jsr_with_ram_helper trampoline."
 bank = "ram"
-notes = "Runs with RAM banked in under I/O, so its operands in the colour-RAM address range read RAM/code, not the COLOR_RAM overlay. Copies the load screen template into screen RAM and stamps per-pattern markers. The bank=ram flag tells the emitter to resolve its colour-RAM-range operands as code/RAM rather than COLOR_RAM."
+notes = "Runs with RAM banked in under I/O, so its operands in the colour-RAM address range read RAM/code, not the COLOUR_RAM overlay. Copies the load screen template into screen RAM and stamps per-pattern markers. The bank=ram flag tells the emitter to resolve its colour-RAM-range operands as code/RAM rather than COLOUR_RAM."
 
 [region."$D9C8"]
 name = "io_overlay_ram_tail"

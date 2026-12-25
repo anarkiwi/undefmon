@@ -39,5 +39,5 @@ def test_names_come_from_every_table():
     names = decoder.names()
     assert names[0x1F00] == "pattern_bank"
     assert names[0x7167] == "ui_mode"
-    assert names[0xD004] == "VIC_SP2_X"
+    assert names[0xD004] == "VIC_SP2X"
     assert names[0xD000] == "ram_under_io"

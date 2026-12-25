@@ -12,17 +12,31 @@ from collections.abc import Iterable
 from pathlib import Path
 
 import dejennings
-from dejennings.project import Project, address
+from dejennings.project import Project
+from vagrant_moses import regnames
 
 LOAD_ADDR = 0x0800
 END_ADDR_EXCL = 0xE787
 RAM_UNDER_IO = range(0xD000, 0xE000)
+# The CPU port, the load end, the text colour, the RAM vectors, the screen, the VIC and the
+# SIDs but for the registers of the second that defMON has code at, the CIAs and
+# colour RAM, the KERNAL's jump table and the CPU vectors.
+MACHINE = (
+    range(0x0000, 0x0002),
+    range(0x00AE, 0x00B0),
+    range(0x0286, 0x0287),
+    range(0x0314, 0x031A),
+    range(0x0400, 0x0401),
+    range(0xD000, 0xD519),
+    range(0xD800, 0xDE00),
+    range(0xFF81, 0x10000),
+)
 IO_PORT = 0x35
 
 HERE = Path(__file__).parent
 ROOT = HERE.parents[1]
 ANNOTATIONS = HERE / "annotations.toml"
-TABLES = ("memory", "names", "layout", "checks", "hardware")
+TABLES = ("memory", "names", "layout", "checks")
 STATIC_BIN = ROOT / "artefacts" / "defmon-static.bin"
 ENTRYPOINTS = ROOT / "trace" / "entrypoints.json"
 
@@ -35,9 +49,11 @@ def project() -> Project:
 
 @functools.cache
 def names() -> dict[int, str]:
-    """``{address: name}``, those of the hardware over those of the annotations."""
-    known = project().raw["hardware"]
-    return project().names({address(at): name for at, name in known.items()})
+    """``{address: name}``, the machine's own over those of the annotations."""
+    machine = regnames.names(("kernal",), {0xD400: "SID", 0xD500: "SID2"})
+    return project().names(
+        {at: name for at, name in machine.items() if any(at in run for run in MACHINE)}
+    )
 
 
 def load_executed(trace: Path) -> frozenset[int]:

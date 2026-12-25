@@ -9,7 +9,6 @@
 | `tools/re/annotations.toml` | names, prose, values, text, patched instructions | written by hand, guarded by `make lint` |
 | `tools/re/memory.toml` | data segments, their record layouts, state variables | written by hand |
 | `tools/re/names.toml` | names that win over the annotations', and entry points | written by hand |
-| `tools/re/hardware.toml` | register, vector and KERNAL names | written by hand |
 | `tools/re/layout.toml` | title, overview, headings, memory map | written by hand |
 | `tools/re/checks.toml` | what names, roles and prose must look like | written by hand |
 
