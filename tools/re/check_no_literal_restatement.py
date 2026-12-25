@@ -1,266 +1,39 @@
-"""Verify gate (observe mode): detect literal code-restatement in `notes`.
+"""Find sentences in a function's ``notes`` that only retell its instructions.
 
-A sentence in a function's `notes` is "literal restatement" when its
-content is entirely:
-
-- one or more action verbs (copies, calls, JSRs, reads, writes, ...)
-- one or more labels that already appear in this function's instruction
-  stream (operand targets, callees)
-- direction arrows (→, ←) and glue words (then, and, the, ...)
-
-Those sentences add nothing the disassembly doesn't already show — the
-labels render the operand targets, the mnemonic names the action. The
-catalog should either delete them or convert any per-instruction
-semantic fragment into a future `inline_comments` field.
-
-Observe mode (default): prints flagged sentences with their function +
-counts; exits 0. With `--fail`: exits 1 if any hits.
-"""
+A sentence of nothing but verbs of action, names the function's operands show, and
+glue words is ``pure`` restatement; one of three such verbs and two such names among
+other words is ``heavy``. Lists them; ``--fail`` exits 1 if there are any."""
 
 from __future__ import annotations
 
 import argparse
 import re
-import sys
-from pathlib import Path
+from collections.abc import Collection
 
-from dejennings.decode import decode
+import dejennings
 
-from tools.re.decoder import straight_line
-from tools.re.emit_defmon_source import (
-    extract_annotation_labels,
-    image_labels,
-    load_annotations,
-    load_image,
-)
+from tools.re import decoder
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-BIN = REPO_ROOT / "artefacts" / "defmon-static.bin"
-ANNOTATIONS = REPO_ROOT / "tools" / "re" / "annotations.toml"
-ENTRYPOINTS = REPO_ROOT / "trace" / "entrypoints.json"
-
-# Action verbs that re-narrate what an instruction does. Listed in
-# multiple inflections; lowercased before lookup.
-LITERAL_VERBS = {
-    "copies",
-    "copy",
-    "copying",
-    "reads",
-    "read",
-    "reading",
-    "writes",
-    "write",
-    "writing",
-    "loads",
-    "load",
-    "loading",
-    "stores",
-    "store",
-    "storing",
-    "calls",
-    "call",
-    "calling",
-    "jsr",
-    "jsrs",
-    "jumps",
-    "jump",
-    "jumping",
-    "jmp",
-    "jmps",
-    "branches",
-    "branch",
-    "branching",
-    "bcc",
-    "bcs",
-    "beq",
-    "bne",
-    "bmi",
-    "bpl",
-    "bvc",
-    "bvs",
-    "increments",
-    "increment",
-    "incrementing",
-    "inc",
-    "incs",
-    "decrements",
-    "decrement",
-    "decrementing",
-    "dec",
-    "decs",
-    "saves",
-    "save",
-    "saving",
-    "restores",
-    "restore",
-    "restoring",
-    "pushes",
-    "push",
-    "pushing",
-    "pops",
-    "pop",
-    "popping",
-    "transfers",
-    "transfer",
-    "transferring",
-    "shifts",
-    "shift",
-    "shifting",
-    "compares",
-    "compare",
-    "comparing",
-    "ands",
-    "ors",
-    "eors",
-    "anding",
-    "oring",
-    "eoring",
-    "falls",
-    "exits",
-    "exit",
-    "returns",
-    "return",
-    "returning",
-    "lda",
-    "ldx",
-    "ldy",
-    "sta",
-    "stx",
-    "sty",
-    "adc",
-    "sbc",
-    "cmp",
-    "cpx",
-    "cpy",
-    "tay",
-    "tax",
-    "tya",
-    "txa",
-    "tsx",
-    "txs",
-    "pha",
-    "pla",
-    "php",
-    "plp",
-    "clc",
-    "sec",
-    "cli",
-    "sei",
-    "asl",
-    "lsr",
-    "rol",
-    "ror",
-    "bit",
-    "rts",
-    "rti",
-}
-
-# Generic glue / structural words that appear in any prose. A
-# restatement sentence is allowed to use these freely.
-GLUE_WORDS = {
-    "the",
-    "a",
-    "an",
-    "of",
-    "to",
-    "from",
-    "into",
-    "via",
-    "with",
-    "in",
-    "at",
-    "on",
-    "off",
-    "and",
-    "or",
-    "then",
-    "next",
-    "first",
-    "last",
-    "for",
-    "by",
-    "this",
-    "that",
-    "is",
-    "are",
-    "was",
-    "were",
-    "be",
-    "been",
-    "being",
-    "it",
-    "its",
-    "them",
-    "their",
-    "these",
-    "those",
-    "as",
-    "so",
-    "out",
-    "up",
-    "down",
-    "through",
-    "x",
-    "y",
-    "z",
-    "s",
-    "lo",
-    "hi",
-    "lo/hi",
-    "p1",
-    "p2",
-    "ptr",
-    "carry",
-    "flag",
-    "byte",
-    "bytes",
-    "word",
-    "value",
-    "register",
-    "operand",
-    "operands",
-    "instruction",
-    "instructions",
-    "code",
-    "address",
-    "addresses",
-    "low",
-    "high",
-    "block",
-    "loop",
-    "tail",
-    "head",
-    "start",
-    "end",
-    "row",
-    "col",
-    "step",
-    "stride",
-    "pair",
-    "page",
-    "frame",
-    "no",
-    "yes",
-    "true",
-    "false",
-    "n",
-    "m",
-    "k",
-    "all",
-    "each",
-    "every",
-    "any",
-    "some",
-    "result",
-    "results",
-    "current",
-    "previous",
-    "next-",
-}
-
-# Tokens that indicate the sentence is doing more than restatement —
-# explaining WHY, naming a sentinel meaning, citing a constraint.
-# Presence of any of these makes the sentence "content-bearing".
+LITERAL_VERBS = frozenset("""
+    copies copy copying reads read reading writes write writing loads load loading
+    stores store storing calls call calling jsr jsrs jumps jump jumping jmp jmps
+    branches branch branching bcc bcs beq bne bmi bpl bvc bvs increments increment
+    incrementing inc incs decrements decrement decrementing dec decs saves save
+    saving restores restore restoring pushes push pushing pops pop popping transfers
+    transfer transferring shifts shift shifting compares compare comparing ands ors
+    eors anding oring eoring falls exits exit returns return returning lda ldx ldy
+    sta stx sty adc sbc cmp cpx cpy tay tax tya txa tsx txs pha pla php plp clc sec
+    cli sei asl lsr rol ror bit rts rti
+    """.split())
+GLUE_WORDS = frozenset("""
+    the a an of to from into via with in at on off and or then next first last for
+    by this that is are was were be been being it its them their these those as so
+    out up down through x y z s lo hi lo/hi p1 p2 ptr carry flag byte bytes word
+    value register operand operands instruction instructions code address addresses
+    low high block loop tail head start end row col step stride pair page frame no
+    yes true false n m k all each every any some result results current previous
+    next-
+    """.split())
 CONTENT_INDICATORS = re.compile(
     r"\b(?:because|since|so\s+that|in\s+order\s+to|in\s+order\s+for|"
     r"to\s+(?:prevent|allow|ensure|avoid|guarantee|skip|reset|recover|"
@@ -288,204 +61,61 @@ CONTENT_INDICATORS = re.compile(
     re.IGNORECASE,
 )
 
-# Punctuation we treat as token-internal direction markers (and ignore).
-_ARROW_RE = re.compile(r"[→←]")
+_BULLETS = re.compile(r"\bSequence:[ \t]*\n(?:[ \t]*-\s.*\n?|[ \t]+\S.*\n?)*")
+_SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[A-Z])")
+_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_/+\-]*")
 
 
-def _strip_sequence_blocks(text: str) -> str:
-    """Drop `Sequence:` bullet blocks.
-
-    The Sequence: bullet block is consumed by the emitter's bullet
-    inliner (`b7f407c`) — when alignment succeeds, the block is moved
-    inline above its matching instructions. When alignment fails it
-    stays in the header, but in either case the gate's job is to flag
-    *prose* restatement, not structured bullet lists.
-
-    Sequence: can appear either as its own paragraph header or as
-    an inline marker mid-paragraph ("Fires when X. Sequence:\\n  - …").
-    In both cases we drop the bulleted block that follows.
-    """
-    lines = text.split("\n")
-    out: list[str] = []
-    i = 0
-    n = len(lines)
-    while i < n:
-        # Strip trailing "Sequence:" off the current line if present;
-        # then skip the following bullet/indented block.
-        line = lines[i]
-        m = re.search(r"\bSequence:\s*$", line)
-        if m:
-            # Keep the prose before "Sequence:", drop the marker.
-            kept = line[: m.start()].rstrip()
-            if kept:
-                out.append(kept)
-            i += 1
-            # Skip the bullet block: any line that begins with "  - "
-            # or is just whitespace.
-            while i < n:
-                s = lines[i]
-                if re.match(r"^\s*-\s", s) or re.match(r"^\s+\S", s):
-                    i += 1
-                    continue
-                if not s.strip():
-                    # blank line — terminates the block.
-                    i += 1
-                    break
-                break
-            continue
-        out.append(line)
-        i += 1
-    return "\n".join(out)
+def sentences(notes: str) -> list[str]:
+    """The sentences of ``notes`` outside its bulleted ``Sequence:``."""
+    parts = _SENTENCE.split(_BULLETS.sub("\n", notes).strip())
+    return [part.strip() for part in parts if part.strip()]
 
 
-def _split_sentences(text: str) -> list[str]:
-    """Split text into sentences. Same heuristic as _strip_forward_refs:
-    only split when sentence-end is followed by a capital letter, so
-    abbreviations like e.g./i.e. don't cleave a sentence mid-word."""
-    return [
-        s.strip()
-        for s in re.split(r"(?<=[.!?])\s+(?=[A-Z])", text.strip())
-        if s.strip()
-    ]
-
-
-def _function_operand_labels(instr_at, mem, labels, addr) -> set[str]:
-    """All operand-target labels referenced in the function's linear
-    block. Includes JSR/JMP/branch targets and absolute memory operands."""
-    out: set[str] = set()
-    for pc in straight_line(mem, instr_at, addr, 128):
-        insn = decode(mem, pc)
-        if insn.mode != "imm" and insn.ref in labels:
-            out.add(labels[insn.ref])
+def operands(listing: dejennings.Listing, names: dict[int, str], pc: int) -> set[str]:
+    """The names the instructions that run on from ``pc`` refer to."""
+    out = set()
+    while pc in listing.insns:
+        insn, pc = listing.insns[pc], listing.insns[pc].end
+        if insn.mode != "imm" and insn.ref in names:
+            out.add(names[insn.ref])
+        if not any(to == pc for _, to in insn.succ):
+            break
     return out
 
 
-def classify_sentence(sentence: str, in_func: set[str]) -> str | None:
-    """Classify a sentence:
-    "pure"  — every token is a literal-verb / in-function-label /
-              arrow / glue. No content indicators. Strong delete
-              candidate.
-    "heavy" — sentence has ≥3 literal verbs AND ≥2 in-function
-              labels — dominated by restatement even though some
-              content tokens may also be present. Worth a triage.
-    None    — content-bearing prose.
-    """
-    text = _ARROW_RE.sub(" ", sentence)
-    words = re.findall(r"[A-Za-z_][A-Za-z0-9_/+\-]*", text)
-    if not words:
+def classify_sentence(sentence: str, shown: Collection[str]) -> str | None:
+    """``pure``, ``heavy`` or None for a sentence, ``shown`` the operands' names."""
+    words = _WORD.findall(sentence)
+    verbs = sum(word.lower() in LITERAL_VERBS for word in words)
+    rest = [word for word in words if word.lower() not in LITERAL_VERBS]
+    labels = sum(word in shown for word in rest)
+    other = [w for w in rest if w not in shown and w.lower() not in GLUE_WORDS]
+    if not verbs or not labels:
         return None
-    verb_count = 0
-    label_count = 0
-    unknown_count = 0
-    for w in words:
-        wl = w.lower()
-        if wl in LITERAL_VERBS:
-            verb_count += 1
-            continue
-        if w in in_func:
-            label_count += 1
-            continue
-        if wl in GLUE_WORDS:
-            continue
-        unknown_count += 1
-    if verb_count == 0 or label_count == 0:
-        return None
-    if not CONTENT_INDICATORS.search(sentence) and unknown_count <= 1:
+    if not CONTENT_INDICATORS.search(sentence) and len(other) <= 1:
         return "pure"
-    # "heavy" is the mixed case: many mechanics + some content. The
-    # thresholds are tuned to catch sentences that read as a step list
-    # ("Copies X → Y, then call Z, then call W, then call V"). A
-    # sentence with one verb and one label but some content (e.g. "X
-    # then writes the result to Y") is not heavy — it's normal prose.
-    if verb_count >= 3 and label_count >= 2:
-        return "heavy"
-    return None
+    return "heavy" if verbs >= 3 and labels >= 2 else None
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument(
-        "--fail", action="store_true", help="Exit 1 if any sentences flagged."
-    )
-    ap.add_argument(
-        "--show", type=int, default=20, help="Show N flagged functions (default 20)."
-    )
-    ap.add_argument(
-        "--all",
-        action="store_true",
-        help="Show all flagged functions (overrides --show).",
-    )
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--fail", action="store_true", help="exit 1 if there are any")
     args = ap.parse_args(argv)
-
-    mem, instr_at, _ = load_image(BIN, ENTRYPOINTS)
-
-    annotations = load_annotations(ANNOTATIONS)
-    labels = image_labels()
-    for addr, name in extract_annotation_labels(annotations).items():
-        labels[addr] = name
-
-    flagged: list[tuple[str, int, str, str]] = []  # (kind, addr, name, sent)
-    func_count = 0
-    sent_total = 0
-    for addr, ann in annotations.items():
-        if addr not in instr_at:
-            continue
-        notes = ann.get("notes", "")
-        if not notes:
-            continue
-        func_count += 1
-        in_func = _function_operand_labels(instr_at, mem, labels, addr)
-        for s in _split_sentences(_strip_sequence_blocks(notes)):
-            sent_total += 1
-            kind = classify_sentence(s, in_func)
-            if kind:
-                flagged.append((kind, addr, ann.get("name", "?"), s))
-
-    print(
-        f"check_no_literal_restatement: scanned {func_count} function "
-        f"annotations / {sent_total} sentences in `notes`."
-    )
-    if not flagged:
-        print("OK — no literal-restatement sentences detected.")
-        return 0
-
-    pure_count = sum(1 for k, *_ in flagged if k == "pure")
-    heavy_count = sum(1 for k, *_ in flagged if k == "heavy")
-    pure_funcs = len({a for k, a, *_ in flagged if k == "pure"})
-    heavy_funcs = len({a for k, a, *_ in flagged if k == "heavy"})
-    print(
-        f"flagged: {pure_count} pure-restatement ({pure_funcs} functions), "
-        f"{heavy_count} heavy-restatement ({heavy_funcs} functions)."
-    )
-    show = len(flagged) if args.all else args.show
-    for kind, label in (
-        ("pure", "pure-restatement"),
-        ("heavy", "heavy-restatement (mixed)"),
-    ):
-        bucket = [(a, n, s) for k, a, n, s in flagged if k == kind]
-        if not bucket:
-            continue
-        print(f"\n--- {label} ---")
-        by_addr: dict[tuple[int, str], list[str]] = {}
-        for a, n, s in bucket:
-            by_addr.setdefault((a, n), []).append(s)
-        for (addr, name), sents in sorted(by_addr.items())[:show]:
-            print(f"  ${addr:04X}  {name}:")
-            for s in sents[:2]:
-                print(f"    - {s[:180]}")
-            if len(sents) > 2:
-                print(f"    ... +{len(sents) - 2} more")
-        if len(by_addr) > show:
-            print(
-                f"  ... +{len(by_addr) - show} more functions "
-                f"(rerun with --all to see them)."
-            )
-
-    if args.fail:
-        return 1
-    print("\n(observe mode — exit 0; run with --fail to gate.)")
-    return 0
+    listing, names = decoder.load_listing(), decoder.names()
+    found = [
+        (kind, pc, sentence)
+        for pc, body in sorted(decoder.project().entries.items())
+        if pc in listing.insns and body.get("notes")
+        for shown in [operands(listing, names, pc)]
+        for sentence in sentences(body["notes"])
+        if (kind := classify_sentence(sentence, shown))
+    ]
+    for kind, pc, sentence in sorted(found, reverse=True):
+        print(f"{kind} ${pc:04X} {names[pc]}: {' '.join(sentence.split())[:180]}")
+    print(f"{len(found)} sentences retell the code")
+    return int(args.fail and bool(found))
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

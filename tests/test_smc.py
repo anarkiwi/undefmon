@@ -1,19 +1,12 @@
 """Finding self-modified instructions."""
 
-from images import image_of
+from images import program
 from tools.re import smc
-from tools.re.dasm6502 import OPS
 
 
 def decoded(code: dict[int, bytes]):
     """``(image, instructions)`` of straight-line ``code`` at its addresses."""
-    mem, instr_at = image_of(code), {}
-    for address, data in code.items():
-        pc = address
-        while pc < address + len(data):
-            instr_at[pc] = OPS[mem[pc]]
-            pc += instr_at[pc][2]
-    return mem, instr_at
+    return program({address: data.hex() for address, data in code.items()})[:2]
 
 
 def catalogued(mem, instr_at, notes=None):

@@ -1,65 +1,27 @@
-"""Triage the unreachable code-starts recorded in ``build/callgraph.json``.
+"""Triage the instructions no path of calls, jumps, branches or fall-through leads to
+from the annotated addresses:
 
-``callgraph.py`` walks code edges from the seed set and marks every
-code-start it cannot reach as ``unreachable``. That list is large (≈3.2k
-of 11.5k starts) and lumps together several very different situations:
+  - ``smc_io_band``: in the RAM under the I/O area, or a patched ``JSR``/``JMP``;
+  - ``data_xref_only``: only data bytes that read as an instruction refer to it;
+  - ``reachable_referrer``: reached code refers to it, so a computed jump or a
+    table may lead there: a candidate entry point;
+  - ``transitively_unreachable``: only unreached code refers to it;
+  - ``isolated``: nothing refers to it.
 
-  - ``smc_io_band``    — host sits in the RAM-under-I/O / register-aliased
-                         band (``$D000-$DFFF``) or is a catalogued
-                         ``smc_dispatch`` target. Reached at runtime via a
-                         self-modified JSR/JMP or by executing RAM under a
-                         banked-out I/O range, neither of which the static
-                         code-edge walk follows. *Expected* unreachable.
-  - ``data_xref_only`` — no code-edge in, but a byte inside a data span
-                         decodes to an operand that points here
-                         (``apparent_in_from_data``). The canonical
-                         "only inbound reference is a data byte" ghost —
-                         almost always a mis-seeded code-start inside data.
-  - ``reachable_referrer`` — a *reachable* instruction references this
-                         address, yet the walk never flowed in. Means the
-                         inbound edge is an operand/computed-jump/jump-table
-                         the walker doesn't follow — a genuine candidate for
-                         a new code-start seed or an SMC/jump-table hint.
-  - ``transitively_unreachable`` — has code-edge sources, but every one of
-                         them is itself unreachable. Root cause is upstream;
-                         fixing a root reclaims the whole chain.
-  - ``isolated``       — no inbound edge of any kind. Dead code, or a
-                         code-start the seed set simply never names.
-
-The tool prints per-bucket counts + samples, then a "roots" section: the
-unreachable nodes with no unreachable in-edge, ranked by how many other
-unreachable starts they dominate (forward-reach over code edges). Seeding
-or explaining a root reclaims its whole subtree, so the roots are the
-highest-leverage triage targets.
-
-Read-only. Consumes the committed ``build/callgraph.json`` plus
-``annotations.toml`` (for region/function context and patched calls). Exits 0 always —
-this is a report, not a gate.
-"""
+The roots are those no unreached code leads to, by how many instructions each
+leads to in turn. A report, not a gate."""
 
 from __future__ import annotations
 
 import argparse
-import bisect
-import json
-import sys
-import tomllib
-from collections import deque
+from bisect import bisect_right
 from collections import Counter
-from pathlib import Path
+from collections.abc import Collection
 
-from tools.re.emit_defmon_source import load_annotations
+import dejennings
+from dejennings.graph import walk
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-CALLGRAPH = REPO_ROOT / "build" / "callgraph.json"
-ANNOTATIONS = REPO_ROOT / "tools" / "re" / "annotations.toml"
-
-# RAM-under-I/O / register-aliased band. Code that lives here executes only
-# while the matching I/O range is banked out, and the bytes double as
-# hardware-register write targets — so the static code-edge walk can't reach
-# it the normal way. $D000-$DFFF covers VIC/SID/CIA + the RAM-under-I/O
-# encoder/decoder defMON runs there.
-IO_BAND = range(0xD000, 0xE000)
+from tools.re import decoder
 
 BUCKETS = (
     "smc_io_band",
@@ -70,176 +32,61 @@ BUCKETS = (
 )
 
 
-def _hex(pc: int) -> str:
-    return f"${pc:04X}"
-
-
-def parse_address(addr: str) -> int:
-    # Some callgraph fields carry a trailing label, e.g.
-    # "$14EB groove_song_position" or "$0826 post_load_init_decoder".
-    return int(addr.split()[0].lstrip("$"), 16)
-
-
-def _smc_targets(path: Path) -> set[int]:
-    """The catalogued ``JSR``/``JMP`` whose target is patched; their fall-through
-    successors are commonly unreachable."""
-    raw = tomllib.loads(path.read_text("utf-8"))
-    return {parse_address(key) for key in raw.get("smc_dispatch", {})}
-
-
-def _enclosing_region(pc: int, region_starts: list[int], ann: dict[int, dict]) -> str:
-    """Name of the [region]/[function] whose start is the greatest address
-    <= pc, or '' if none precedes it."""
-    i = bisect.bisect_right(region_starts, pc) - 1
-    if i < 0:
-        return ""
-    start = region_starts[i]
-    return ann.get(start, {}).get("name", "") or _hex(start)
-
-
-def classify(cg: dict, ann: dict[int, dict], smc: set[int]) -> dict:
-    code_in = cg["code_in"]
-    data_in = cg["apparent_in_from_data"]
-    unreachable = {parse_address(a) for a in cg["unreachable_code_starts"]}
-    all_starts_reachable = set()  # reachable = every code-start not unreachable
-    # `code_in`/`fall_through_in` keys are code-starts; the reachable set is
-    # their union minus the unreachable list.
-    for key in (*code_in, *cg["fall_through_in"]):
-        all_starts_reachable.add(parse_address(key))
-    all_starts_reachable -= unreachable
-
-    def sources(pc: int) -> list[int]:
-        entry = code_in.get(_hex(pc))
-        if not entry:
-            return []
-        return [parse_address(s) for s in entry.get("sources", [])]
-
-    bucket: dict[int, str] = {}
-    for pc in unreachable:
-        srcs = sources(pc)
-        if pc in IO_BAND or pc in smc:
-            bucket[pc] = "smc_io_band"
-        elif not srcs and _hex(pc) in data_in:
-            bucket[pc] = "data_xref_only"
-        elif any(s in all_starts_reachable for s in srcs):
-            bucket[pc] = "reachable_referrer"
-        elif srcs:
-            bucket[pc] = "transitively_unreachable"
+def classify(
+    listing: dejennings.Listing, roots: Collection[int], patched: Collection[int]
+) -> tuple[dict[int, str], list[tuple[int, int]]]:
+    """``{address: bucket}`` of the instructions not reached from ``roots``, and
+    ``(instructions led to, root)`` of their roots, largest first."""
+    lost = listing.insns.keys() - dejennings.reachable(listing, roots)
+    refs = dejennings.callers(listing)
+    buckets, leads = {}, {}
+    inner = set()
+    for pc in sorted(lost):
+        kinds = {ref.pc: ref.kind for ref in refs.get(pc, ()) if ref.kind != "fall"}
+        sources = {at for at, kind in kinds.items() if kind != "apparent"}
+        if pc in decoder.RAM_UNDER_IO or pc in patched:
+            buckets[pc] = "smc_io_band"
+        elif sources - lost:
+            buckets[pc] = "reachable_referrer"
+        elif sources:
+            buckets[pc] = "transitively_unreachable"
         else:
-            bucket[pc] = "isolated"
-
-    # Forward code edges restricted to the unreachable subgraph, for roots.
-    fwd: dict[int, list[int]] = {pc: [] for pc in unreachable}
-    indeg_from_unreachable: dict[int, int] = {pc: 0 for pc in unreachable}
-    for pc in unreachable:
-        for s in sources(pc):
-            if s in unreachable:
-                fwd[s].append(pc)
-                indeg_from_unreachable[pc] += 1
-
-    def subtree_size(root: int) -> int:
-        seen = {root}
-        dq = deque([root])
-        while dq:
-            for nxt in fwd[dq.popleft()]:
-                if nxt not in seen:
-                    seen.add(nxt)
-                    dq.append(nxt)
-        return len(seen)
-
-    roots = [pc for pc in unreachable if indeg_from_unreachable[pc] == 0]
-    root_rank = sorted(((subtree_size(r), r) for r in roots), reverse=True)
-
-    region_starts = sorted(ann)
-    return {
-        "unreachable": unreachable,
-        "bucket": bucket,
-        "sources": sources,
-        "root_rank": root_rank,
-        "region_starts": region_starts,
-    }
-
-
-def report(cg: dict, ann: dict[int, dict], smc: set[int], sample: int = 12) -> int:
-    res = classify(cg, ann, smc)
-    bucket = res["bucket"]
-    total = len(res["unreachable"])
-    counts = {b: 0 for b in BUCKETS}
-    for b in bucket.values():
-        counts[b] += 1
-
-    print(
-        f"unreachable code-starts: {total} "
-        f"(of {cg['code_start_count']}, reachable {cg['reachable_count']})"
-    )
-    print()
-    for b in BUCKETS:
-        n = counts[b]
-        pct = 100 * n / total if total else 0
-        print(f"  {b:26s} {n:5d}  ({pct:4.1f}%)")
-    print()
-
-    by_bucket: dict[str, list[int]] = {b: [] for b in BUCKETS}
-    for pc, b in bucket.items():
-        by_bucket[b].append(pc)
-
-    for b in ("reachable_referrer", "isolated", "data_xref_only"):
-        pcs = sorted(by_bucket[b])
-        if not pcs:
-            continue
-        print(f"── {b} (showing {min(sample, len(pcs))} of {len(pcs)}) ──")
-        for pc in pcs[:sample]:
-            reg = _enclosing_region(pc, res["region_starts"], ann)
-            srcs = res["sources"](pc)
-            src_txt = ", ".join(_hex(s) for s in srcs[:4]) or "(no code-edge in)"
-            print(f"  {_hex(pc)}  in {reg or '?':28s} <- {src_txt}")
-        print()
-
-    # Which regions harbour the most unreachable starts? A region with many
-    # is almost certainly data the decoder is mis-seeding as code — the
-    # highest-value place to tighten a data declaration.
-    region_hits: Counter[str] = Counter()
-    for pc in bucket:
-        reg = _enclosing_region(pc, res["region_starts"], ann)
-        region_hits[reg or "?"] += 1
-    print(f"── regions harbouring the most unreachable starts " f"(top {sample}) ──")
-    for reg, n in region_hits.most_common(sample):
-        print(f"  {n:5d}  {reg}")
-    print()
-
-    print("── roots (no unreachable in-edge), ranked by subtree reclaimed ──")
-    print("   seeding/explaining a root reclaims its whole forward chain.")
-    shown = [r for r in res["root_rank"] if r[0] > 1][:sample]
-    for size, r in shown:
-        reg = _enclosing_region(r, res["region_starts"], ann)
-        print(f"  {_hex(r)}  reclaims {size:4d} starts   in {reg or '?'}")
-    if not shown:
-        print("  (no multi-node unreachable chains)")
-    return 0
+            buckets[pc] = "data_xref_only" if kinds else "isolated"
+        for source in sources & lost:
+            leads.setdefault(source, []).append(pc)
+            inner.add(pc)
+    sizes = [(len(walk(leads, [root])), root) for root in lost - inner]
+    return buckets, sorted(sizes, reverse=True)
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument(
-        "--callgraph",
-        default=str(CALLGRAPH),
-        help="path to build/callgraph.json (run `make callgraph`)",
-    )
-    ap.add_argument("--annotations", default=str(ANNOTATIONS))
-    ap.add_argument(
-        "--sample", type=int, default=12, help="rows to show per bucket / root list"
-    )
+    ap.add_argument("--sample", type=int, default=12, help="rows of each list")
     args = ap.parse_args(argv)
+    notes, listing = decoder.project(), decoder.load_listing()
+    entries = notes.entries
+    buckets, roots = classify(listing, entries, notes.table("smc_dispatch"))
+    starts = sorted(entries)
 
-    cg_path = Path(args.callgraph)
-    if not cg_path.is_file():
-        print(f"{cg_path} not found — run `make callgraph` first.", file=sys.stderr)
-        return 2
-    cg = json.loads(cg_path.read_text("utf-8"))
-    ann = load_annotations(Path(args.annotations))
-    smc = _smc_targets(Path(args.annotations))
-    return report(cg, ann, smc, sample=args.sample)
+    def region(pc: int) -> str:
+        at = bisect_right(starts, pc)
+        return entries[starts[at - 1]]["name"] if at else "?"
+
+    print(f"unreachable: {len(buckets)} of {len(listing.insns)} instructions")
+    counts = Counter(buckets.values())
+    for bucket in BUCKETS:
+        print(f"  {counts[bucket]:5d}  {bucket}")
+        found = [pc for pc, sort in buckets.items() if sort == bucket]
+        for pc in found[: args.sample]:
+            print(f"         ${pc:04X} in {region(pc)}")
+    print("regions with the most:")
+    for name, n in Counter(map(region, buckets)).most_common(args.sample):
+        print(f"  {n:5d}  {name}")
+    print("roots by the instructions they lead to:")
+    for n, root in roots[: args.sample]:
+        print(f"  {n:5d}  ${root:04X} in {region(root)}")
+    return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

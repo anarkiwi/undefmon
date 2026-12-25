@@ -21,29 +21,22 @@ from jennings_handler.session import Session
 
 from tools.emulator import DRIVE, END_ADDR_EXCL, LOAD_ADDR, session, wait_disk_idle
 from tools.fixtures import ensure_disk
-from tools.re.callgraph import ANNOTATIONS
-from tools.re.emit_defmon_source import extract_annotation_labels, load_annotations
-from tools.re.memory import load_labels, load_segments
+from tools.re.decoder import project
 from tools.sweep import DEFAULT_BIN, DEFAULT_D64, SCREENS, editor_screens
 
 
 def names() -> live.Notes:
     """The curated names, the roles of the code and the data segments, one that another
     starts inside ending there."""
-    annotations = load_annotations(ANNOTATIONS)
-    segments = load_segments()
-    starts = [row["start"] for row in segments[1:]] + [0x10000]
+    notes = project()
     return live.ram_notes(
-        load_labels() | extract_annotation_labels(annotations),
+        notes.names(),
         {
-            address: " ".join(entry["role"].split())
-            for address, entry in annotations.items()
-            if entry.get("role") and LOAD_ADDR <= address < END_ADDR_EXCL
+            address: " ".join(role.split())
+            for address, _, role in notes.prose(("role",))
+            if LOAD_ADDR <= address < END_ADDR_EXCL
         },
-        [
-            (row["start"], min(row["end_excl"], following), "bytes")
-            for row, following in zip(segments, starts)
-        ],
+        [(extent.start, extent.end, extent.kind) for extent in notes.extents()],
     )
 
 

@@ -1,78 +1,61 @@
-"""Unit + smoke tests for tools.re.unreachable_triage bucketing."""
+"""Triage of unreached instructions, over a small program."""
 
-import json
-import unittest
-from pathlib import Path
+import dejennings
+from jennings.acme import assemble
 
-from tools.re import unreachable_triage as U
+from tools.re import unreachable_triage
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-CALLGRAPH = REPO_ROOT / "build" / "callgraph.json"
+START, IO = 0x1000, 0xD400
+CODE = """
+*=$1000
+start    lda referred
+         rts
+referred nop
+         rts
+root     jsr inner
+         rts
+inner    nop
+         rts
+ghost    nop
+         rts
+         !byte $4c, <ghost, >ghost
+"""
 
 
-def _synthetic_cg():
-    """Callgraph with one unreachable node per bucket: $D400 io-band,
-    $3000 data-xref-only, $4000 reachable-referrer (source $2000 is
-    reachable), $5000 transitively-unreachable via $6000, and $6000
-    isolated (the root feeding $5000)."""
-    return {
-        "code_start_count": 7,
-        "reachable_count": 2,
-        "code_in": {
-            "$2000": {"sources": ["$1000"]},
-            "$4000": {"sources": ["$2000 some_label"]},
-            "$5000": {"sources": ["$6000"]},
-        },
-        "fall_through_in": {"$1000": {"source": "$0FFE"}},
-        "apparent_in_from_data": {"$3000": {"sources": ["$7FFF"]}},
-        "unreachable_code_starts": ["$D400", "$3000", "$4000", "$5000", "$6000"],
+def listing_of(code):
+    """The listing of every instruction of ``code`` and the address of each label."""
+    data, symbols = assemble(code, "6510")
+    image = dejennings.load_bytes(data, base=START)
+    image.place(IO, b"\x60")
+    entries = [START, IO, *symbols.values()]
+    return dejennings.descend(image, entries), symbols
+
+
+def test_each_bucket_and_root():
+    """One unreached instruction of each sort; a root counts what it leads to."""
+    listing, at = listing_of(CODE)
+    buckets, roots = unreachable_triage.classify(listing, [START], ())
+    assert {name: buckets.get(at[name]) for name in at} == {
+        "start": None,
+        "referred": "reachable_referrer",
+        "root": "isolated",
+        "inner": "transitively_unreachable",
+        "ghost": "data_xref_only",
     }
+    assert buckets[IO] == "smc_io_band"
+    assert roots[0] == (2, at["root"])
+    assert at["inner"] not in dict(map(reversed, roots))
 
 
-class TestBucketing(unittest.TestCase):
-    def test_each_bucket_assigned(self):
-        res = U.classify(_synthetic_cg(), ann={}, smc=set())
-        b = res["bucket"]
-        self.assertEqual(b[0xD400], "smc_io_band")
-        self.assertEqual(b[0x3000], "data_xref_only")
-        self.assertEqual(b[0x4000], "reachable_referrer")
-        self.assertEqual(b[0x5000], "transitively_unreachable")
-        self.assertEqual(b[0x6000], "isolated")
-
-    def test_root_reclaims_subtree(self):
-        """$6000 is a root feeding $5000, so its subtree is 2; $5000 has
-        an unreachable in-edge so it is not itself a root."""
-        res = U.classify(_synthetic_cg(), ann={}, smc=set())
-        rank = dict((r, size) for size, r in res["root_rank"])
-        self.assertEqual(rank[0x6000], 2)
-        self.assertNotIn(0x5000, rank)
-
-    def test_smc_dispatch_target_wins_over_reachable_referrer(self):
-        """SMC membership classifies a node as smc_io_band even when a
-        reachable instruction references it."""
-        cg = _synthetic_cg()
-        cg["unreachable_code_starts"].append("$8575")
-        cg["code_in"]["$8575"] = {"sources": ["$1000"]}
-        res = U.classify(cg, ann={}, smc={0x8575})
-        self.assertEqual(res["bucket"][0x8575], "smc_io_band")
-
-    def test_label_suffixed_addresses_parse(self):
-        self.assertEqual(U.parse_address("$14EB groove_song_position"), 0x14EB)
-        self.assertEqual(U.parse_address("$0826"), 0x0826)
+def test_a_patched_call_wins_over_its_references():
+    """A catalogued patched transfer is set apart whatever refers to it."""
+    listing, at = listing_of(CODE)
+    patched = [at["referred"]]
+    buckets, _ = unreachable_triage.classify(listing, [START], patched)
+    assert buckets[at["referred"]] == "smc_io_band"
 
 
-class TestRealCallgraphSmoke(unittest.TestCase):
-    def setUp(self):
-        if not CALLGRAPH.is_file():
-            self.skipTest(f"{CALLGRAPH} not present — run `make callgraph` first")
-
-    def test_buckets_partition_unreachable_set(self):
-        """Every unreachable start lands in exactly one known bucket."""
-        cg = json.loads(CALLGRAPH.read_text())
-        res = U.classify(cg, ann={}, smc=set())
-        self.assertEqual(len(res["bucket"]), len(res["unreachable"]))
-        self.assertTrue(all(v in U.BUCKETS for v in res["bucket"].values()))
-
-
-if __name__ == "__main__":
-    unittest.main()
+def test_every_instruction_is_reachable(capsys):
+    """The static image has nothing to triage."""
+    assert unreachable_triage.main([]) == 0
+    assert "unreachable: 0 of " in capsys.readouterr().out

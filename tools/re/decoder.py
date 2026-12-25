@@ -1,26 +1,31 @@
-"""Which bytes of the static image are instructions.
+"""The static image, its annotations and which of its bytes are instructions.
 
-``dejennings`` descends from the curated entry points and the executed addresses
+``dejennings`` descends from the ``[entry]`` names and the executed addresses
 in the sweep's trace; executed code wins over anything decoded across it."""
 
 from __future__ import annotations
 
+import dataclasses
+import functools
 import json
 from collections.abc import Iterable
 from pathlib import Path
 from typing import NamedTuple
 
 import dejennings
-
-from tools.re.dasm6502 import OPS
+from dejennings.project import Project, address
 
 LOAD_ADDR = 0x0800
 END_ADDR_EXCL = 0xE787
-# BRK, RTI, JMP abs, RTS, JMP (ind)
-ENDS_FLOW = frozenset({0x00, 0x40, 0x4C, 0x60, 0x6C})
 RAM_UNDER_IO = range(0xD000, 0xE000)
-# The CPU port value defMON runs with: I/O and RAM, no ROM.
 IO_PORT = 0x35
+
+HERE = Path(__file__).parent
+ROOT = HERE.parents[1]
+ANNOTATIONS = HERE / "annotations.toml"
+TABLES = ("memory", "names", "layout", "checks", "hardware")
+STATIC_BIN = ROOT / "artefacts" / "defmon-static.bin"
+ENTRYPOINTS = ROOT / "trace" / "entrypoints.json"
 
 
 class Image(NamedTuple):
@@ -32,12 +37,32 @@ class Image(NamedTuple):
     consumed: set[int]
 
 
+@functools.cache
+def project() -> Project:
+    """The curated annotations."""
+    return Project.load(ANNOTATIONS, *(HERE / f"{name}.toml" for name in TABLES))
+
+
+@functools.cache
+def names() -> dict[int, str]:
+    """``{address: name}``, those of the hardware over those of the annotations."""
+    known = project().raw["hardware"]
+    return project().names({address(at): name for at, name in known.items()})
+
+
+def load_annotations(path: Path = ANNOTATIONS) -> dict[int, dict]:
+    """``{address: fields}`` of the annotations in one file."""
+    return Project.load(path).entries
+
+
 def load_executed(trace: Path) -> frozenset[int]:
     """The executed addresses in a sweep trace."""
     return frozenset(int(pc, 16) for pc in json.loads(trace.read_text("utf-8"))["pcs"])
 
 
-def decode(mem: bytes, entries: Iterable[int], executed: frozenset[int]) -> Image:
+def disassemble(
+    mem: bytes, entries: Iterable[int], executed: frozenset[int]
+) -> dejennings.Listing:
     """The code of ``mem`` reachable from ``entries`` and ``executed``."""
     starts = {pc for pc in entries if LOAD_ADDR <= pc < END_ADDR_EXCL}
     listing = dejennings.descend(
@@ -48,21 +73,41 @@ def decode(mem: bytes, entries: Iterable[int], executed: frozenset[int]) -> Imag
         resolve=False,
         prune=False,
     )
-    instr_at = {pc: OPS[mem[pc]] for pc in sorted(listing.primary())}
-    consumed = {pc + n for pc, (_, _, size) in instr_at.items() for n in range(1, size)}
-    return Image(mem, instr_at, consumed)
+    return dataclasses.replace(listing, insns=listing.primary(), overlaps={})
 
 
-def straight_line(
-    mem: bytes, instr_at: dict[int, tuple[str, str, int]], start: int, limit: int
-) -> list[int]:
-    """Up to ``limit`` consecutive instructions from ``start``, ending with the
-    first that never falls through."""
-    pcs: list[int] = []
-    pc = start
-    while pc in instr_at and len(pcs) < limit:
-        pcs.append(pc)
-        if mem[pc] in ENDS_FLOW:
-            break
-        pc += instr_at[pc][2]
-    return pcs
+@functools.cache
+def load_listing(
+    static_bin: Path = STATIC_BIN, trace: Path = ENTRYPOINTS
+) -> dejennings.Listing:
+    """The static image disassembled from the curated entry points and ``trace``."""
+    entries = project().table("entry")
+    return disassemble(static_bin.read_bytes(), entries, load_executed(trace))
+
+
+def image_of(listing: dejennings.Listing) -> Image:
+    """The instructions of ``listing``."""
+    code = listing.insns
+    return Image(
+        listing.mem.tobytes(),
+        {pc: code[pc].shape() for pc in sorted(code)},
+        {at for pc, insn in code.items() for at in range(pc + 1, insn.end)},
+    )
+
+
+def load_image(static_bin: Path = STATIC_BIN, trace: Path = ENTRYPOINTS) -> Image:
+    """The instructions of :func:`load_listing`."""
+    return image_of(load_listing(static_bin, trace))
+
+
+def operand_bytes(mem: bytes, pc: int, size: int) -> tuple[int, int]:
+    """The two operand bytes of the ``size``-byte instruction at ``pc``, absent
+    ones as 0."""
+    return mem[pc + 1] if size >= 2 else 0, mem[pc + 2] if size >= 3 else 0
+
+
+def fixed_operand(mode: str, p1: int, p2: int) -> int | None:
+    """The one address an unindexed operand names, else None."""
+    if mode == "abs":
+        return p1 | (p2 << 8)
+    return p1 if mode == "zp" else None

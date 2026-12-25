@@ -24,14 +24,6 @@ def test_emit_reproduces_defmon_asm(tmp_path):
     assert out.read_bytes() == DEFMON_ASM.read_bytes(), "re-run `make`"
 
 
-def test_bytes_only_has_no_instructions(tmp_path, capsys):
-    """The raw dump of the image carries data alone."""
-    out = tmp_path / "bytes.asm"
-    args = ["--bytes-only", "--annotations", "", "--out", str(out)]
-    assert not emit_defmon_source.main(args)
-    assert "instructions = 0 " in capsys.readouterr().out
-
-
 @pytest.mark.skipif(
     not (shutil.which(JAVA) and KICKASS_JAR.is_file()),
     reason="needs java and KICKASS_JAR",
@@ -56,7 +48,6 @@ def test_defmon_asm_assembles_to_the_image(tmp_path):
         (b"\x00\x08", 0, 0),
         (b"\x00\x08", 1, 1),
         (b"\x01\x08", 0, 1),
-        (b"", 0, 1),
     ],
 )
 def test_roundtrip_check(tmp_path, header, change, status):

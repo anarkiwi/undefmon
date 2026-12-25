@@ -355,6 +355,13 @@ callers            = "Sub-arm direct entries: speedadj_bump_up ← speedadj_cbm_
 inputs             = "A = typed-arg (varies per arm); X = aux arg (used by speedadj_preset_loader's preset path)."
 outputs            = "cia2_timer_lo/cia2_timer_hi = new Timer-A reload; sub_frame_count may also be set by speedadj_preset_loader; status line repainted by speedadj_writeback_tail tail."
 notes              = """
+The speedadj_block_header 'speed' label here refers to defMON's UI speed concept
+(the live player rate), distinct from the 'speed' nibble of each
+pattern step (the per-step duration nibble — see project-step-byte-
+semantics memory).
+"""
+evidence           = "tools/re/xref.py --target 0x0D24 → 1 apparent caller ($718F = screen text); tools/re/dasm6502 --start 0x0D22 --len 32 shows $0D23 LDA $1186 spans $0D23-$0D25."
+internal_notes     = """
 NOT a code-start — speedadj_block_header is the middle byte of read v0_freq_lookup_smc at playhead_follows_cursor. Real entry points are speedadj_bump_up/speedadj_bump_down/speedadj_shift_left/speedadj_shift_right/speedadj_subframe_up/speedadj_subframe_down/speedadj_preset_loader, each jmp-targeted directly from the CBM+F-key parser cascade.
 
 Sub-arm map (separate [region] entries below):
@@ -373,9 +380,9 @@ The speedadj_block_header 'speed' label here refers to defMON's UI speed concept
 (the live player rate), distinct from the 'speed' nibble of each
 pattern step (the per-step duration nibble — see project-step-byte-
 semantics memory).
+
+2026-05-16 correction: prior annotation claimed $0D24 was a 'speed/page-set arm' reached from $E541, and labelled the $82xx dispatch as 'CTRL+R/CTRL+S typed-digit'. Both were wrong — there is no $E541 xref to $0D24 (verified via tools/re/xref); the actual disasm at $8282-$82CD dispatches on CPX #$20/#$30 (CBM / CBM+LSHIFT) with CPY #$B1/$B3/$B5/$B7 (F1/F3/F5/F7). Sub-F deep-RE pass 2026-05-16. probe_function_attribution never-hits the 7 sub-arms because cold-boot phases don't type the CBM+F-key chords; kbd_coverage S5 catalog covers them.
 """
-evidence           = "tools/re/xref.py --target 0x0D24 → 1 apparent caller ($718F = screen text); tools/re/dasm6502 --start 0x0D22 --len 32 shows $0D23 LDA $1186 spans $0D23-$0D25."
-internal_notes     = "2026-05-16 correction: prior annotation claimed $0D24 was a 'speed/page-set arm' reached from $E541, and labelled the $82xx dispatch as 'CTRL+R/CTRL+S typed-digit'. Both were wrong — there is no $E541 xref to $0D24 (verified via tools/re/xref); the actual disasm at $8282-$82CD dispatches on CPX #$20/#$30 (CBM / CBM+LSHIFT) with CPY #$B1/$B3/$B5/$B7 (F1/F3/F5/F7). Sub-F deep-RE pass 2026-05-16. probe_function_attribution never-hits the 7 sub-arms because cold-boot phases don't type the CBM+F-key chords; kbd_coverage S5 catalog covers them."
 kbd_probe_excluded = true
 
 [function."$0D79"]
@@ -494,15 +501,13 @@ evidence = "harness/probe_boot_init.py 2026-05-14 (boot_init_plus_runtime, count
 [function."$0C11"]
 name                = "super_cmd_state_save"
 role                = "Super-cmd state save to per-mode slot."
+inline_comments = { "$0C11" = "call ui_mode_to_slot_idx (A=ui_mode → X=slot index $00/UI_MODE_SEQED/UI_MODE_SEQLIST).", "$0C17" = "store supercmd_flag_mask..super_arg_slot_z (6 super-cmd state bytes) into slot tables: super_cmd_save_table+X, super_cmd_save_slot_b+X, super_cmd_save_slot_c+X, super_cmd_save_slot_d+X, super_cmd_save_slot_e+X, super_cmd_save_table_end+X.", "$0C38" = "return." }
 callers             = "mode_transition_wrapper (mode-transition wrapper mode_transition_wrapper — save outgoing mode's state before swap)"
 inputs              = "A = current ui_mode (UI_MODE_SEQED/UI_MODE_SEQLIST/UI_MODE_SIDTAB); supercmd_flag_mask..super_arg_slot_z = current super-cmd state"
 outputs             = "super_cmd_save_table+slot..super_cmd_save_table_anchor+slot = saved 6-byte state for that mode"
 registers_clobbered = "A, X"
 notes               = """
-Sequence:
-  - call ui_mode_to_slot_idx (A=ui_mode → X=slot index $00/UI_MODE_SEQED/UI_MODE_SEQLIST).
-  - store supercmd_flag_mask..super_arg_slot_z (6 super-cmd state bytes) into slot tables:
-      super_cmd_save_table+X, super_cmd_save_slot_b+X, super_cmd_save_slot_c+X,
+super_cmd_save_table+X, super_cmd_save_slot_b+X, super_cmd_save_slot_c+X,
       super_cmd_save_slot_d+X, super_cmd_save_slot_e+X, super_cmd_save_table_end+X.
   - return.
 
@@ -688,8 +693,7 @@ evidence = "grep across defmon.asm"
 [function."$0889"]
 name     = "post_load_startup"
 role     = "first-time editor entry after the decoder_block_helper finishes."
-callers  = "load_decoder_tail_jump JMP (LOAD-decoder tail)."
-notes    = """
+internal_notes = """
 Sequence:
   - X→$72,Y (zero ZP byte).
   - write digit_phase := 0 (digit phase reset).
@@ -701,6 +705,7 @@ Sequence:
 
 Distinct from main_loop entry — this is the FIRST-TIME editor entry from the autoboot/LOAD path. Repeated re-entries (e.g. after disk-menu exit) go through main_loop directly.
 """
+callers  = "load_decoder_tail_jump JMP (LOAD-decoder tail)."
 evidence = "tools/re/xref.py --target 0x0889 → 1 caller; harness/probe_function_attribution.py 2026-05-15 never_hit (cold_boot phase elapses before the probe attaches watchpoints — the JMP $0889 has already fired by then)."
 
 [function."$0826"]
@@ -1152,12 +1157,10 @@ evidence = "tools/re/xref.py --target 0xC109 → 2 callers."
 [function."$CD22"]
 name     = "sid2_main_tick"
 role     = "SID#2 main_tick body — direct mirror of player_play SID#1 main_tick."
+inline_comments = { "$CD22" = "write sid2_voice_record_v2 (latch entry-A into SID#2 frame-state slot).", "$CD25" = "Y←$17 / A←$00 / loop: write sid2_base_default,Y / decrement Y / bpl — clears the 24 SID#2 voice/filter registers (sid2_base_default-save_encoder_jp_chain_walker).", "$CD29" = "write sid2_voice_record_v2 / sid2_silence_latch_acc / sid2_voice_record_v2 (zero the SID#2 filter-cutoff accumulator + voice control slots).", "$CD44" = "call sid2_player_init_body (SID#2 player_init).", "$CD47" = "X←$62 / A←$00 / loop: write sid2_v0_cascade_step_bytes,X / write sid2_v2_cascade_slot_triple,X (clear SID#2 cascade step-counter + row-idx tables). decrement X / →loop when positive." }
 callers  = "sid2_main_tick_entry JMP (the SID#2 main_tick entry — see sid2_main_tick_entry)."
 notes    = """
-Sequence:
-  - write sid2_voice_record_v2 (latch entry-A into SID#2 frame-state slot).
-  - Y←$17 / A←$00 / loop:
-      write sid2_base_default,Y / decrement Y / bpl — clears the 24 SID#2 voice/filter registers (sid2_base_default-save_encoder_jp_chain_walker).
+write sid2_base_default,Y / decrement Y / bpl — clears the 24 SID#2 voice/filter registers (sid2_base_default-save_encoder_jp_chain_walker).
   - write sid2_voice_record_v2 / sid2_silence_latch_acc / sid2_voice_record_v2 (zero the SID#2 filter-cutoff accumulator + voice control slots).
   - call sid2_player_init_body (SID#2 player_init).
   - X←$62 / A←$00 / loop:
@@ -1354,15 +1357,8 @@ evidence = "tools/re/xref.py --target 0xD2F4 → 4 JSR callers; 5-instruction bo
 [function."$D2FA"]
 name     = "save_encoder_byte_counter_acc"
 role     = "Save-encoder 16-bit byte-counter accumulator."
-notes    = """
-Sequence:
-  - clear-carry / A += pat_num_occupancy_table / write pat_num_occupancy_table.
-  - →save_encoder_byte_counter_acc when no-carry.
-  - increment pat_num_occupancy_table.
-  - return.
-
-Adds A (a sub-byte length) to the 16-bit counter at pat_num_occupancy_table. Used by the save-encoder size-tracking path before the save_encoder_bytes_remaining_check size-class dispatch. Called by 2 sites at load_decoder_setup_chain (mask-and result) and load_decoder_setup_chain (literal $02 increment). pat_num_occupancy_table is read by save_encoder_bytes_remaining_check to dispatch on escape-group size.
-"""
+inline_comments = { "$D2FA" = "clear-carry / A += pat_num_occupancy_table / write pat_num_occupancy_table.", "$D301" = "→save_encoder_byte_counter_acc when no-carry.", "$D303" = "increment pat_num_occupancy_table.", "$D306" = "return." }
+notes    = "Adds A (a sub-byte length) to the 16-bit counter at pat_num_occupancy_table. Used by the save-encoder size-tracking path before the save_encoder_bytes_remaining_check size-class dispatch. Called by 2 sites at load_decoder_setup_chain (mask-and result) and load_decoder_setup_chain (literal $02 increment). pat_num_occupancy_table is read by save_encoder_bytes_remaining_check to dispatch on escape-group size."
 evidence = "tools/re/xref.py --target 0xD2FA → 2 JSR callers; raw bytes `18 6D 07 D3 / 8D 07 D3 / 90 03 / EE 08 D3 / 60`."
 
 [function."$D4F6"]
@@ -1822,18 +1818,11 @@ notes = "Entered when v0_sc1_counter underflows. Reads the current row's hi byte
 [function."$7899"]
 name     = "save_name_input_state_init"
 role     = "initialises the SAVE-name-entry self-mod slots."
+inline_comments = { "$7899" = "write save_name_input_state (caller-supplied entry char).", "$789C" = "A ← $00 / write save_name_input_state (slot index = 0).", "$78A1" = "A ← $18 / write save_name_input_state (max name length = 24).", "$78A6" = "X → save_name_input_state (target screen-RAM column)." }
 callers  = "save_overwrite_body JSR (the SAVE prompt entry inside disk_menu_return_handler save-tune chain)."
 inputs   = "A = initial display char (e.g. cursor glyph); X = screen-RAM column offset for the name's first char."
 outputs  = "save_name_input_state = SAVE-name input state slots."
-notes    = """
-Sequence:
-  - write save_name_input_state (caller-supplied entry char).
-  - A ← $00 / write save_name_input_state (slot index = 0).
-  - A ← $18 / write save_name_input_state (max name length = 24).
-  - X → save_name_input_state (target screen-RAM column).
-
-Sets up the per-keypress accumulator state for the SAVE filename prompt before its input loop body runs.
-"""
+notes    = "Sets up the per-keypress accumulator state for the SAVE filename prompt before its input loop body runs."
 evidence = "tools/re/xref.py --target 0x7899 → 1 caller."
 
 [function."$78CE"]
@@ -2055,18 +2044,8 @@ evidence = "tools/re/dasm6502 --start 0x86DB --len 28."
 [function."$878B"]
 name           = "super_cmd_z_arm"
 role           = "Super-cmd typed-digit arm reached when super_cmd_flags == SUPERCMD_Z (set by the super_cmd_dispatch prefix arm on compare =$1A, which is the Z key per kbd_scancode_lut)."
+inline_comments = { "$878B" = "compare = $01 / →next-arm when nonzero (super_cmd_z_arm).", "$878F" = "write super_arg_slot_z.", "$8792" = "A←$1A / call super_arg_buffer_init (dispatch #$1A).", "$8797" = "A←$01 / call print_char_to_statusline.", "$879C" = "A←$0C / call print_char_to_statusline (×2).", "$87A8" = "A←SUPERCMD_Z / write super_cmd_flags / call super_flag_or.", "$87AE" = "A←$01 / call border_set_a (set border colour white).", "$87B3" = "jump super_cmd_terminate (terminate)." }
 callers        = "super_cmd_dispatch JMP (from super_cmd_dispatch cascade; CPX #$08 BEQ at super_cmd_dispatch)."
-notes          = """
-Sequence:
-  - compare = $01 / →next-arm when nonzero (super_cmd_z_arm).
-  - write super_arg_slot_z.
-  - A←$1A / call super_arg_buffer_init (dispatch #$1A).
-  - A←$01 / call print_char_to_statusline.
-  - A←$0C / call print_char_to_statusline (×2).
-  - A←SUPERCMD_Z / write super_cmd_flags / call super_flag_or.
-  - A←$01 / call border_set_a (set border colour white).
-  - jump super_cmd_terminate (terminate).
-"""
 evidence       = "tools/re/xref.py --target 0x878B → 1 caller; /tmp/kbd-coverage/S8.json shows ctrl-Z-XX chords firing $878B; $0F90[11]=$1A in artefacts/defmon-static.bin."
 internal_notes = "2026-05-16 sub-F deep-RE corrected the trigger key. defMON's $0F90 LUT decodes Z key to $1A (NOT $11), and $1A matches the $8681 CMP — so what the wiki calls 'CTRL+Z super-cmd' is actually $8681 + $878B, NOT $8677 + $8751 (the latter is CTRL+Q). The internal $71C6 'G-slot' label and #$1A dispatch tag are byte-value names, not user-key letters."
 
@@ -2160,20 +2139,10 @@ notes   = "Self-mods auto_advance_writer_smc_lo := #$80 / auto_advance_writer_sm
 [function."$B261"]
 name           = "seqED_step_cursor_increment"
 role           = "seqED step-cursor increment."
+inline_comments = { "$B261" = "read page_offset (cursor x_offset within step).", "$B264" = "Y ← page_pair_counter (page index).", "$B267" = "clear-carry / A += step_cursor (step stride from caller).", "$B26B" = "compare = $20 → →skip when no-carry.", "$B26F" = "increment Y (wrap to next page) / compare Y = page_offset (page limit) / →skip when zero-inc.", "$B275" = "increment editor_col_delta (arranger row counter — only increment when we did not wrap at the page boundary).", "$B278" = "A ← Y / write page_offset / return." }
 inputs         = "page_offset/page_pair_counter/step_cursor = current cursor state; page_offset = page boundary."
 outputs = "page_offset advanced; editor_col_delta INCed unless we just crossed a page boundary."
-notes   = """
-Sequence:
-  - read page_offset (cursor x_offset within step).
-  - Y ← page_pair_counter (page index).
-  - clear-carry / A += step_cursor (step stride from caller).
-  - compare = $20 → →skip when no-carry.
-  - increment Y (wrap to next page) / compare Y = page_offset (page limit) / →skip when zero-inc.
-  - increment editor_col_delta (arranger row counter — only increment when we did not wrap at the page boundary).
-  - A ← Y / write page_offset / return.
-
-Walks one step forward in the seqED visible window.
-"""
+notes   = "Walks one step forward in the seqED visible window."
 internal_notes = "Earlier prose claimed 10 caller sites but 1 of the 10 candidate JSR-$B261 byte-occurrences ($E0F2) sits inside orphan $E0BB that is unreachable from any static path — no JSR targets it, the address is never constructed at runtime, and no JMP-abs sled carries it. The graph's 9 live callers are authoritative."
 
 [function."$B2C3"]
@@ -2583,16 +2552,8 @@ notes = "A+=super_arg to cell value; →keep when no-carry / else clamp to $FF; 
 [function."$E1D4"]
 name     = "seqLIST_step_auto_advance"
 role     = "seqLIST step auto-advance — mirror of seqED_auto_advance for the seqLIST mode."
+inline_comments = { "$E1D4" = "call seqED_step_cursor_increment (step-cursor increment — shared with seqED).", "$E1D7" = "compare seqlist_scroll (compare new cursor to seqLIST column-cursor).", "$E1DA" = "→seqLIST_step_auto_advance when carry (already past, skip).", "$E1DC" = "write seqlist_scroll (commit new cursor).", "$E1DF" = "increment editor_col_delta (arranger row counter).", "$E1E2" = "return." }
 callers  = "5 callers: playhead_follows_cursor JSR (super-cmd speed-adjust block in speedadj_block_header), seqED_sidcall_arm / seqED_cursor_wrap / post_write_paint_tail JSR (seqLIST CTRL/CBM/SHIFT arms), seqED_super_set JMP (the CBM+SHIFT octave arm's fall-through)."
-notes    = """
-Sequence:
-  - call seqED_step_cursor_increment (step-cursor increment — shared with seqED).
-  - compare seqlist_scroll (compare new cursor to seqLIST column-cursor).
-  - →seqLIST_step_auto_advance when carry (already past, skip).
-  - write seqlist_scroll (commit new cursor).
-  - increment editor_col_delta (arranger row counter).
-  - return.
-"""
 evidence = "tools/re/xref.py --target 0xE1D4 → 5 callers; mirror of seqED $B20D."
 
 [function."$E304"]
@@ -2614,13 +2575,8 @@ Inverse of the LOAD-side secondary_pat_base_init/secondary_song_position_transfo
 [function."$CEB2"]
 name  = "decoder_load_setup"
 role  = "patches the decoder's end-of-stream bound from KERNAL_LOAD_END_LO/KERNAL_LOAD_END_HI (KERNAL LOAD's end-of-program pointer)."
-notes = """
-Sequence:
-  - read $AE / set-carry / A -= $03 / write decoder_byte_count / write $FD.
-  - read $AF / A -= $00 / write decoder_byte_count.
-
-Sets $02/$03 src start to ($AE-3, $AF) so decoder_block_helper walks backward from there. Called immediately after KERNAL LOAD completes, before JMP decoder_block_helper to run the decoder. The SBC #$03 backs the pointer up by 3 bytes so the first read at offset +0/+1/+2 examines the last 3 bytes of the loaded body.
-"""
+inline_comments = { "$CEB2" = "read $AE / set-carry / A -= $03 / write decoder_byte_count / write $FD.", "$CEBC" = "read $AF / A -= $00 / write decoder_byte_count." }
+notes = "Sets $02/$03 src start to ($AE-3, $AF) so decoder_block_helper walks backward from there. Called immediately after KERNAL LOAD completes, before JMP decoder_block_helper to run the decoder. The SBC #$03 backs the pointer up by 3 bytes so the first read at offset +0/+1/+2 examines the last 3 bytes of the loaded body."
 
 [function."$CF2A"]
 name  = "save_prep_markers"
@@ -2665,8 +2621,20 @@ evidence = "Same probe run."
 [function."$E50A"]
 name     = "selfmod_smc_entry_e50a"
 role     = "Self-modified-code entry."
-notes    = """
+internal_notes = """
 pattern_bank_lookup_helper (`write selfmod_smc_entry_e50a`) writes into the second byte of the X←immediate at pattern_bank_lookup_helper-selfmod_smc_entry_e50a before flow lands here, so the runtime instruction differs from the static image (which would decode as `LDX #$FF`). At runtime, dispatch lands inside that instruction after self-mod. Treat as a self-modifying jump-table or counter slot.
+
+Body at selfmod_smc_entry_e50a onward:
+  - LDA pat_base_lo,X / STA selfmod_smc_entry_e50a.
+  - LDA pat_base_hi,X / STA selfmod_smc_entry_e50a.
+  - LDY #$7F.
+  - copy loop:
+      LDA VEC_IRQ_HI,Y / STA ($FD),Y / DEY / CPY #$FF / BNE.
+
+i.e. copies 128 bytes (a full pattern bank slot) from a self-modified source addr to ($FD).
+"""
+notes    = """
+At runtime, dispatch lands inside that instruction after self-mod. Treat as a self-modifying jump-table or counter slot.
 
 Body at selfmod_smc_entry_e50a onward:
   - LDA pat_base_lo,X / STA selfmod_smc_entry_e50a.
@@ -2941,7 +2909,7 @@ role  = "Scratch byte: the gate bits and bit 7 writer_duration_inc and writer_du
 [region."$B595"]
 name  = "writer_duration_pad"
 role  = "Unused return opcode after writer_duration_dec."
-notes = "No branch or call reaches it; writer_duration_dec ends on the return just before."
+internal_notes = "No branch or call reaches it; writer_duration_dec ends on the return just before."
 
 [function."$B550"]
 name     = "writer_duration_inc"
@@ -3022,15 +2990,12 @@ evidence = "tools/re/xref.py --target 0x83B6 → 18 callers."
 [function."$83F9"]
 name     = "statusline_scroll_left"
 role     = "shift the status-line buffer sid_chip_view..statusline_buffer_end down to statusline_buffer..sid_chip_view (left by 1 char) to make room for a new char appended at the right edge."
+inline_comments = { "$83F9" = "push A / A←X / push A.", "$83FC" = "X ← $00.", "$83FE" = "Shift loop: read sid_chip_view,X / write statusline_buffer,X / increment X / compare X = $0D / bne.", "$8409" = "A ← $20 / write statusline_buffer_end.", "$840E" = "pop A / X←A / pop A / return." }
 callers  = "statusline_print_char (inside print_char_to_statusline) — called when statusline_color_mirror ≠ 0 and the buffer is full."
 inputs   = "statusline_buffer-statusline_buffer_end = 14-byte status-line buffer."
 outputs  = "statusline_buffer-sid_chip_view shifted left by 1; statusline_buffer_end := $20 (space, right-edge fill)."
 notes    = """
-Sequence:
-  - push A / A←X / push A.
-  - X ← $00.
-  - Shift loop:
-      read sid_chip_view,X / write statusline_buffer,X / increment X / compare X = $0D / bne.
+read sid_chip_view,X / write statusline_buffer,X / increment X / compare X = $0D / bne.
   - A ← $20 / write statusline_buffer_end.
   - pop A / X←A / pop A / return.
 
@@ -3183,17 +3148,11 @@ evidence = "tools/re/xref.py --target 0x85D5 → 1 caller."
 [function."$8368"]
 name     = "super_cmd_arg_prompt"
 role     = "print the typed-digit arg-input prompt to the status line for the super-command staged at super_cmd_staged."
+inline_comments = { "$8368" = "call statusline_clear (clear status buffer).", "$836B" = "A←$0C / X←$55 / Y←$83 → call print_zstring (print zstring at super_cmd_arg_prompt_template, the prompt template).", "$8374" = "X←super_cmd_staged / jump print_byte_as_hex (append current super-command hex code as 2 digits)." }
 callers  = "global_pre_dispatch_barekey_trampoline (the ';' super-command entry: CMP #$2E / BNE / INC super_cmd_staged / JMP super_cmd_arg_prompt)."
 inputs   = "super_cmd_staged = staged super-command opcode byte."
 outputs  = "Status line cleared and reprinted with the super-command prompt + opcode digits."
-notes    = """
-Sequence:
-  - call statusline_clear (clear status buffer).
-  - A←$0C / X←$55 / Y←$83 → call print_zstring (print zstring at super_cmd_arg_prompt_template, the prompt template).
-  - X←super_cmd_staged / jump print_byte_as_hex (append current super-command hex code as 2 digits).
-
-The zstring template at super_cmd_arg_prompt_template is 18 screen-code bytes ('56789' / hex digits / '0123456') — visually a placeholder showing the user which keys to type next. Fall-through to super_cmd_arg_prompt handles per-opcode CMP cascades.
-"""
+notes    = "The zstring template at super_cmd_arg_prompt_template is 18 screen-code bytes ('56789' / hex digits / '0123456') — visually a placeholder showing the user which keys to type next. Fall-through to super_cmd_arg_prompt handles per-opcode CMP cascades."
 evidence = "probe_function_attribution super_command_only; tools/re/xref.py --target 0x8368 → 1 caller; tools/re/dasm6502 --start 0x8368."
 
 [function."$8480"]
@@ -3308,14 +3267,8 @@ notes = "X←$01 / read kbd_modifiers / compare =KBD_MOD_CBM / beq +2 / X←$02 
 [function."$B5A1"]
 name  = "writer_seqED_pat_base_resolve"
 role  = "seqED writer pat_base resolver."
-notes = """
-Sequence:
-  - read $02 / set-carry / A -= cursor_state_cluster / A &= $7F / write $FD.
-  - A ← $72 / write $FE.
-  - return.
-
-Subtracts the cursor x-offset from the staged pattern_num, masks bit 7, and writes ($FD/$FE) = pattern base (in the cursor-cluster scratch). Called by all downstream copy routines in this band (writer_seqED_pattern_to_screen, writer_seqED_screen_to_pattern, writer_seqED_pattern_copy_v3, writer_seqED_flag_byte_merge).
-"""
+inline_comments = { "$B5A1" = "read $02 / set-carry / A -= cursor_state_cluster / A &= $7F / write $FD.", "$B5AB" = "A ← $72 / write $FE.", "$B5AF" = "return." }
+notes = "Subtracts the cursor x-offset from the staged pattern_num, masks bit 7, and writes ($FD/$FE) = pattern base (in the cursor-cluster scratch). Called by all downstream copy routines in this band (writer_seqED_pattern_to_screen, writer_seqED_screen_to_pattern, writer_seqED_pattern_copy_v3, writer_seqED_flag_byte_merge)."
 
 [function."$B5B0"]
 name  = "writer_seqED_kbd_xy_preload"
@@ -3477,16 +3430,8 @@ evidence = "tools/re/xref.py --target 0x0B33 → 1 caller; harness/probe_functio
 [region."$0B50"]
 name     = "nmi_post_player_tail"
 role     = "Post-player tail inside nmi_irq_entry."
-notes    = """
-Sequence:
-  - read ui_mode_range_bound → write VIC_BORDER (restore border).
-  - read sub_frame_phase / A+=SUB_FRAME_1X (advance arranger ratchet) / compare sub_frame_count → write sub_frame_phase (wrap to 0 at target).
-  - read current_arranger_row / compare =$FF → →nmi_post_player_tail when zero.
-  - X←v0_row_timer / →skip when positive.
-  - write nmi_post_player_tail / call iec_clk_pulse (IEC encode emit).
-
-Reached from nmi_irq_entry jump and nmi_subframe_call_site beq.
-"""
+inline_comments = { "$0B50" = "read ui_mode_range_bound → write VIC_BORDER (restore border).", "$0B56" = "read sub_frame_phase / A+=SUB_FRAME_1X (advance arranger ratchet) / compare sub_frame_count → write sub_frame_phase (wrap to 0 at target).", "$0B61" = "read current_arranger_row / compare =$FF → →nmi_post_player_tail when zero.", "$0B6D" = "X←v0_row_timer / →skip when positive.", "$0B72" = "write nmi_post_player_tail / call iec_clk_pulse (IEC encode emit)." }
+notes    = "Reached from nmi_irq_entry jump and nmi_subframe_call_site beq."
 evidence = "tools/re/xref.py --target 0x0B50 → 3 callers; harness/probe_function_attribution.py 2026-05-15 (playthrough_only, 6,479 hits)."
 
 [region."$0ADD"]
@@ -3500,7 +3445,8 @@ role  = "Continuation of the nmi_sid2_silence_branch post-NMI branch — fall-th
 [region."$0AF7"]
 name = "playback_state"
 role = "player-tick enable flag at nmi_irq_entry; also the immediate-operand byte of the load-imm one byte earlier (self-modifying-gate trick)."
-notes = "Patched by stop_playback and the play_from_* entries. Since the same byte serves both as the immediate-mode operand and as the read-back state, simply writing here is what stops or starts the player IRQ body."
+internal_notes = "Patched by stop_playback and the play_from_* entries. Since the same byte serves both as the immediate-mode operand and as the read-back state, simply writing here is what stops or starts the player IRQ body."
+notes = "Since the same byte serves both as the immediate-mode operand and as the read-back state, simply writing here is what stops or starts the player IRQ body."
 
 [region."$0AF7".values]
 "$00" = "playback off (BEQ short-circuits to nmi exit)"
@@ -3525,7 +3471,7 @@ evidence = "harness/probe_boot_init.py 2026-05-14 (count=1)."
 [region."$0C04"]
 name     = "stale_trampoline_c04"
 role     = "Stale 1-byte trampoline `.byte $FB / asl A / jump mode_transition_wrapper_tail`."
-notes    = "Inside a dead branch of the super-cmd parser; the valid entry into the mode-transition tail is mode_transition_wrapper_tail directly."
+internal_notes = "Inside a dead branch of the super-cmd parser; the valid entry into the mode-transition tail is mode_transition_wrapper_tail directly."
 evidence = "tools/re/xref.py --target 0x0C04 → 1 caller; harness/probe_function_attribution.py 2026-05-15 never_hit."
 
 [region."$0C0F"]
@@ -3536,7 +3482,8 @@ evidence = "tools/re/xref.py --target 0x0C0F → 1 apparent caller (screen data)
 [region."$0C10"]
 name     = "super_cmd_save_body"
 role     = "super-cmd state-save body (mid-body label inside mode_transition_wrapper_tail's chain)."
-notes    = "write $20 then a write super_cmd_save_table+,X cascade copying supercmd_flag_mask..super_arg_slot_z super-cmd-state slots to the per-mode save table at super_cmd_save_table-super_cmd_save_table_end, indexed by X (the slot index pre-loaded by super_cmd_state_save). Reached only by fall-through from super_cmd_save_preamble. Not a separate function — see mode_transition_wrapper_tail / super_cmd_state_save."
+internal_notes = "write $20 then a write super_cmd_save_table+,X cascade copying supercmd_flag_mask..super_arg_slot_z super-cmd-state slots to the per-mode save table at super_cmd_save_table-super_cmd_save_table_end, indexed by X (the slot index pre-loaded by super_cmd_state_save). Reached only by fall-through from super_cmd_save_preamble. Not a separate function — see mode_transition_wrapper_tail / super_cmd_state_save."
+notes    = "Reached only by fall-through from super_cmd_save_preamble."
 evidence = "tools/re/xref.py --target 0x0C10 → 0 direct callers (fall-through only)."
 
 [region."$0D3C"]
@@ -3562,13 +3509,15 @@ notes = "shift cia2_timer_hi right / rotate cia2_timer_lo right; compare cia2_ti
 [region."$0DA4"]
 name               = "speedadj_preset_timer_lo_lut"
 role               = "Speed-preset Timer-A lo-byte table (4 entries, speedadj_preset_timer_lo_lut)."
-notes              = "Read by speedadj_preset_loader read speedadj_preset_timer_lo_lut,Y to set cia2_timer_lo. Values: $C7, $63, $31, $98 = lo bytes of presets 0..3."
+internal_notes = "Read by speedadj_preset_loader read speedadj_preset_timer_lo_lut,Y to set cia2_timer_lo. Values: $C7, $63, $31, $98 = lo bytes of presets 0..3."
+notes              = "Values: $C7, $63, $31, $98 = lo bytes of presets 0..3."
 kbd_probe_excluded = true
 
 [region."$0DA8"]
 name               = "speedadj_preset_timer_hi_lut"
 role               = "Speed-preset Timer-A hi-byte table (4 entries, speedadj_preset_timer_hi_lut)."
-notes              = "Read by speedadj_preset_loader read speedadj_preset_timer_hi_lut,Y to set cia2_timer_hi. Values: $4C, $26, $13, $09. Combined with speedadj_preset_timer_lo_lut lo: preset 0 = 50 Hz PAL VBL, preset 1 = 100 Hz, preset 2 = 200 Hz, preset 3 = ×8 sub-frame (50 Hz main, 400 Hz sub)."
+internal_notes = "Read by speedadj_preset_loader read speedadj_preset_timer_hi_lut,Y to set cia2_timer_hi. Values: $4C, $26, $13, $09. Combined with speedadj_preset_timer_lo_lut lo: preset 0 = 50 Hz PAL VBL, preset 1 = 100 Hz, preset 2 = 200 Hz, preset 3 = ×8 sub-frame (50 Hz main, 400 Hz sub)."
+notes              = "Values: $4C, $26, $13, $09. Combined with speedadj_preset_timer_lo_lut lo: preset 0 = 50 Hz PAL VBL, preset 1 = 100 Hz, preset 2 = 200 Hz, preset 3 = ×8 sub-frame (50 Hz main, 400 Hz sub)."
 kbd_probe_excluded = true
 
 [region."$0DA2"]
@@ -3600,7 +3549,7 @@ evidence = "tools/re/xref.py --target 0x0E23 → 1 caller ($0E1E JMP)."
 [region."$0E09"]
 name     = "paint_selection_cell_preamble"
 role     = "1-byte `.byte $13` preamble before paint_ui_selection_cell."
-notes    = "The valid entry is paint_ui_selection_cell directly."
+internal_notes = "The valid entry is paint_ui_selection_cell directly."
 evidence = "tools/re/xref.py --target 0x0E09 → 1 apparent caller (screen-text data); harness/probe_function_attribution.py 2026-05-15 never_hit."
 
 [region."$0C42"]
@@ -3627,7 +3576,7 @@ kbd_probe_excluded = true
 [region."$08F0"]
 name     = "editor_frame_mode2_arm"
 role     = "Mode-2 post-dispatch arm inside editor_frame_barrier."
-notes    = """
+internal_notes = """
 Sequence:
   - push flags (preserve C from main_loop_postscan kbd_decoded_key compare).
   - call playhead_follows_cursor (playhead-follows-cursor when playback running).
@@ -3652,7 +3601,7 @@ evidence = "tools/re/xref.py --target 0x0913 → 2 apparent callers (both screen
 [region."$0917"]
 name     = "editor_frame_jmp_padding"
 role     = "1-byte fall-through site inside the jump main_loop_zero_counters at editor_frame_jmp_padding."
-notes    = "The surrounding editor_frame_jmp_padding bytes form the jump main_loop_zero_counters that closes the editor_frame_supercmd_check fall-through path."
+internal_notes = "The surrounding editor_frame_jmp_padding bytes form the jump main_loop_zero_counters that closes the editor_frame_supercmd_check fall-through path."
 evidence = "tools/re/xref.py --target 0x0917 → 1 apparent caller (screen-text data); harness/probe_function_attribution.py 2026-05-15 never_hit."
 
 [region."$02"]
@@ -3663,12 +3612,13 @@ notes = "Decoder source pointer (ZP $02/$03). Walks the file body at sidtab_row_
 [region."$FD"]
 name  = "zp_decoder_dst"
 role  = "Decoder destination pointer (ZP $FD/$FE)."
-notes = "Decoder destination pointer (ZP $FD/$FE). Aimed at the LIVE form (pat_base, arrangers, pattern bank) during decode; emit-byte writers decoder_emit_byte_inc / decoder_emit_byte_dec write through it."
+internal_notes = "Decoder destination pointer (ZP $FD/$FE). Aimed at the LIVE form (pat_base, arrangers, pattern bank) during decode; emit-byte writers decoder_emit_byte_inc / decoder_emit_byte_dec write through it."
+notes = "Decoder destination pointer (ZP $FD/$FE)."
 
 [region."$D60B"]
 name  = "decoder_byte_count"
 role  = "Decoder running byte count (16-bit at decoder_byte_count)."
-notes = "Incremented by decoder_emit_byte_inc each time a byte is emitted via the ascending writer path."
+internal_notes = "Incremented by decoder_emit_byte_inc each time a byte is emitted via the ascending writer path."
 
 [region."$CEE1"]
 name  = "load_decoder_block_call_site"
@@ -3700,13 +3650,13 @@ notes = "Fall-through-only landing for the inner-loop CHRIN/CHROUT body. Not a s
 [region."$80C1"]
 name               = "disk_status_alt_cleanup_trampoline"
 role               = "1-byte jump disk_status_cleanup_tail trampoline (alternate cleanup path) at the dead-code tail of disk_status_read."
-notes              = "Reached only by the orphan border_flash_panic infinite-inc-VIC_BORDER panic block fall-through (a dead path — the panic block infinite-loops before reaching here). Not a separate function — see disk_status_read."
+internal_notes = "Reached only by the orphan border_flash_panic infinite-inc-VIC_BORDER panic block fall-through (a dead path — the panic block infinite-loops before reaching here). Not a separate function — see disk_status_read."
 kbd_probe_excluded = true
 
 [region."$7167"]
 name     = "ui_mode"
 role     = "main-loop dispatch byte read at mode_dispatch."
-notes    = "Boot default $01 = UI_MODE_SEQED — defMON powers on in the sequence editor. mode_dispatch reads this byte each main-loop pass to pick the active editor handler."
+internal_notes = "Boot default $01 = UI_MODE_SEQED — defMON powers on in the sequence editor. mode_dispatch reads this byte each main-loop pass to pick the active editor handler."
 evidence = "harness/defmon.py: current_mode() reads here; harness/probe_handlers.py exercises each dispatcher."
 
 [region."$7167".values]
@@ -3724,7 +3674,7 @@ evidence = "harness/defmon.py: current_mode() reads here; harness/probe_handlers
 [region."$7168"]
 name = "ui_mode_prev"
 role = "saved when entering sidTAB (sidTAB_handler) for restore on LEFTARROW exit."
-notes = "Boot default UI_MODE_SEQED mirrors the ui_mode power-on value. sidTAB_handler copies ui_mode here on entry and restores it on the LEFTARROW exit."
+internal_notes = "Boot default UI_MODE_SEQED mirrors the ui_mode power-on value. sidTAB_handler copies ui_mode here on entry and restores it on the LEFTARROW exit."
 
 [region."$7171"]
 name     = "sid_chip_view"
@@ -3770,8 +3720,9 @@ notes = "Boot default $D5; with sid2_base_lo = $00 it selects the default SID#2 
 [region."$715A"]
 name     = "cia2_timer_lo"
 role     = "low byte of CIA2 Timer A interval."
+internal_notes = "defMON's irq_banking_setup IRQ install does `read cia2_timer_lo; write CIA2_TA_LO`. Combined with cia2_timer_hi as a 16-bit count; effective player main-tick rate = (cia2_timer_lo | cia2_timer_hi<<8) × sub_frame_count cycles. Per-tune. Saved in the tune's runtime-state region (runtime_state_page-super_cmd_staged), which lives in the LOAD-decoded snapshot."
 values   = "Per-tune. Example: $F9 (single-tick layout); $98 (8-sub-frame layout, 2456 cycles per NMI)."
-notes    = "defMON's irq_banking_setup IRQ install does `read cia2_timer_lo; write CIA2_TA_LO`. Combined with cia2_timer_hi as a 16-bit count; effective player main-tick rate = (cia2_timer_lo | cia2_timer_hi<<8) × sub_frame_count cycles. Per-tune. Saved in the tune's runtime-state region (runtime_state_page-super_cmd_staged), which lives in the LOAD-decoded snapshot."
+notes    = "Combined with cia2_timer_hi as a 16-bit count; effective player main-tick rate = (cia2_timer_lo | cia2_timer_hi<<8) × sub_frame_count cycles. Per-tune. Saved in the tune's runtime-state region (runtime_state_page-super_cmd_staged), which lives in the LOAD-decoded snapshot."
 evidence = "harness/probe_player_init_state.py 2026-05-14; defmon.asm $0A98 LDA $715A."
 
 [region."$715B"]
@@ -3783,9 +3734,13 @@ evidence = "defmon.asm $0A9E LDA $715B."
 [region."$715C"]
 name           = "sub_frame_count"
 role           = "number of NMIs per main player tick."
-notes          = "defMON's nmi_post_player_tail post-player tail increments sub_frame_phase mod sub_frame_count; when sub_frame_phase == 0 the NEXT NMI is a main tick (player_play), otherwise a sub-frame (player_sound_update). Effective main-tick cycle interval = (cia2_timer_lo | cia2_timer_hi<<8) × sub_frame_count. Per-tune."
+notes          = "Effective main-tick cycle interval = (cia2_timer_lo | cia2_timer_hi<<8) × sub_frame_count. Per-tune."
 evidence       = "harness/probe_pattern_advance.py 2026-05-14; defmon.asm $0B53-$0B63."
-internal_notes = "preframr.defmon_player reads this as `self.sub_frame_count` and runs `sub_frame_count - 1` extra cascade ticks per `play_frame()` to model defMON's sub-frame cascade ticks. Empirically the actual effective cascade decrement rate on AUTOMATAS is only ~2/main-frame (not 8) — some gating in $1006's JMP $12DF cascade tail not yet statically located."
+internal_notes = """
+defMON's nmi_post_player_tail post-player tail increments sub_frame_phase mod sub_frame_count; when sub_frame_phase == 0 the NEXT NMI is a main tick (player_play), otherwise a sub-frame (player_sound_update). Effective main-tick cycle interval = (cia2_timer_lo | cia2_timer_hi<<8) × sub_frame_count. Per-tune.
+
+preframr.defmon_player reads this as `self.sub_frame_count` and runs `sub_frame_count - 1` extra cascade ticks per `play_frame()` to model defMON's sub-frame cascade ticks. Empirically the actual effective cascade decrement rate on AUTOMATAS is only ~2/main-frame (not 8) — some gating in $1006's JMP $12DF cascade tail not yet statically located.
+"""
 
 [region."$715C".values]
 "$01" = "1 NMI per main tick (no sub-frame)"
@@ -3802,7 +3757,7 @@ internal_notes = "preframr.defmon_player reads this as `self.sub_frame_count` an
 [region."$1800"]
 name  = "pitch_lut_band_alt_base"
 role  = "Pitch lookup table base (sidtab_row_lo-sidtab_decoder_buffer_end, 512 bytes)."
-notes = """
+internal_notes = """
 +$0F stride per entry.
 
 NOT the saved-file body. Post-LOAD this range is regenerated by the
@@ -3810,6 +3765,11 @@ decoder (via the pitch_lut_generator_inner_loop inner loop), overwriting the fil
 bytes that KERNAL LOAD just deposited here. The actual saved-file
 bytes live at sidtab_row_lo+ only momentarily — between kernal_load_call_site and main_loop they
 are consumed by the decoder and replaced by the LUT.
+"""
+notes = """
++$0F stride per entry.
+
+NOT the saved-file body.
 """
 
 [region."$1A00"]
@@ -3825,7 +3785,8 @@ notes = "High bytes repeat in pairs (one page holds two patterns) and increment 
 [region."$1AFF"]
 name  = "pat_base_hi_end"
 role  = "Last byte of pat_base_hi."
-notes = "Boundary marker — arranger_v0_sid1 begins the V0 arranger. Whole pat_base_lo..pat_base_hi_end region is reconstructed by defMON's secondary_pat_base_init post-LOAD pass, so DefmonSong.to_bytes() zeros it before decoder_block_helper encode."
+internal_notes = "Boundary marker — arranger_v0_sid1 begins the V0 arranger. Whole pat_base_lo..pat_base_hi_end region is reconstructed by defMON's secondary_pat_base_init post-LOAD pass, so DefmonSong.to_bytes() zeros it before decoder_block_helper encode."
+notes = "Boundary marker — arranger_v0_sid1 begins the V0 arranger."
 
 [region."$1804"]
 name  = "sidtab_jp_slot_1804"
@@ -3845,8 +3806,12 @@ notes = "The bytes advance by $0F per entry — sidTAB row-pointer low bytes on 
 [region."$1B00"]
 name           = "arranger_v0_sid1"
 role           = "song-position → V0 pattern_num (256 entries)."
-notes          = "When V0 entry has bit 7 set (typically $FF), it's a JUMP COMMAND, NOT a pattern reference: the jump target row is read from V1's arranger at the same song-position (arranger_v1_sid1,Y), and the repeat count is read from V2's (arranger_v2_sid1,Y). Behaviour at arranger_advance_song: V2 == 0 → unconditional immediate jump to V1[Y]; V2 != 0 → arm groove timer (groove_compare_slot := Y, groove_repeat_counter := V2) and jump to V1[Y] this frame; on a subsequent re-visit to the same row, decrement groove_repeat_counter — when it underflows the player advances the song-position by 1 (past the FF row) instead of jumping. So V2 = 'number of jumps to take before falling through'; V2 = 0 = infinite loop. Target and count live in V1 and V2 arrangers at the same row Y, not in the V0 arranger itself."
-internal_notes = "Earlier interpretation (per defMON wiki's `FFXXYY` triplet description) read the jump command as a triplet inside the V0 arranger, which is wrong. Verified 2026-05-13 by walking $10EC-$110F + the song-position update at $1144 STY $10EB."
+notes          = "When V0 entry has bit 7 set (typically $FF), it's a JUMP COMMAND, NOT a pattern reference: the jump target row is read from V1's arranger at the same song-position (arranger_v1_sid1,Y), and the repeat count is read from V2's (arranger_v2_sid1,Y). So V2 = 'number of jumps to take before falling through'; V2 = 0 = infinite loop. Target and count live in V1 and V2 arrangers at the same row Y, not in the V0 arranger itself."
+internal_notes = """
+When V0 entry has bit 7 set (typically $FF), it's a JUMP COMMAND, NOT a pattern reference: the jump target row is read from V1's arranger at the same song-position (arranger_v1_sid1,Y), and the repeat count is read from V2's (arranger_v2_sid1,Y). Behaviour at arranger_advance_song: V2 == 0 → unconditional immediate jump to V1[Y]; V2 != 0 → arm groove timer (groove_compare_slot := Y, groove_repeat_counter := V2) and jump to V1[Y] this frame; on a subsequent re-visit to the same row, decrement groove_repeat_counter — when it underflows the player advances the song-position by 1 (past the FF row) instead of jumping. So V2 = 'number of jumps to take before falling through'; V2 = 0 = infinite loop. Target and count live in V1 and V2 arrangers at the same row Y, not in the V0 arranger itself.
+
+Earlier interpretation (per defMON wiki's `FFXXYY` triplet description) read the jump command as a triplet inside the V0 arranger, which is wrong. Verified 2026-05-13 by walking $10EC-$110F + the song-position update at $1144 STY $10EB.
+"""
 
 [region."$1C00"]
 name  = "arranger_v1_sid1"
@@ -3936,13 +3901,13 @@ role = "SID#2 V5."
 [region."$8504"]
 name               = "super_cmd_resolve_target_adc_smc"
 role               = "Self-mod operand byte of the `adc #$xx` at super_cmd_resolve_target inside super_cmd_resolve_target's seqED arm (super-cmd writer)."
-notes              = "field_writer_dispatcher / super_cmd_write_iter patch this byte per-call to encode the current step's byte offset into the pattern bank. Not a separate code site — see field_writer_dispatcher / super_cmd_resolve_target."
+internal_notes = "field_writer_dispatcher / super_cmd_write_iter patch this byte per-call to encode the current step's byte offset into the pattern bank. Not a separate code site — see field_writer_dispatcher / super_cmd_resolve_target."
 kbd_probe_excluded = true
 
 [region."$B300"]
 name  = "field_writer_band_start"
 role  = "Per-field writer band start."
-notes = """
+internal_notes = """
 Each writer is a small sub-routine called via the field_writer_dispatcher self-modifying dispatch.
 
 Endpoints include writer_sidcall sidcall, writer_note note, writer_clear_note clear-note, writer_speed speed.
@@ -3955,8 +3920,12 @@ role = "Per-field writer band end."
 [region."$7F00"]
 name     = "encoder_state_flag"
 role     = "gate byte for the IEC fast-save TX primitives at iec_tx_byte / iec_clk_pulse."
-values   = "init=$01 (static-image byte at offset encoder_state_flag); flips to $00 / back via EOR #$01 in border_flash_debug_a / border_flash_debug_b on each cassette-trace toggle."
-notes    = "Statically initialised to $01 in defmon-static.bin; eor-toggled bit-0 only by the cassette-trace helpers border_flash_debug_a / border_flash_debug_b (= encoder_state_flag oscillates $01↔$00 across save-failure passes). In idle the byte stays $01, so the →gates when zero at iec_tx_byte / iec_clk_pulse and the →gate when nonzero at global_shift_modifier_arm (LSHIFT+X disk-menu chord) are no-ops. Also marks the start of defMON's custom bit-bang IEC band (encoder_state_flag-iec_encoder_band_end)."
+internal_notes = """
+Statically initialised to $01 in defmon-static.bin; eor-toggled bit-0 only by the cassette-trace helpers border_flash_debug_a / border_flash_debug_b (= encoder_state_flag oscillates $01↔$00 across save-failure passes). In idle the byte stays $01, so the →gates when zero at iec_tx_byte / iec_clk_pulse and the →gate when nonzero at global_shift_modifier_arm (LSHIFT+X disk-menu chord) are no-ops. Also marks the start of defMON's custom bit-bang IEC band (encoder_state_flag-iec_encoder_band_end).
+
+values: init=$01 (static-image byte at offset encoder_state_flag); flips to $00 / back via EOR #$01 in border_flash_debug_a / border_flash_debug_b on each cassette-trace toggle.
+"""
+notes    = "Also marks the start of defMON's custom bit-bang IEC band (encoder_state_flag-iec_encoder_band_end)."
 evidence = "artefacts/defmon-static.bin offset $7F00 = $01; xref via tools/re/xref.py --target 0x7F00 (9 sites: 2 writers + 7 readers)."
 
 [region."$80FF"]
@@ -3976,7 +3945,7 @@ Reachable only via CTRL+/ from sidTAB; not entered in normal use.
 [region."$C4FF"]
 name               = "secondary_disk_handler_band_end"
 role               = "Secondary disk-mode handler band end."
-notes              = "Last 0x80 bytes are the filename-writer writer_disk_filename path."
+internal_notes = "Last 0x80 bytes are the filename-writer writer_disk_filename path."
 kbd_probe_excluded = true
 
 [region."$C000"]
@@ -3988,31 +3957,15 @@ evidence = "static caller scan 2026-05-15 found 123 JSR/JMP targets in $C000-$DF
 [region."$CB41"]
 name     = "sid2_silence_latch_arm"
 role     = "SID#2 silence-latch parallel arm — mirror of part of sid2_silence_latch_path body."
-notes    = """
-Sequence:
-  - A ← $FF.
-  - →sid2_v1_cascade_slot_triple when zero (never — A=$FF).
-  - →sid2_cascade_inner_gate when negative (always — A=$FF).
-  - decrement sid2_silence_latch_arm self-mod byte.
-  - jump sid2_cascade_inner_gate.
-
-Reached from sid2_silence_latch_path bmi / sid2_silence_latch_path jump inside sid2_silence_latch_path. Not a separate function — see sid2_silence_latch_path.
-"""
+inline_comments = { "$CB41" = "A ← $FF.", "$CB43" = "→sid2_v1_cascade_slot_triple when zero (never — A=$FF).", "$CB45" = "→sid2_cascade_inner_gate when negative (always — A=$FF).", "$CB47" = "decrement sid2_silence_latch_arm self-mod byte.", "$CB4A" = "jump sid2_cascade_inner_gate." }
+notes    = "Reached from sid2_silence_latch_path bmi / sid2_silence_latch_path jump inside sid2_silence_latch_path. Not a separate function — see sid2_silence_latch_path."
 evidence = "tools/re/xref.py --target 0xCB41 → 2 callers."
 
 [region."$CB72"]
 name     = "sid2_cascade_inner_gate"
 role     = "Inner per-voice gate inside the SID#2 cascade tail at sid2_v1_cascade_slot_triple-sid2_voice_fanout_next_gate (the V0/V1/V2 fan-out that JSRs sid2_sidtab_row_apply sidtab_row_apply for each SID#2 voice)."
-notes    = """
-Sequence:
-  - A ← $FF.
-  - →sid2_v2_cascade_slot_triple when zero (never).
-  - →sid2_voice_fanout_next_gate when negative (always — wraps to next-voice tail).
-  - decrement sid2_cascade_inner_gate (self-mod counter byte).
-  - jump sid2_voice_fanout_next_gate.
-
-Same shape as sid2_silence_latch_path / sid2_silence_latch_arm — each SID#2 voice has its own gate slot. Not a separate function — see sid2_sidtab_row_apply / sid2_silence_latch_path.
-"""
+inline_comments = { "$CB72" = "A ← $FF.", "$CB74" = "→sid2_v2_cascade_slot_triple when zero (never).", "$CB76" = "→sid2_voice_fanout_next_gate when negative (always — wraps to next-voice tail).", "$CB78" = "decrement sid2_cascade_inner_gate (self-mod counter byte).", "$CB7B" = "jump sid2_voice_fanout_next_gate." }
+notes    = "Same shape as sid2_silence_latch_path / sid2_silence_latch_arm — each SID#2 voice has its own gate slot. Not a separate function — see sid2_sidtab_row_apply / sid2_silence_latch_path."
 evidence = "tools/re/xref.py --target 0xCB72 → 2 callers ($CB45 BMI / $CB4A JMP inside $CB41's body)."
 
 [region."$CBA3"]
@@ -4048,19 +4001,13 @@ role = "Two $00 padding bytes after the SID#2 pitch-sweep helper's rts, before s
 [region."$E13C"]
 name = "seqlist_helper_pad"
 role = "Padding byte(s) after the preceding helper's rts, before seqLIST_helper."
-notes = "The two $FF bytes here are filler between the preceding helper's rts and seqLIST_helper; alignment padding, never read or executed."
+internal_notes = "The two $FF bytes here are filler between the preceding helper's rts and seqLIST_helper; alignment padding, never read or executed."
 
 [region."$CCEE"]
 name     = "sid2_player_init_body"
 role     = "SID#2 player_init body inside sid2_main_tick."
-notes    = """
-Sequence:
-  - push flags / IRQ-off.
-  - A ← $FC / compare VIC_RASTER / →(raster when nonzero) — sync to line $FC.
-  - A ← $FF / ...
-
-Clears SID#2 state slots and installs SID#2 IRQ entry. Mirror of player_init_body for SID#2. Reached from sid2_main_tick call inside sid2_main_tick's startup sequence. Not a separate function — see sid2_main_tick.
-"""
+inline_comments = { "$CCEE" = "push flags / IRQ-off.", "$CCF0" = "A ← $FC / compare VIC_RASTER / →(raster when nonzero) — sync to line $FC.", "$CCF7" = "A ← $FF / ..." }
+notes    = "Clears SID#2 state slots and installs SID#2 IRQ entry. Mirror of player_init_body for SID#2. Reached from sid2_main_tick call inside sid2_main_tick's startup sequence. Not a separate function — see sid2_main_tick."
 evidence = "tools/re/xref.py --target 0xCCEE → 1 caller."
 
 [region."$BB00"]
@@ -4089,30 +4036,32 @@ Per-voice records at voice_record_v0 (V0) / voice_record_v1 (V1) / voice_record_
   - voice-bit mask + complement (ps_depth_v0 = $01/$FE for V0, $02/$FD for V1, $04/$FB for V2).
   - many immediate operands inside player_play_body's SID-write instructions that double as runtime register state.
 """
-constraints = { do_not_reorder = true, load_bearing_offsets = ["$1022..$10A9"], because = "slide oscillator borrows pw_lo_patch_v0/pw_hi_patch_v0 as a transient pitch accumulator between sidTAB writes — the same immediate-operand bytes serve both the sidTAB writer and the pitch oscillator, addressed at hard-coded $31 / $62 strides from the V0 base. Any reorder shifts those offsets and the per-voice indexing in pitch_slide_oscillator + sidtab_row_apply silently lands on wrong bytes." }
+internal_notes = "Do not reorder $1022..$10A9: slide oscillator borrows pw_lo_patch_v0/pw_hi_patch_v0 as a transient pitch accumulator between sidTAB writes — the same immediate-operand bytes serve both the sidTAB writer and the pitch oscillator, addressed at hard-coded $31 / $62 strides from the V0 base. Any reorder shifts those offsets and the per-voice indexing in pitch_slide_oscillator + sidtab_row_apply silently lands on wrong bytes."
 
 [region."$101E"]
 name     = "ps_depth_v0"
 role     = "V0 ps_depth slot — pulse-sweep / vibrato depth byte inside the V0 per-voice record."
-notes    = "Per-voice mirrors at ps_depth_v1 (V1) and voice_record_v2 (V2), stride $31; addressed as `ps_depth_v0,X`. Read+written by the pitch-slide oscillator at pitch_slide_oscillator and by the sidTAB PS column writer at sidtab_row_apply. See voice_record_v0 for the full V0 SID-write band layout (PW/freq/SR/AD/ctrl patch slots and their dual sidtab-writer / slide-oscillator use)."
+internal_notes = "Per-voice mirrors at ps_depth_v1 (V1) and voice_record_v2 (V2), stride $31; addressed as `ps_depth_v0,X`. Read+written by the pitch-slide oscillator at pitch_slide_oscillator and by the sidTAB PS column writer at sidtab_row_apply. See voice_record_v0 for the full V0 SID-write band layout (PW/freq/SR/AD/ctrl patch slots and their dual sidtab-writer / slide-oscillator use)."
+notes    = "Per-voice mirrors at ps_depth_v1 (V1) and voice_record_v2 (V2), stride $31; addressed as `ps_depth_v0,X`. See voice_record_v0 for the full V0 SID-write band layout (PW/freq/SR/AD/ctrl patch slots and their dual sidtab-writer / slide-oscillator use)."
 evidence = "Documented inline in the $1019 notes block; mentioned in AGENTS cross-tune validation section."
 
 [region."$1023"]
 name     = "pw_lo_patch_v0"
 role     = "V0 pulse-width LOW patch slot — immediate operand of the `X→SID_V1_PW_LO` ldx# at player_play_body."
-notes    = "Per-voice mirrors at v1_sid_write_band (V1) and v2_sid_write_band (V2), stride $31; addressed as `pw_lo_patch_v0,X` with X = $00/$31/$62. Dual-purpose: the sidTAB writer at sidtab_row_apply stores PW-lo here (bit 1 of low bitmap → `(pw_lo_patch_v0,X = byte & $F0)`), and the slide oscillator at pitch_slide_oscillator borrows the same byte as the pitch slide accumulator's working register between sidTAB writes."
+internal_notes = "Per-voice mirrors at v1_sid_write_band (V1) and v2_sid_write_band (V2), stride $31; addressed as `pw_lo_patch_v0,X` with X = $00/$31/$62. Dual-purpose: the sidTAB writer at sidtab_row_apply stores PW-lo here (bit 1 of low bitmap → `(pw_lo_patch_v0,X = byte & $F0)`), and the slide oscillator at pitch_slide_oscillator borrows the same byte as the pitch slide accumulator's working register between sidTAB writes."
 evidence = "Documented inline in the $1019 notes block; broken out as its own region for direct address-lookup."
 
 [region."$1025"]
 name     = "pw_hi_patch_v0"
 role     = "V0 pulse-width HIGH patch slot — immediate operand of the `write SID_V1_PW_HI` lda# at pw_lo_patch_v0."
-notes    = "Per-voice mirrors at v1_sid_write_band (V1) and v2_sid_write_band (V2), stride $31; addressed as `pw_hi_patch_v0,X`. The sidTAB writer at sidtab_row_apply stores the FULL byte here (bit 1 of low bitmap → `pw_hi_patch_v0,X = byte`; pw_lo_patch_v0,X gets `byte & $F0`), implementing defMON's 12-bit pulse-width packing where pw_hi_patch_v0 is the top 8 bits and pw_lo_patch_v0's high nibble is the bottom 4. Slide oscillator at pitch_slide_oscillator also borrows this slot as the pitch slide accumulator hi byte."
+internal_notes = "Per-voice mirrors at v1_sid_write_band (V1) and v2_sid_write_band (V2), stride $31; addressed as `pw_hi_patch_v0,X`. The sidTAB writer at sidtab_row_apply stores the FULL byte here (bit 1 of low bitmap → `pw_hi_patch_v0,X = byte`; pw_lo_patch_v0,X gets `byte & $F0`), implementing defMON's 12-bit pulse-width packing where pw_hi_patch_v0 is the top 8 bits and pw_lo_patch_v0's high nibble is the bottom 4. Slide oscillator at pitch_slide_oscillator also borrows this slot as the pitch slide accumulator hi byte."
 evidence = "Documented inline in the $1019 notes block; broken out as its own region for direct address-lookup."
 
 [region."$104F"]
 name     = "ps_depth_v1"
 role     = "V1 pulse-width sweep depth — `ps_depth_v0,X` slot at X=$31."
-notes    = "Per-voice mirrors at ps_depth_v0 (V0), ps_depth_v1 (V1), voice_record_v2 (V2). Signed byte: bit 7 picks PS direction (set = ADD path at ps_sweep_add_path_smc, clear = SUB path at ps_sweep_sub_path), low 7 bits = magnitude. On PW wrap the direction bit flips via `A^=$80 / write ps_depth_v0,X` at ps_sweep_hi_clamp/ps_sweep_lo_clamp, producing the triangle PW sweep."
+internal_notes = "Per-voice mirrors at ps_depth_v0 (V0), ps_depth_v1 (V1), voice_record_v2 (V2). Signed byte: bit 7 picks PS direction (set = ADD path at ps_sweep_add_path_smc, clear = SUB path at ps_sweep_sub_path), low 7 bits = magnitude. On PW wrap the direction bit flips via `A^=$80 / write ps_depth_v0,X` at ps_sweep_hi_clamp/ps_sweep_lo_clamp, producing the triangle PW sweep."
+notes    = "Per-voice mirrors at ps_depth_v0 (V0), ps_depth_v1 (V1), voice_record_v2 (V2)."
 evidence = "Documented inline in the $1019 notes block + $1405 notes block; broken out for direct address-lookup."
 
 [region."$10D8"]
@@ -4127,7 +4076,7 @@ notes = "Normally LDA-imm, making the instruction A←$FF → A=$FF (negative) �
 [region."$10D9"]
 name = "silence_or_endsong_flag"
 role = "Global silence/end-of-song flag."
-notes = "Set to $80 by pitch_oscillator_anc_smc_mirror in player_init; set to $FF by v0_gate_n_tail/row_read_body_v1/row_read_body_v2 when a voice runs out of pattern data ($FF terminator in arranger). When non-zero, the in-line `lda #$FF / bmi` at v0_row_advance_bmi / v1_row_timer / v2_row_timer short-circuits the pattern-row advance for that voice."
+internal_notes = "Set to $80 by pitch_oscillator_anc_smc_mirror in player_init; set to $FF by v0_gate_n_tail/row_read_body_v1/row_read_body_v2 when a voice runs out of pattern data ($FF terminator in arranger). When non-zero, the in-line `lda #$FF / bmi` at v0_row_advance_bmi / v1_row_timer / v2_row_timer short-circuits the pattern-row advance for that voice."
 
 [region."$10D9".values]
 "$80" = "silence (set at player_init by pitch_oscillator_anc_smc_mirror)"
@@ -4140,44 +4089,37 @@ notes = "Set to $80 by pitch_oscillator_anc_smc_mirror in player_init; set to $F
 [region."$114A"]
 name  = "v0_row_timer"
 role  = "V0 row timer — held as the ldy-immediate operand of the `Y←$FF` at v0_row_ldy_smc (self-modifying)."
-notes = """
-Per-frame cadence: v0_row_ldy_smc Y←loads the byte into Y (sets N flag from sign); v0_row_advance_bmi →row_read_body_v0 when negative branches to the row-read body when v0_row_timer is negative ($FF only); v0_row_timer decrement v0_row_timer decrements; v0_row_timer →row_advance_band_v1 when positive skips to the next voice when v0_row_timer is still positive after the decrement. After a row read completes at v0_row_dur_sax_smc-SAX_v0_dur_nibble, v0_row_timer is rewritten from the new row's flag byte via `X←imm` (operand at v0_gate_n_tail patched from flag at v0_patch_operands_entry) → `A←$0F` → `write A&X→v0_row_timer` (undocumented opcode $8F = A & X → mem), which lands flag.dur_nibble into v0_row_timer. **Result: the row read fires every (dur_nibble + 2) frames, not (dur + 1)** — one frame for the dec-to-0, one for the dec-to-$FF, one for the bmi-fires-row-read. V1 row timer = v1_row_timer, V2 row timer = v2_row_timer; same shape, same cadence.
-
-"""
+internal_notes = "Per-frame cadence: v0_row_ldy_smc Y←loads the byte into Y (sets N flag from sign); v0_row_advance_bmi →row_read_body_v0 when negative branches to the row-read body when v0_row_timer is negative ($FF only); v0_row_timer decrement v0_row_timer decrements; v0_row_timer →row_advance_band_v1 when positive skips to the next voice when v0_row_timer is still positive after the decrement. After a row read completes at v0_row_dur_sax_smc-SAX_v0_dur_nibble, v0_row_timer is rewritten from the new row's flag byte via `X←imm` (operand at v0_gate_n_tail patched from flag at v0_patch_operands_entry) → `A←$0F` → `write A&X→v0_row_timer` (undocumented opcode $8F = A & X → mem), which lands flag.dur_nibble into v0_row_timer. **Result: the row read fires every (dur_nibble + 2) frames, not (dur + 1)** — one frame for the dec-to-0, one for the dec-to-$FF, one for the bmi-fires-row-read. V1 row timer = v1_row_timer, V2 row timer = v2_row_timer; same shape, same cadence."
+notes = "V1 row timer = v1_row_timer, V2 row timer = v2_row_timer; same shape, same cadence."
 
 [region."$11D2"]
 name  = "v1_row_timer"
 role  = "V1 row timer — same self-modifying ldy-immediate pattern as v0_row_timer."
-notes = "Operand of `Y←$FF` at row_advance_band_v1 (V1's →gate) when negative. Same dur_nibble+2 cadence."
+internal_notes = "Operand of `Y←$FF` at row_advance_band_v1 (V1's →gate) when negative. Same dur_nibble+2 cadence."
+notes = "Same dur_nibble+2 cadence."
 
 [region."$125A"]
 name  = "v2_row_timer"
 role  = "V2 row timer — same self-modifying ldy-immediate pattern as v0_row_timer."
-notes = "Operand of `Y←$FF` at row_advance_band_v2 (V2's →gate) when negative."
+internal_notes = "Operand of `Y←$FF` at row_advance_band_v2 (V2's →gate) when negative."
 
 [region."$10EB"]
 name  = "current_arranger_row"
 role  = "Y index into the arranger tables (arranger_v0_sid1 V0 / arranger_v1_sid1 V1 / arranger_v2_sid1 V2)."
-notes = "Bumped at arranger_load_pat_bases each time a new pattern is loaded; reset from player_init_body's clear pass. Read implicitly via Y←A/Y←restores at the top of each row-advance phase."
+internal_notes = "Bumped at arranger_load_pat_bases each time a new pattern is loaded; reset from player_init_body's clear pass. Read implicitly via Y←A/Y←restores at the top of each row-advance phase."
+notes = "Read implicitly via Y←A/Y←restores at the top of each row-advance phase."
 
 [region."$14EC"]
 name  = "groove_compare_slot"
 role  = "Pattern-row groove timer pair (groove_compare_slot = compare slot, groove_repeat_counter = countdown)."
-notes = "When the V0 arranger entry equals the value parked at groove_compare_slot, groove_repeat_counter is decremented each frame; when it underflows, the arranger advances (`iny` at arranger_advance_song) which effectively delays the next pattern boundary by groove_repeat_counter+1 frames. Implements the groove/swing per arranger row."
+internal_notes = "When the V0 arranger entry equals the value parked at groove_compare_slot, groove_repeat_counter is decremented each frame; when it underflows, the arranger advances (`iny` at arranger_advance_song) which effectively delays the next pattern boundary by groove_repeat_counter+1 frames. Implements the groove/swing per arranger row."
+notes = "Implements the groove/swing per arranger row."
 
 [region."$1407"]
 name     = "pitch_oscillator_voice_loop_body"
 role     = "Per-voice X-loop body inside pitch_slide_oscillator."
-notes    = """
-Sequence:
-  - read slide_mode_v0,X (slide mode byte).
-  - →pitch_no_slide_path when zero (no-slide path).
-  - →pitch_portamento_path when positive (portamento path, $01..$7F).
-  - asl A / Y←A / →pitch_oscillator_voice_loop_body when positive (clamp-check).
-  - A-=slide_dec_lut_lo,Y subtractive integration → pitch_oscillator_voice_loop_body merge.
-
-Reached only by jump pitch_oscillator_voice_loop_tail (the X-loop continuation that closes each iteration of the V2→V1→V0 walk). Not a separate function — see pitch_slide_oscillator.
-"""
+inline_comments = { "$1407" = "read slide_mode_v0,X (slide mode byte).", "$140A" = "→pitch_no_slide_path when zero (no-slide path).", "$140C" = "→pitch_portamento_path when positive (portamento path, $01..$7F).", "$140E" = "asl A / Y←A / →pitch_oscillator_voice_loop_body when positive (clamp-check).", "$1415" = "A-=slide_dec_lut_lo,Y subtractive integration → pitch_oscillator_voice_loop_body merge." }
+notes    = "Reached only by jump pitch_oscillator_voice_loop_tail (the X-loop continuation that closes each iteration of the V2→V1→V0 walk). Not a separate function — see pitch_slide_oscillator."
 evidence = "tools/re/xref.py --target 0x1407 → 1 caller; $1407 is the entry point of each per-voice iteration of $1405's X-loop body."
 
 [region."$14E8"]
@@ -4189,7 +4131,8 @@ evidence = "tools/re/xref.py --target 0x14E8 → 1 caller (BMI inside $1405's bo
 [region."$1578"]
 name  = "pitch_lut_band"
 role  = "Pitch lookup tables — 4 paired (lo,hi) 128-byte LUTs in pitch_lut_band: slide-increment (pitch_lut_band lo / slide_inc_lut_hi hi), slide-decrement (slide_dec_lut_lo lo / slide_dec_lut_hi hi), note→pitch (note_pitch_lut_lo lo / note_pitch_lut_hi hi), and adjacent-semitone interval (interval_lut_lo_a/interval_lut_lo_b lo / interval_lut_hi_a/interval_lut_hi_b hi)."
-notes = "Indexed by current note (current_note_v0,X) or by the slide-mode byte (slide_mode_v0,X asl). Read exclusively by the pitch oscillator at pitch_slide_oscillator. Tables are sized 128 entries each but overlap in addressing — the increment/target lo bases at pitch_lut_band vs note_pitch_lut_lo differ by $24, so the same y index walks different segments of the same exponential pitch ramp. slide_dec_lut_lo sits just before pitch_lut_band because it shares the same backing storage at a negative offset for the subtractive path."
+internal_notes = "Indexed by current note (current_note_v0,X) or by the slide-mode byte (slide_mode_v0,X asl). Read exclusively by the pitch oscillator at pitch_slide_oscillator. Tables are sized 128 entries each but overlap in addressing — the increment/target lo bases at pitch_lut_band vs note_pitch_lut_lo differ by $24, so the same y index walks different segments of the same exponential pitch ramp. slide_dec_lut_lo sits just before pitch_lut_band because it shares the same backing storage at a negative offset for the subtractive path."
+notes = "Indexed by current note (current_note_v0,X) or by the slide-mode byte (slide_mode_v0,X asl). Tables are sized 128 entries each but overlap in addressing — the increment/target lo bases at pitch_lut_band vs note_pitch_lut_lo differ by $24, so the same y index walks different segments of the same exponential pitch ramp. slide_dec_lut_lo sits just before pitch_lut_band because it shares the same backing storage at a negative offset for the subtractive path."
 
 [region."$1642"]
 name     = "pitch_lut_band_padding"
@@ -4200,7 +4143,7 @@ evidence = "tools/re/xref.py --target 0x1642 → 1 apparent caller (screen-text 
 [region."$12E0"]
 name  = "v0_sc1_counter"
 role  = "sidcall step counter cluster — V0 sidcall1."
-notes = """
+internal_notes = """
 Per-voice counters:
   - V0/V1/V2 sidcall1 = v0_sc1_counter / v1_sc1_counter / v2_sc1_counter.
   - V0/V1/V2 sidcall2 = v0_sc2_counter / v1_sc2_counter / v2_sc2_counter.
@@ -4210,17 +4153,27 @@ Each tick of the cascade dec's its own counter. On underflow:
   - Reads a new sidTAB row pointer via song_position_arrays (sidtab_row_lo / sidtab_row_hi — runtime form post-secondary_song_position_transform holds sidtab_data_base+X*$0F pointers) indexed by v0_sc1_row_idx / v1_sc1_row_idx / v2_sc1_row_idx / v0_sc2_row_idx / v1_sc2_row_idx / v2_sc2_row_idx.
   - Calls sidtab_row_apply with the per-step X = $00 (V0) / $31 (V1) / $62 (V2).
 """
+notes = """
+Per-voice counters:
+  - V0/V1/V2 sidcall1 = v0_sc1_counter / v1_sc1_counter / v2_sc1_counter.
+  - V0/V1/V2 sidcall2 = v0_sc2_counter / v1_sc2_counter / v2_sc2_counter.
+"""
 
 [region."$1311"]
 name  = "v1_sc1_counter"
 role  = "V1 sidcall1 step counter — operand byte of `A←imm` at sidtab_cascade_v1_sc1 (V1 sc1 cascade arm)."
-notes = "dec'd unconditionally on each NMI when in range $01-$7F; beq → refetch at v1_sc1_refetch when $00; bmi → skip-to-next-arm when $80-$FF. Refetch reloads from `dl_per_step_counters,Y` (DL byte at row index v1_sc1_row_idx). Row hold duration = DL+1 NMIs per row."
+internal_notes = "dec'd unconditionally on each NMI when in range $01-$7F; beq → refetch at v1_sc1_refetch when $00; bmi → skip-to-next-arm when $80-$FF. Refetch reloads from `dl_per_step_counters,Y` (DL byte at row index v1_sc1_row_idx). Row hold duration = DL+1 NMIs per row."
+notes = "Refetch reloads from `dl_per_step_counters,Y` (DL byte at row index v1_sc1_row_idx). Row hold duration = DL+1 NMIs per row."
 
 [region."$1824"]
 name           = "sidtab_jp_target_row24"
 role           = "JP-target byte for sidtab row $24."
-notes          = "JP-target slot for sidtab row $24. The static image carries $00 here; tunes that use a JP at row $24 overlay it at runtime via an indirect store from the post-LOAD secondary passes (secondary_song_position_transform / secondary_pat_base_init), pointing the JP at whichever target row that tune requires."
-internal_notes = "Pivot of the .AUTOMATAS2017 V1 cascade divergence. preframr `unpacked_snapshot()` reconstructs $00 (the raw PRG body's value at this offset) and causes V1 to STop at frame 8. The exact origin store is not yet pinpointed — none of the 9 indexed STA $18xx,X/Y sites accounts for it per probe_jp_target_origin.py 2026-05-14."
+notes          = "JP-target slot for sidtab row $24."
+internal_notes = """
+JP-target slot for sidtab row $24. The static image carries $00 here; tunes that use a JP at row $24 overlay it at runtime via an indirect store from the post-LOAD secondary passes (secondary_song_position_transform / secondary_pat_base_init), pointing the JP at whichever target row that tune requires.
+
+Pivot of the .AUTOMATAS2017 V1 cascade divergence. preframr `unpacked_snapshot()` reconstructs $00 (the raw PRG body's value at this offset) and causes V1 to STop at frame 8. The exact origin store is not yet pinpointed — none of the 9 indexed STA $18xx,X/Y sites accounts for it per probe_jp_target_origin.py 2026-05-14.
+"""
 
 [region."$18FF"]
 name  = "sidtab_jp_pointer_page_end"
@@ -4240,37 +4193,42 @@ notes = "Taken when src >= src_floor (no borrow from the decoder_block_helper_te
 [region."$D6D9"]
 name  = "decoder_term_lo_smc"
 role  = "Self-modified sbc-immediate operand byte (= the `imm` of `A-=imm` at decoder_block_helper_term_check)."
-notes = "Static image holds $FF; `load_decoder_src_floor_patch` patches it to `src_floor & $FF` (typically $00 for src_floor=sidtab_row_lo) before every call decoder_block_helper call. Combined with decoder_term_hi_smc forms the 16-bit `src - src_floor` compare that drives the decoder_term_gate →termination when carry gate."
+internal_notes = "Static image holds $FF; `load_decoder_src_floor_patch` patches it to `src_floor & $FF` (typically $00 for src_floor=sidtab_row_lo) before every call decoder_block_helper call. Combined with decoder_term_hi_smc forms the 16-bit `src - src_floor` compare that drives the decoder_term_gate →termination when carry gate."
 
 [region."$D6E0"]
 name  = "decoder_term_hi_smc"
 role  = "Self-modified sbc-immediate operand byte (= the `imm` of `A-=imm` at decoder_term_lo_smc)."
-notes = "Static image holds $FF; `load_decoder_src_floor_patch-post_load_chain` patches it to `src_floor >> 8` (typically $18 for src_floor=sidtab_row_lo) before every call decoder_block_helper call. Together with decoder_term_lo_smc patches the LOAD-decoder's termination check to compare src against src_floor."
+internal_notes = "Static image holds $FF; `load_decoder_src_floor_patch-post_load_chain` patches it to `src_floor >> 8` (typically $18 for src_floor=sidtab_row_lo) before every call decoder_block_helper call. Together with decoder_term_lo_smc patches the LOAD-decoder's termination check to compare src against src_floor."
+notes = "Together with decoder_term_lo_smc patches the LOAD-decoder's termination check to compare src against src_floor."
 
 [region."$10AA"]
 name  = "filter_resonance_routing"
 role  = "operand byte of lda-imm at v2_sid_write_band, immediately written to SID_FILTER_RES by sta at filter_resonance_routing."
-notes = "Sets SID filter resonance (high nibble) + routing (bit 0=V0, bit 1=V1, bit 2=V2, bit 3=ext-in to filter). Patched by sidtab_row_apply's RE-column handler (sidtab_row_apply_tr_tail) with three-way dispatch: row_byte==0 → and with ps_depth_v0,X (clear voice's routing bit); bit 3 of row_byte set → OR (row & $0F) with voice-routing bit ps_depth_v0,X; else → direct write. Cleared to $00 by player_init_body."
+internal_notes = "Sets SID filter resonance (high nibble) + routing (bit 0=V0, bit 1=V1, bit 2=V2, bit 3=ext-in to filter). Patched by sidtab_row_apply's RE-column handler (sidtab_row_apply_tr_tail) with three-way dispatch: row_byte==0 → and with ps_depth_v0,X (clear voice's routing bit); bit 3 of row_byte set → OR (row & $0F) with voice-routing bit ps_depth_v0,X; else → direct write. Cleared to $00 by player_init_body."
+notes = "Sets SID filter resonance (high nibble) + routing (bit 0=V0, bit 1=V1, bit 2=V2, bit 3=ext-in to filter)."
 
 [region."$10AF"]
 name  = "filter_volume_or_mode"
 role  = "operand byte of lda-imm at filter_resonance_routing, ORed with #$0F then written to SID_VOL_FILTER by sta at filter_volume_or_mode."
-notes = "Sets SID filter mode (high nibble bits: $10 = LP, $20 = BP, $40 = HP, $80 = 3-off) + volume (always $0F). Patched by sidtab_row_apply's FV-column handler. Cleared to $00 by player_init_body."
+internal_notes = "Sets SID filter mode (high nibble bits: $10 = LP, $20 = BP, $40 = HP, $80 = 3-off) + volume (always $0F). Patched by sidtab_row_apply's FV-column handler. Cleared to $00 by player_init_body."
+notes = "Sets SID filter mode (high nibble bits: $10 = LP, $20 = BP, $40 = HP, $80 = 3-off) + volume (always $0F)."
 
 [region."$10BE"]
 name  = "filter_cutoff_slide_acc_hi"
 role  = "high byte of the 16-bit signed slide accumulator."
-notes = "Operand of the `A←imm` at filter_cutoff_slide_accumulator; written by the adc-imm at filter_cutoff_slide_acc_hi and the threshold reload at filter_cutoff_slide_acc_hi. Paired with filter_cutoff_acc_lo (lo). Cleared to $00 by player_init_body. The bpl at filter_cutoff_slide_acc_hi reloads filter_cutoff_slide_acc_hi from filter_cutoff_slide_threshold_reload when sign bit set (= negative overflow), saturating at the threshold floor."
+internal_notes = "Operand of the `A←imm` at filter_cutoff_slide_accumulator; written by the adc-imm at filter_cutoff_slide_acc_hi and the threshold reload at filter_cutoff_slide_acc_hi. Paired with filter_cutoff_acc_lo (lo). Cleared to $00 by player_init_body. The bpl at filter_cutoff_slide_acc_hi reloads filter_cutoff_slide_acc_hi from filter_cutoff_slide_threshold_reload when sign bit set (= negative overflow), saturating at the threshold floor."
+notes = "Paired with filter_cutoff_acc_lo (lo). The bpl at filter_cutoff_slide_acc_hi reloads filter_cutoff_slide_acc_hi from filter_cutoff_slide_threshold_reload when sign bit set (= negative overflow), saturating at the threshold floor."
 
 [region."$10CA"]
 name  = "filter_cutoff_slide_saturation_step"
 role  = "operand byte of the adc-imm at filter_cutoff_slide_acc_hi inside the filter-cutoff slide accumulator."
-notes = "Cleared to $00 by player_init_body. Patched by sidtab_row_apply's filter-cutoff-slide handler; propagates carry from the high-byte accumulator into the bmi/cmp-#$02/→clamp when carry at filter_cutoff_slide_saturation_step-filter_cutoff_slide_threshold_reload to bound SID_FC_HI output to $00..$02 before the optional asl."
+internal_notes = "Cleared to $00 by player_init_body. Patched by sidtab_row_apply's filter-cutoff-slide handler; propagates carry from the high-byte accumulator into the bmi/cmp-#$02/→clamp when carry at filter_cutoff_slide_saturation_step-filter_cutoff_slide_threshold_reload to bound SID_FC_HI output to $00..$02 before the optional asl."
 
 [region."$10CE"]
 name  = "filter_cutoff_slide_threshold_reload"
 role  = "operand byte of the lda-abs at filter_cutoff_slide_acc_hi/filter_cutoff_slide_threshold_reload reloaded into filter_cutoff_slide_acc_hi on →(filter_cutoff_slide_acc_hi) when positive and into A on →(filter_cutoff_slide_saturation_step) when negative."
-notes = "Left by sid_model_detect; not modified at runtime. Sets the floor of the cutoff output."
+internal_notes = "Left by sid_model_detect; not modified at runtime. Sets the floor of the cutoff output."
+notes = "Sets the floor of the cutoff output."
 
 [region."$10CE".values]
 "$00" = "shift path (paired with filter_slide_output_opcode = $0A / ASL A)"
@@ -4288,7 +4246,7 @@ notes = "Set once by sid_model_detect at slide_dec_lut_lo: ASL on a 6581, NOP on
 [region."$10D7"]
 name  = "filter_cutoff_block_end"
 role  = "Last byte of the filter-cutoff slide block — operand byte $D4 of `write SID_FC_HI` at filter_slide_output_opcode."
-notes = "End marker for the filter_cutoff_slide_accumulator-filter_cutoff_block_end globals tail; fall-through from filter_slide_output_opcode lands at subframe_sentinel_opcode (sub-frame sentinel)."
+internal_notes = "End marker for the filter_cutoff_slide_accumulator-filter_cutoff_block_end globals tail; fall-through from filter_slide_output_opcode lands at subframe_sentinel_opcode (sub-frame sentinel)."
 
 [region."$10DA"]
 name  = "row_advance_gate"
@@ -4349,13 +4307,16 @@ notes = "SAX v0_row_timer (undocumented NMOS opcode $8F, 3 bytes). Stores A & X 
 [region."$12DE"]
 name  = "row_advance_band_end"
 role  = "Last byte of the row-advance band — `write A&X→v2_row_timer` opcode tail at row_advance_band_v2_ldy_smc-row_advance_band_end inside row_advance_band_v2's V2 patch path."
-notes = "End marker for the row_advance_gate-row_advance_band_end row-advance gate + 3-voice row-read region; fall-through from row_advance_band_end lands at sidtab_cascade_entry. Sub-frame NMIs reach sidtab_cascade_entry via jump from player_sound_update_jmp_tail (skipping the row-advance band entirely); main-tick NMIs reach sidtab_cascade_entry via fall-through after one of row_advance_band_v0/row_advance_band_v1/row_advance_band_v2 jumps through."
+internal_notes = "End marker for the row_advance_gate-row_advance_band_end row-advance gate + 3-voice row-read region; fall-through from row_advance_band_end lands at sidtab_cascade_entry. Sub-frame NMIs reach sidtab_cascade_entry via jump from player_sound_update_jmp_tail (skipping the row-advance band entirely); main-tick NMIs reach sidtab_cascade_entry via fall-through after one of row_advance_band_v0/row_advance_band_v1/row_advance_band_v2 jumps through."
 
 [region."$12ED"]
 name           = "v0_transpose_buffer"
 role           = "operand byte of `write v0_transpose_buffer` written by GATE_N branch at V0_gate_n_branch."
-notes          = "Holds the raw NOTE byte from V0's pattern row; subsequent sidTAB TR columns ADD their offset against this base (see sidtab_row_apply_tr_handler-sidtab_row_apply_tr_tail inside sidtab_row_apply)."
-internal_notes = "Pre-pass13 bug in preframr stored v.transpose (always 0) here instead of the raw NOTE, making TR'd sidcall rows play absolute notes — biggest single source of V0/V1/V2 freq mismatches in .GLOW WORM back half."
+internal_notes = """
+Holds the raw NOTE byte from V0's pattern row; subsequent sidTAB TR columns ADD their offset against this base (see sidtab_row_apply_tr_handler-sidtab_row_apply_tr_tail inside sidtab_row_apply).
+
+Pre-pass13 bug in preframr stored v.transpose (always 0) here instead of the raw NOTE, making TR'd sidcall rows play absolute notes — biggest single source of V0/V1/V2 freq mismatches in .GLOW WORM back half.
+"""
 
 [region."$12F9"]
 name  = "JP_redirect_reread"
@@ -4390,7 +4351,8 @@ notes = "Counter v2_sc2_counter; row index v2_sc2_row_idx; refetch at v2_sc2_cas
 [region."$1E00"]
 name  = "dl_per_step_counters"
 role  = "DL column, indexed by sidTAB row Y."
-notes = "$00..$7F = hold this row for that many frames; $80..$FF = STop (freeze + gate-off, bmi in cascade dispatches to bmi-fall-through that skips the row-refetch). Read by all 6 cascade refetches at JP_redirect_reread/v1_cascade_slot_triple/v2_cascade_slot_triple/v0_sc2_cascade_slot_triple/v1_sc2_cascade_slot_triple/v2_sc2_cascade_slot_triple — the byte at dl_per_step_counters,Y becomes the next step counter via write v0_sc1_counter,X. Initial $FF from player_init means each cascade slot is dormant until GATE_A/B re-arms with counter=0. Implicitly written by the LOAD-time secondary pass and by sidTAB-editor save. Reference tune slot 7 freeze = dl_per_step_counters[7] = $80."
+internal_notes = "$00..$7F = hold this row for that many frames; $80..$FF = STop (freeze + gate-off, bmi in cascade dispatches to bmi-fall-through that skips the row-refetch). Read by all 6 cascade refetches at JP_redirect_reread/v1_cascade_slot_triple/v2_cascade_slot_triple/v0_sc2_cascade_slot_triple/v1_sc2_cascade_slot_triple/v2_sc2_cascade_slot_triple — the byte at dl_per_step_counters,Y becomes the next step counter via write v0_sc1_counter,X. Initial $FF from player_init means each cascade slot is dormant until GATE_A/B re-arms with counter=0. Implicitly written by the LOAD-time secondary pass and by sidTAB-editor save. Reference tune slot 7 freeze = dl_per_step_counters[7] = $80."
+notes = "$00..$7F = hold this row for that many frames; $80..$FF = STop (freeze + gate-off, bmi in cascade dispatches to bmi-fall-through that skips the row-refetch). Implicitly written by the LOAD-time secondary pass and by sidTAB-editor save. Reference tune slot 7 freeze = dl_per_step_counters[7] = $80."
 
 [region."$1453"]
 name  = "pitch_no_slide_path"
@@ -4447,7 +4409,7 @@ internal_notes = "preframr approximates C-in=0; correlation delta vs C-in=1 is <
 [region."$14E2"]
 name  = "ps_sweep_tail"
 role  = "end of the various PS sweep branches."
-notes = "jump pitch_oscillator_loop_tail from the four exit points (ps_sweep_anc_imm_smc/ps_sweep_hi_clamp/ps_sweep_lo_clamp/pitch_oscillator_loop_tail directly). All paths land on pitch_oscillator_loop_tail A←X + SBX #$31 (undocumented opcode $CB at pitch_oscillator_loop_tail_smc = AXS / SBX: X := A and X minus #$31)."
+internal_notes = "jump pitch_oscillator_loop_tail from the four exit points (ps_sweep_anc_imm_smc/ps_sweep_hi_clamp/ps_sweep_lo_clamp/pitch_oscillator_loop_tail directly). All paths land on pitch_oscillator_loop_tail A←X + SBX #$31 (undocumented opcode $CB at pitch_oscillator_loop_tail_smc = AXS / SBX: X := A and X minus #$31)."
 
 [region."$14E3"]
 name  = "pitch_oscillator_loop_tail"
@@ -4457,16 +4419,17 @@ notes = "At entry X=$62 → X-$31 = $31 (V1 next); X=$31 → X-$31 = $00 (V0 nex
 [region."$14F8"]
 name  = "slide_dec_lut_lo"
 role  = "Slide-decrement LUT base (lo bytes) — aliases a 576-byte backing region shared with several other pitch tables."
-notes = """
+internal_notes = """
 Read at pitch_oscillator_voice_loop_body inside the active-slide subtractive path (`A-=slide_dec_lut_lo,Y`).
 
 The backing region at slide_dec_lut_lo-sidtab_row_apply_tr_tail is also addressed via pitch_lut_band (slide-inc lo), slide_dec_lut_hi (slide-dec hi), slide_inc_lut_hi (slide-inc hi), note_pitch_lut_lo/note_pitch_lut_hi (NOTE_PITCH lo/hi), and interval_lut_lo_a/interval_lut_hi_a + interval_lut_lo_b/interval_lut_hi_b (adjacent-semitone interval lo/hi). Tables overlap in addressing — slide_dec_lut_lo sits $24 bytes before note_pitch_lut_lo so the same Y index walks different segments of the same exponential pitch ramp.
 """
+notes = "Tables overlap in addressing — slide_dec_lut_lo sits $24 bytes before note_pitch_lut_lo so the same Y index walks different segments of the same exponential pitch ramp."
 
 [region."$16AF"]
 name  = "sidtab_cascade_marker_end"
 role  = "End-of-sidtab-cascade marker — last byte ($00 padding) before sidtab_row_apply."
-notes = "Not code; the cascade tail at v2_sc2_cascade_slot_triple JSRs sidtab_row_apply and falls through to the pitch oscillator at pitch_slide_oscillator instead of running into sidtab_cascade_marker_end."
+internal_notes = "Not code; the cascade tail at v2_sc2_cascade_slot_triple JSRs sidtab_row_apply and falls through to the pitch oscillator at pitch_slide_oscillator instead of running into sidtab_cascade_marker_end."
 
 [region."$16E7"]
 name  = "sidtab_row_apply_tr_handler"
@@ -4624,7 +4587,7 @@ values_kind = "exhaustive"
 [region."$716D"]
 name  = "digit_phase"
 role  = "nibble-select for hex-pair writers."
-notes = "INCd by sidCALL writer (seqED_sidcall_arm arm)."
+internal_notes = "INCd by sidCALL writer (seqED_sidcall_arm arm)."
 
 [region."$716D".values]
 "$00" = "first (high) nibble"
@@ -4650,7 +4613,7 @@ notes = "Default value $1B; a Z note-key tap with this default produces note $4B
 [region."$7286"]
 name  = "seqlist_col_cursor"
 role  = "seqLIST writer column index (mod 24); CRSRLR walks it."
-notes = "Per-voice nibble pair toggle handled by writer_seqlist_digit writer."
+internal_notes = "Per-voice nibble pair toggle handled by writer_seqlist_digit writer."
 
 [region."$7287"]
 name     = "seqlist_row_counter"
@@ -4667,13 +4630,15 @@ evidence = "AGENTS.md Phase F scroll:{seqed,seqlist,sidtab} — \"hits screen-re
 [region."$7293"]
 name     = "chip_view_cursor_x"
 role     = "sidTAB chip-view cursor column."
-notes    = "Read by chipview_step_common (chip-view stepper common body) as `read chip_view_cursor_x`; the 4-arm stepper at chipview_step_up/chipview_step_down/chipview_step_right/chipview_step_left increments/decrements then wraps at $22. Indexes the sidtab_cell_descriptor_lut,X descriptor table to find the next valid editable cell (skipping $FF entries)."
+internal_notes = "Read by chipview_step_common (chip-view stepper common body) as `read chip_view_cursor_x`; the 4-arm stepper at chipview_step_up/chipview_step_down/chipview_step_right/chipview_step_left increments/decrements then wraps at $22. Indexes the sidtab_cell_descriptor_lut,X descriptor table to find the next valid editable cell (skipping $FF entries)."
+notes    = "Indexes the sidtab_cell_descriptor_lut,X descriptor table to find the next valid editable cell (skipping $FF entries)."
 evidence = "AGENTS.md sidTAB section + $C011 stepper body description; harness/probe_sid2_state captures it."
 
 [region."$7294"]
 name     = "chip_view_cursor_y"
 role     = "sidTAB chip-view cursor row."
-notes    = "Companion to chip_view_cursor_x. Read by chipview_step_common."
+internal_notes = "Companion to chip_view_cursor_x. Read by chipview_step_common."
+notes    = "Companion to chip_view_cursor_x."
 evidence = "AGENTS.md sidTAB section + $C011 stepper body."
 
 [region."$7295"]
@@ -4742,7 +4707,7 @@ role = "inter-iteration stride for multi-cell fills; immaterial when writer_loop
 [region."$71CC"]
 name        = "writer_range_fill_mode"
 role        = "writer tail-loop selector — non-zero values drive the writer dispatch to fill a contiguous range; zero falls back to a single-cell write."
-notes       = "The super-command init at super_cmd_write_dispatch writes $0C here as the default range-fill page count, but super_cmd_write_iter also tests against $01 (handled as a special-case branch), so the full value set is wider than the two values the init path stores."
+internal_notes = "The super-command init at super_cmd_write_dispatch writes $0C here as the default range-fill page count, but super_cmd_write_iter also tests against $01 (handled as a special-case branch), so the full value set is wider than the two values the init path stores."
 values_kind = "open"
 
 [region."$71CC".values]
@@ -4761,7 +4726,7 @@ role = "second paging counter paired with page_offset for the seqLIST writer."
 [region."$715E"]
 name  = "post_load_xform_gate"
 role  = "Gate flag: when non-zero at post_load_chain, runs the secondary_song_position_transform sidtab-row transform pass."
-notes = "Cleared by secondary_song_position_transform before return."
+internal_notes = "Cleared by secondary_song_position_transform before return."
 
 [region."$715F"]
 name  = "post_load_pat_base_gate"
@@ -4771,7 +4736,7 @@ notes = "Cleared by secondary_pat_base_init before return."
 [region."$7162"]
 name  = "post_load_pattern_marker_gate"
 role  = "Gate flag: when non-zero at post_load_chain, runs the secondary_pattern_marker pattern bit-7 marker pass."
-notes = "Cleared by secondary_pattern_marker before return."
+internal_notes = "Cleared by secondary_pattern_marker before return."
 
 [function."$0800"]
 name  = "cold_boot_origin"
@@ -4781,7 +4746,8 @@ notes = "Static PRG load address and the unpacked program's entry point. Holding
 [region."$080D"]
 name  = "cold_boot_prelude_midbyte"
 role  = "Operand byte of the VIC control value the cold start loads."
-notes = "Also the address the packed PRG's BASIC stub starts, where its decompressor sits before the image is unpacked over it. The `jump cold_boot_prelude_midbyte` at save_end_ptr_hi_read enters the replacement program ram_screen_repaint copies over the boot page, not this image; the branch ahead of it always skips it."
+internal_notes = "Also the address the packed PRG's BASIC stub starts, where its decompressor sits before the image is unpacked over it. The `jump cold_boot_prelude_midbyte` at save_end_ptr_hi_read enters the replacement program ram_screen_repaint copies over the boot page, not this image; the branch ahead of it always skips it."
+notes = "Also the address the packed PRG's BASIC stub starts, where its decompressor sits before the image is unpacked over it."
 
 [region."$E786"]
 name = "defmon_image_end"
@@ -4790,7 +4756,8 @@ role = "Last byte of the defMON static image (57,223 B from cold_boot_origin)."
 [region."$FF00"]
 name = "high_mem_scratch_ff00"
 role = "Dead-store target in the stock-KERNAL no-man's-land between defmon_image_end and the KERNAL jumptable (KERNAL_CINT)."
-notes = "Written three times in immediate succession from load_decoder_setup_chain (`sta high_mem_scratch_ff00,y` with Y=$00 throughout — no INY between the stores). Last write wins (the arranger_v5_sid2 value), and no instruction anywhere in the cold_boot_origin-defmon_image_end image reads high_mem_scratch_ff00 back. Almost certainly a leftover stub from an earlier defMON revision; either the writes were meant to land in three separate slots (an INY went missing) or the entire three-store sequence was meant to be replaced by SMC-patched operand bytes that never got wired up."
+internal_notes = "Written three times in immediate succession from load_decoder_setup_chain (`sta high_mem_scratch_ff00,y` with Y=$00 throughout — no INY between the stores). Last write wins (the arranger_v5_sid2 value), and no instruction anywhere in the cold_boot_origin-defmon_image_end image reads high_mem_scratch_ff00 back. Almost certainly a leftover stub from an earlier defMON revision; either the writes were meant to land in three separate slots (an INY went missing) or the entire three-store sequence was meant to be replaced by SMC-patched operand bytes that never got wired up."
+notes = "Almost certainly a leftover stub from an earlier defMON revision; either the writes were meant to land in three separate slots (an INY went missing) or the entire three-store sequence was meant to be replaced by SMC-patched operand bytes that never got wired up."
 
 [region."$0E00"]
 name  = "kbd_input_page_start"
@@ -4800,23 +4767,24 @@ notes = "Holds the 8-byte matrix mirror (kbd_matrix_mirror..kbd_matrix_mirror_en
 [region."$0FFF"]
 name = "kbd_page_band_end"
 role = "End of the keyboard-input page band; just below the player API stubs at player_init/player_play/player_sound_update."
-notes = "The byte here ($33 = screen-code '3') is the 14th and last digit of the build-stamp string at splash_build_date_string ('20201008220143' = date + time); it is stored but not displayed (post_load_startup prints only the 8-digit date). The address also serves as the never-executed sentinel target of the jsr_with_ram_helper self-modifying JSR (see jsr_with_ram_helper)."
+internal_notes = "The byte here ($33 = screen-code '3') is the 14th and last digit of the build-stamp string at splash_build_date_string ('20201008220143' = date + time); it is stored but not displayed (post_load_startup prints only the 8-digit date). The address also serves as the never-executed sentinel target of the jsr_with_ram_helper self-modifying JSR (see jsr_with_ram_helper)."
+notes = "The byte here ($33 = screen-code '3') is the 14th and last digit of the build-stamp string at splash_build_date_string ('20201008220143' = date + time); it is stored but not displayed (post_load_startup prints only the 8-digit date)."
 
 [region."$1825"]
 name     = "load_decoder_dest_floor_below"
 role     = "Last byte BELOW the LOAD-decoder dest floor."
-notes    = "The decoder_block_helper decoder writes backwards from super_cmd_staged down to load_decoder_dest_floor and never touches sidtab_row_lo..load_decoder_dest_floor_below — those 38 bytes retain whatever pre-LOAD value happened to be in RAM."
+internal_notes = "The decoder_block_helper decoder writes backwards from super_cmd_staged down to load_decoder_dest_floor and never touches sidtab_row_lo..load_decoder_dest_floor_below — those 38 bytes retain whatever pre-LOAD value happened to be in RAM."
 evidence = "AGENTS 2026-05-12; reconstruction of $D6C9 grammar in tools/songfmt/decode_load_format.py."
 
 [region."$1826"]
 name  = "load_decoder_dest_floor"
 role  = "First byte the LOAD-decoder writes (dest_low)."
-notes = "Set as the →stop-bound when no-carry at decoder_term_gate via the A-=immediates at decoder_term_lo_smc/decoder_term_hi_smc."
+internal_notes = "Set as the →stop-bound when no-carry at decoder_term_gate via the A-=immediates at decoder_term_lo_smc/decoder_term_hi_smc."
 
 [region."$1900"]
 name  = "song_position_arrays_hi"
 role  = "Decoder buffer (hi byte): song_position_arrays_hi — on-disk $11 markers that secondary_song_position_transform rewrites into runtime pointers `sidtab_data_base + X*$0F`."
-notes = "Paired with sidtab_row_lo (which pitch_lut_generator_inner_loop also uses as the pitch-LUT scratch during decode)."
+internal_notes = "Paired with sidtab_row_lo (which pitch_lut_generator_inner_loop also uses as the pitch-LUT scratch during decode)."
 
 [region."$19FF"]
 name  = "sidtab_decoder_buffer_end"
@@ -4855,7 +4823,8 @@ notes = "Pattern 0 occupies pattern_bank..pattern_bank_v2_step0_note; pattern 1 
 [region."$5F00"]
 name  = "sidtab_data_base"
 role  = "sidTAB data base — 15-byte rows per sidTAB entry, populated by secondary_song_position_transform from the sidtab_row_lo/sidtab_row_hi row-buffer staging."
-notes = "secondary_song_position_transform rewrites $11 markers to runtime pointers of the form sidtab_data_base + X*$0F. The pattern_bank ends at sidtab_data_base (the next region)."
+internal_notes = "secondary_song_position_transform rewrites $11 markers to runtime pointers of the form sidtab_data_base + X*$0F. The pattern_bank ends at sidtab_data_base (the next region)."
+notes = "The pattern_bank ends at sidtab_data_base (the next region)."
 
 [region."$5FFF"]
 name  = "sidtab_data_region_end"
@@ -4875,12 +4844,12 @@ notes = "Holds mode flag (ui_mode), chip-view (sid_chip_view), stereo flag (ster
 [region."$7166"]
 name  = "super_cmd_staged"
 role  = "Last byte of the editor's main working-RAM region (sidtab_row_lo..super_cmd_staged)."
-notes = "The Tune class composes 22,887 B over this range, then encodes downward via decoder_block_helper's grammar."
+internal_notes = "The Tune class composes 22,887 B over this range, then encodes downward via decoder_block_helper's grammar."
 
 [region."$7169"]
 name  = "ui_mode_range_bound"
 role  = "Mode-mirror byte: holds the active ui_mode value in most contexts, overloaded to UI_MODE_SIDTAB (cursor-repaint flag) by mode_transition_wrapper_tail and the voice-stop fan-out."
-notes = "Mirrors ui_mode for the editor frame body's mode-range branches; writers in mode_transition_wrapper_tail set UI_MODE_SIDTAB to request a cursor redraw, so the enum below applies only in mode-comparison contexts."
+internal_notes = "Mirrors ui_mode for the editor frame body's mode-range branches; writers in mode_transition_wrapper_tail set UI_MODE_SIDTAB to request a cursor redraw, so the enum below applies only in mode-comparison contexts."
 
 [region."$7169".values]
 "$01" = "seqED"
@@ -4907,7 +4876,7 @@ notes = "Last byte of the seqED cursor-state cluster that begins at seqED_cursor
 [region."$729A"]
 name     = "key_pitch_lut"
 role     = "32-byte key-byte → base-pitch lookup."
-notes    = "Read at seqED_note_arm by the seqED note-key dispatch."
+internal_notes = "Read at seqED_note_arm by the seqED note-key dispatch."
 evidence = "tools/re/memory.toml segment 'key_pitch_lut' ($729A..$72B9)."
 
 [region."$73FF"]
@@ -4917,7 +4886,7 @@ role = "End of the arranger_v5_sid2-stereo_state_band_end state-vars region (ste
 [region."$7400"]
 name               = "disk_menu_ui_band_start"
 role               = "Start of the visible disk-menu UI band (disk_menu_ui_band_start..disk_menu_ui_band_end)."
-notes              = "save_ui_entry is the menu entry helper called from shift_x_disk_menu_chord; disk_menu_input_loop is the input loop proper; disk_menu_kbd_scan is the menu's own kbd scanner."
+internal_notes = "save_ui_entry is the menu entry helper called from shift_x_disk_menu_chord; disk_menu_input_loop is the input loop proper; disk_menu_kbd_scan is the menu's own kbd scanner."
 kbd_probe_excluded = true
 
 [region."$77FF"]
@@ -4934,17 +4903,18 @@ kbd_probe_excluded = true
 [region."$8600"]
 name               = "save_helper_band"
 role               = "Start of the save-side helper band."
-notes              = """
+internal_notes = """
 Includes the KERNAL-SAVE setup at save_prg_loadaddr_lsb-save_prg_loadaddr_msb (hard-codes load addr sidtab_row_lo) and the end-pointer reader at save_end_ptr_lo_read-save_end_ptr_hi_read (reads song_end_pointer).
 
 Body extends to roughly the save-helper band before transitioning to the player band.
 """
+notes              = "Body extends to roughly the save-helper band before transitioning to the player band."
 kbd_probe_excluded = true
 
 [region."$BFFF"]
 name               = "harness_coverage_end"
 role               = "Upper bound of the harness Coverage region (player_init-harness_coverage_end)."
-notes              = "Also boundary of the sidTAB handler band ($BB-$BF) just below the secondary disk-mode band at secondary_disk_handler_band."
+internal_notes = "Also boundary of the sidTAB handler band ($BB-$BF) just below the secondary disk-mode band at secondary_disk_handler_band."
 kbd_probe_excluded = true
 
 [region."$D000"]
@@ -4955,12 +4925,12 @@ notes = "Accessible only when $01=#$35 (KERNAL ROM banked OUT). defMON's irq_ban
 [region."$DFFF"]
 name  = "ram_under_io_end"
 role  = "End of the RAM-under-I/O region."
-notes = "seqLIST_status_painter begins the player band continuation."
+internal_notes = "seqLIST_status_painter begins the player band continuation."
 
 [region."$CE7D"]
 name     = "song_end_pointer"
 role     = "End-of-tune-data pointer (2 bytes at song_end_pointer)."
-notes    = "Maintained by the editor; read by the save path at save_end_ptr_lo_read-save_end_ptr_hi_read to set the KERNAL SAVE end address."
+internal_notes = "Maintained by the editor; read by the save path at save_end_ptr_lo_read-save_end_ptr_hi_read to set the KERNAL SAVE end address."
 evidence = "tools/songfmt/SPEC.md §6."
 
 [region."$DD01"]
@@ -4999,7 +4969,8 @@ role = "SAVE-side: hard-coded load-address MSB ($18) for the sidtab_row_lo PRG h
 [region."$0000"]
 name  = "CPU_DDR"
 role  = "6510 CPU data-direction register (paired with CPU_DDR port at CPU_DDR — the C64 bank-select port)."
-notes = "defMON's irq_banking_setup writes #$35 to CPU_DDR to bank KERNAL ROM OUT and expose RAM-under-I/O for the decoder. CPU_DDR itself is left at its KERNAL default ($2F). Linter does not skip CPU_DDR; entry is for completeness and to clear the orphan."
+internal_notes = "defMON's irq_banking_setup writes #$35 to CPU_DDR to bank KERNAL ROM OUT and expose RAM-under-I/O for the decoder. CPU_DDR itself is left at its KERNAL default ($2F). Linter does not skip CPU_DDR; entry is for completeness and to clear the orphan."
+notes = "CPU_DDR itself is left at its KERNAL default ($2F). Linter does not skip CPU_DDR; entry is for completeness and to clear the orphan."
 
 [region."$814D"]
 name     = "global_pre_dispatch_nomod_arm"
@@ -5034,15 +5005,9 @@ evidence = "tools/re/xref.py --target 0x8305 → 0 direct JMP-abs callers (fall-
 [region."$818A"]
 name     = "global_pre_dispatch_mode_post_tail"
 role     = "Shared mode-handler post-tail inside global_pre_dispatch."
+inline_comments = { "$818A" = "write nmi_post_player_tail / write digit_phase / write ui_mode_mirror (zero per-frame ratchet).", "$8193" = "push A / call player_init / pop A.", "$819D" = "conditional call sid2_main_tick_entry (SID#2 init when stereo_enable stereo flag set).", "$81A2" = "write sub_frame_phase := 0.", "$81A5" = "call statusline_clear (clear status buffer).", "$81A8" = "read filter_slide_output_opcode self-mod SID-model byte: $EA → fall through to global_pre_dispatch_mode_post_tail. else (X,Y) := ($73,$71) / jump global_pre_dispatch_statusline_epilogue." }
 notes    = """
-Sequence:
-  - write nmi_post_player_tail / write digit_phase / write ui_mode_mirror (zero per-frame ratchet).
-  - push A / call player_init / pop A.
-  - conditional call sid2_main_tick_entry (SID#2 init when stereo_enable stereo flag set).
-  - write sub_frame_phase := 0.
-  - call statusline_clear (clear status buffer).
-  - read filter_slide_output_opcode self-mod SID-model byte:
-      $EA → fall through to global_pre_dispatch_mode_post_tail.
+$EA → fall through to global_pre_dispatch_mode_post_tail.
       else (X,Y) := ($73,$71) / jump global_pre_dispatch_statusline_epilogue.
 
 Called from 3 mode arms: global_pre_dispatch_barekey_cascade (ui_mode = UI_MODE_SEQED seqED / UI_MODE_SEQLIST seqLIST / UI_MODE_SIDTAB sidTAB). Not a separate function — see global_pre_dispatch.
@@ -5052,20 +5017,8 @@ evidence = "tools/re/xref.py --target 0x818A → 3 JMP callers; harness/probe_fu
 [region."$81BD"]
 name     = "global_pre_dispatch_statusline_epilogue"
 role     = "Status-line + super-cmd commit epilogue inside global_pre_dispatch."
-notes    = """
-Sequence:
-  - A←$09 / call print_zstring (print zstring #9).
-  - increment editor_col_delta (super-cmd frame counter).
-  - A←PLAYBACK_OFF / write playback_state (suspend player IRQ body).
-  - call player_play (player_play one tick).
-  - conditional call sid2_subframe_entry (SID#2 tick when stereo).
-  - call raster_wait (paint helper).
-  - read super_cmd_staged (staged super-cmd) / →skip when zero / write nmi_irq_entry (commit).
-  - A←PLAYBACK_ON / write playback_state (re-enable).
-  - jump statusline_print_bare_return.
-
-Reached from global_pre_dispatch_mode_post_tail JMPs. Not a separate function — see global_pre_dispatch.
-"""
+inline_comments = { "$81BD" = "A←$09 / call print_zstring (print zstring #9).", "$81C2" = "increment editor_col_delta (super-cmd frame counter).", "$81C7" = "A←PLAYBACK_OFF / write playback_state (suspend player IRQ body).", "$81CA" = "call player_play (player_play one tick).", "$81D2" = "conditional call sid2_subframe_entry (SID#2 tick when stereo).", "$81D5" = "call raster_wait (paint helper).", "$81D8" = "read super_cmd_staged (staged super-cmd) / →skip when zero / write nmi_irq_entry (commit).", "$81DD" = "A←PLAYBACK_ON / write playback_state (re-enable).", "$81E5" = "jump statusline_print_bare_return." }
+notes    = "Reached from global_pre_dispatch_mode_post_tail JMPs. Not a separate function — see global_pre_dispatch."
 evidence = "tools/re/xref.py --target 0x81BD → 2 callers; harness/probe_function_attribution.py 2026-05-15 (playthrough_only, 1 hit)."
 
 [region."$815E"]
@@ -5232,25 +5185,26 @@ evidence = "tools/re/xref.py --target 0xBD9F → 8 callers; never_hit in harness
 [region."$75C8"]
 name               = "dir_paint_blocks_col_smc"
 role               = "Self-modified write operand for dir_paint_blocks_glyph (blocks-column paint)."
-notes              = "Loaded by disk_menu_screen_init to screen_ram_row0_col19 (row 0 col 19); bumped by dir_line_advance (+$28 per row) to walk down the screen. dir_paint_blocks_col_smc = low, dir_paint_blocks_col_smc_hi = high."
+internal_notes = "Loaded by disk_menu_screen_init to screen_ram_row0_col19 (row 0 col 19); bumped by dir_line_advance (+$28 per row) to walk down the screen. dir_paint_blocks_col_smc = low, dir_paint_blocks_col_smc_hi = high."
 kbd_probe_excluded = true
 
 [region."$75CB"]
 name               = "dir_paint_cell_offset"
 role               = "Within-line cell-offset for directory paint."
-notes              = "Used as Y-index by dir_paint_blocks_glyph write screen_ram_row0_col19,Y. Bumped by dir_paint_glyph each time it paints; reset by dir_paint_reset_cell at line start. Range: 0..n where n is the per-line glyph count."
+internal_notes = "Used as Y-index by dir_paint_blocks_glyph write screen_ram_row0_col19,Y. Bumped by dir_paint_glyph each time it paints; reset by dir_paint_reset_cell at line start. Range: 0..n where n is the per-line glyph count."
+notes              = "Range: 0..n where n is the per-line glyph count."
 kbd_probe_excluded = true
 
 [region."$75CF"]
 name               = "dir_paint_name_col_smc"
 role               = "Self-modified write operand for dir_paint_glyph (name-column paint)."
-notes              = "Loaded by disk_menu_screen_init to SCREEN_RAM_ROW0_COL1 (row 0 col 1); bumped by dir_line_advance (+$28 per row). dir_paint_name_col_smc = low, dir_paint_name_col_smc_hi = high."
+internal_notes = "Loaded by disk_menu_screen_init to SCREEN_RAM_ROW0_COL1 (row 0 col 1); bumped by dir_line_advance (+$28 per row). dir_paint_name_col_smc = low, dir_paint_name_col_smc_hi = high."
 kbd_probe_excluded = true
 
 [region."$745F"]
 name               = "dir_line_counter"
 role               = "Directory-listing line counter."
-notes              = "disk_menu_screen_init initialises to 0; dir_line_advance INCs once per row; dir_line_advance compare =$18 (24 rows) → →disk_confirm_prompt_template when zero = final 'blocks free' line emission."
+internal_notes = "disk_menu_screen_init initialises to 0; dir_line_advance INCs once per row; dir_line_advance compare =$18 (24 rows) → →disk_confirm_prompt_template when zero = final 'blocks free' line emission."
 kbd_probe_excluded = true
 
 [region."$747B"]
@@ -5262,13 +5216,14 @@ kbd_probe_excluded = true
 [region."$773B"]
 name               = "disk_title_bar_template"
 role               = "26-byte disk-menu title-bar screen-code template (`R/W ANALYZE/PACK ESC...`)."
-notes              = "Copied to screen_ram-SCREEN_RAM_ROW0_COL25 by disk_menu_drive_info_paint each redraw. Sits in the screen-template band alongside disk_subtitle_template and the hex-digit LUTs (hex_digit_lo_lut/hex_digit_hi_lut/hex_digit_rvs_screencode) plus the no-op slide scratch (no_op_slide_scratch-data_band_no_op_tail)."
+internal_notes = "Copied to screen_ram-SCREEN_RAM_ROW0_COL25 by disk_menu_drive_info_paint each redraw. Sits in the screen-template band alongside disk_subtitle_template and the hex-digit LUTs (hex_digit_lo_lut/hex_digit_hi_lut/hex_digit_rvs_screencode) plus the no-op slide scratch (no_op_slide_scratch-data_band_no_op_tail)."
+notes              = "Sits in the screen-template band alongside disk_subtitle_template and the hex-digit LUTs (hex_digit_lo_lut/hex_digit_hi_lut/hex_digit_rvs_screencode) plus the no-op slide scratch (no_op_slide_scratch-data_band_no_op_tail)."
 kbd_probe_excluded = true
 
 [region."$7755"]
 name               = "disk_subtitle_template"
 role               = "12-byte disk-menu sub-title screen-code template (drive number / sub-mode line)."
-notes              = "Copied to SCREEN_RAM_ROW2_COL16-SCREEN_RAM_ROW2_COL27 by disk_menu_drive_info_paint."
+internal_notes = "Copied to SCREEN_RAM_ROW2_COL16-SCREEN_RAM_ROW2_COL27 by disk_menu_drive_info_paint."
 kbd_probe_excluded = true
 
 [region."$7A0A"]
@@ -5311,13 +5266,15 @@ kbd_probe_excluded = true
 [region."$CE6F"]
 name     = "sid2_self_modifier_padding"
 role     = "Data padding after sid2_self_modifier_setup body."
-notes    = "Bytes `00 40 00 1F 00 1F 00...` — interleaved zeros and constants. Sits adjacent to the sid2_self_modifier_setup body; the address is the tail of that routine's footprint and isn't referenced from named code."
+internal_notes = "Bytes `00 40 00 1F 00 1F 00...` — interleaved zeros and constants. Sits adjacent to the sid2_self_modifier_setup body; the address is the tail of that routine's footprint and isn't referenced from named code."
+notes    = "Bytes `00 40 00 1F 00 1F 00...` — interleaved zeros and constants."
 evidence = "defmon.asm $CE6F-$CF6B."
 
 [region."$8800"]
 name     = "seqED_paint_unroll"
 role     = "Start of the seqED-row screen-paint block: 35 nearly-identical $100-byte pages from seqED_paint_unroll through seqED_paint_unroll_end, each painting one row of the seqED display via read A=X=$1B/$1C/$1D arranger reads + read hex_digit_lo_lut/hex_digit_hi_lut hex-digit LUTs + write screen RAM screen RAM."
-notes    = "Per-row write target addresses are the only inter-page differences. Pages are unrolled copies of the same template (~110 instructions each), and the first page (seqED_paint_unroll-paint_page_smc_af_aa_c8) is the canonical one. The block is unrolled (not loop-driven) presumably so the player IRQ can paint the visible window in a fixed number of cycles. Period across the unroll is $100 (page-aligned)."
+internal_notes = "Per-row write target addresses are the only inter-page differences. Pages are unrolled copies of the same template (~110 instructions each), and the first page (seqED_paint_unroll-paint_page_smc_af_aa_c8) is the canonical one. The block is unrolled (not loop-driven) presumably so the player IRQ can paint the visible window in a fixed number of cycles. Period across the unroll is $100 (page-aligned)."
+notes    = "Per-row write target addresses are the only inter-page differences. The block is unrolled (not loop-driven) presumably so the player IRQ can paint the visible window in a fixed number of cycles. Period across the unroll is $100 (page-aligned)."
 evidence = "trace/entrypoints.json shows 109-113 PCs per page across $88xx-$AAxx (uniform); $7B00/$7C00 LUTs confirmed; manual disasm at $8801 and $8901 shows the same paint shape with rotated STA targets."
 
 [region."$AB8F"]
@@ -5329,32 +5286,37 @@ evidence = "Bytewise inspection: artefacts/defmon-static.bin[$AB8F:$AC00] = $EA 
 [region."$AC00"]
 name  = "seqED_color_lut"
 role  = "seqED color/highlight LUT (page-aligned, 128 bytes seqED_color_lut)."
-notes = "Small ints $01-$08 (C64 color palette indices). Read at paint_page_smc_af_aa_c8 via read seqED_color_lut,X from the unrolled paint pages, written to COLOR_RAM,Y color RAM. Pattern: $01 ×20, $03 ×20, $04 ×20, $06 ×20, $07 ×20 = 5 sustained color bands across 100 of the 128 entries, with $02/$05/$08 used as transition cells. The full 128-byte cycle ($01,$01,$02,$03,$03,$04,$04,$05,$06,$06,$07,$07,$08-? — repeated) implements the seqED row-stripe coloring: alternating low/high intensity per beat, plus a highlight color every fourth row."
+internal_notes = "Small ints $01-$08 (C64 color palette indices). Read at paint_page_smc_af_aa_c8 via read seqED_color_lut,X from the unrolled paint pages, written to COLOR_RAM,Y color RAM. Pattern: $01 ×20, $03 ×20, $04 ×20, $06 ×20, $07 ×20 = 5 sustained color bands across 100 of the 128 entries, with $02/$05/$08 used as transition cells. The full 128-byte cycle ($01,$01,$02,$03,$03,$04,$04,$05,$06,$06,$07,$07,$08-? — repeated) implements the seqED row-stripe coloring: alternating low/high intensity per beat, plus a highlight color every fourth row."
+notes = "Small ints $01-$08 (C64 color palette indices). Pattern: $01 ×20, $03 ×20, $04 ×20, $06 ×20, $07 ×20 = 5 sustained color bands across 100 of the 128 entries, with $02/$05/$08 used as transition cells. The full 128-byte cycle ($01,$01,$02,$03,$03,$04,$04,$05,$06,$06,$07,$07,$08-? — repeated) implements the seqED row-stripe coloring: alternating low/high intensity per beat, plus a highlight color every fourth row."
 
 [region."$AC80"]
 name  = "seqED_digit_screencode_lut"
 role  = "seqED digit-screen-code LUT (128 bytes seqED_digit_screencode_lut)."
-notes = "C64 screen codes $30-$39 (digits '0'-'9') with $14 ($20 = space) padding bytes. Read at paint_page_smc_af_aa_c8 via read seqED_digit_screencode_lut,X; written to screen RAM as the visible row-number digit. Each digit byte repeats 12 times before stepping; pattern is `'0'×12, '1'×12, '2'×12,... '9'×12, space×8` — a 128-entry table mapping song-position 0..127 onto its visible high-nibble digit."
+internal_notes = "C64 screen codes $30-$39 (digits '0'-'9') with $14 ($20 = space) padding bytes. Read at paint_page_smc_af_aa_c8 via read seqED_digit_screencode_lut,X; written to screen RAM as the visible row-number digit. Each digit byte repeats 12 times before stepping; pattern is `'0'×12, '1'×12, '2'×12,... '9'×12, space×8` — a 128-entry table mapping song-position 0..127 onto its visible high-nibble digit."
+notes = "C64 screen codes $30-$39 (digits '0'-'9') with $14 ($20 = space) padding bytes. Each digit byte repeats 12 times before stepping; pattern is `'0'×12, '1'×12, '2'×12,... '9'×12, space×8` — a 128-entry table mapping song-position 0..127 onto its visible high-nibble digit."
 
 [region."$AD00"]
 name  = "seqED_checkerboard_lut"
 role  = "seqED checkerboard mask LUT (128 bytes seqED_checkerboard_lut)."
-notes = "Only two values: $20 (' ', space) and $23 ('#', screen-code for filled block). Read at paint_page_smc_af_aa_c8 via read seqED_checkerboard_lut,X; produces the alternating ' '/'#' divider columns between voice columns in the seqED display."
+internal_notes = "Only two values: $20 (' ', space) and $23 ('#', screen-code for filled block). Read at paint_page_smc_af_aa_c8 via read seqED_checkerboard_lut,X; produces the alternating ' '/'#' divider columns between voice columns in the seqED display."
+notes = "Only two values: $20 (' ', space) and $23 ('#', screen-code for filled block)."
 
 [region."$AD80"]
 name  = "seqED_status_ruler_template"
 role  = "seqED status-line / ruler template (128 bytes seqED_status_ruler_template)."
-notes = "Screen-code blob mixing ' ', '-', '0'..'9', '[', ']', 'o', reverse-space — visually decodes as the bottom-row status template `--] N0[ --] N1[ --] N2[` with embedded position markers. Read at paint_page_smc_af_aa_c8 (read seqED_status_ruler_template,Y) and paint_page_smc_af_aa_c8 (read seqED_status_ruler_template,Y — two readers indicate the template has a 2-byte stride for paired status indicators)."
+internal_notes = "Screen-code blob mixing ' ', '-', '0'..'9', '[', ']', 'o', reverse-space — visually decodes as the bottom-row status template `--] N0[ --] N1[ --] N2[` with embedded position markers. Read at paint_page_smc_af_aa_c8 (read seqED_status_ruler_template,Y) and paint_page_smc_af_aa_c8 (read seqED_status_ruler_template,Y — two readers indicate the template has a 2-byte stride for paired status indicators)."
+notes = "Screen-code blob mixing ' ', '-', '0'..'9', '[', ']', 'o', reverse-space — visually decodes as the bottom-row status template `--] N0[ --] N1[ --] N2[` with embedded position markers."
 
 [region."$AE00"]
 name  = "seqED_header_color_template"
 role  = "Top-of-screen header color/code blob (seqED_header_color_template-seqED_header_template_end, 120 bytes)."
-notes = "Small-int color codes ($02/$03/$06/$07/$0B/$0C/$0D) interleaved with screen-code bytes; mirrors the structure of seqED_color_lut/seqED_digit_screencode_lut but is read by a different paint-page slice (the static seqED frame, not the per-row content). Ends at seqED_header_template_end; seqED_handler is the seqED_handler entry (live code). Not a 'helper band' in the function sense — the entire seqED_paint_band_padding-seqED_header_template_end range is data tables read by the unrolled paint pages."
+internal_notes = "Small-int color codes ($02/$03/$06/$07/$0B/$0C/$0D) interleaved with screen-code bytes; mirrors the structure of seqED_color_lut/seqED_digit_screencode_lut but is read by a different paint-page slice (the static seqED frame, not the per-row content). Ends at seqED_header_template_end; seqED_handler is the seqED_handler entry (live code). Not a 'helper band' in the function sense — the entire seqED_paint_band_padding-seqED_header_template_end range is data tables read by the unrolled paint pages."
+notes = "Small-int color codes ($02/$03/$06/$07/$0B/$0C/$0D) interleaved with screen-code bytes; mirrors the structure of seqED_color_lut/seqED_digit_screencode_lut but is read by a different paint-page slice (the static seqED frame, not the per-row content). Not a 'helper band' in the function sense — the entire seqED_paint_band_padding-seqED_header_template_end range is data tables read by the unrolled paint pages."
 
 [region."$AE77"]
 name  = "seqED_header_template_end"
 role  = "Last byte of the pre-seqED data tables (= last byte of the seqED_header_color_template header template)."
-notes = "The next byte at seqED_handler is the seqED_handler function entry. Marks the code/data boundary in the seqED_paint_band_padding-seqED_header_template_end/seqED_handler+ split."
+internal_notes = "The next byte at seqED_handler is the seqED_handler function entry. Marks the code/data boundary in the seqED_paint_band_padding-seqED_header_template_end/seqED_handler+ split."
 
 [region."$AAFF"]
 name  = "seqED_paint_unroll_end"
@@ -5369,13 +5331,15 @@ notes = "Hand-coded helpers called from the main loop, mode dispatchers, and the
 [region."$87B9"]
 name               = "screen_row_addr_lo"
 role               = "25-entry table: low byte of each C64 text-screen row's left edge (screen_ram+Y*40)."
-notes              = "Y=$00 → $00, Y=$01 → $28, …, Y=$18 → $C0. Indexed by screen_row_addr_resolver."
+internal_notes = "Y=$00 → $00, Y=$01 → $28, …, Y=$18 → $C0. Indexed by screen_row_addr_resolver."
+notes              = "Y=$00 → $00, Y=$01 → $28, …, Y=$18 → $C0."
 kbd_probe_excluded = true
 
 [region."$87D2"]
 name               = "screen_row_addr_hi"
 role               = "25-entry table: high byte of each text-screen row's left edge."
-notes              = "Y=$00..$06 → $04, Y=$07..$0D → $05, Y=$0E..$13 → $06, Y=$14..$18 → $07. Indexed by screen_row_addr_resolver."
+internal_notes = "Y=$00..$06 → $04, Y=$07..$0D → $05, Y=$0E..$13 → $06, Y=$14..$18 → $07. Indexed by screen_row_addr_resolver."
+notes              = "Y=$00..$06 → $04, Y=$07..$0D → $05, Y=$0E..$13 → $06, Y=$14..$18 → $07."
 kbd_probe_excluded = true
 
 [region."$87FF"]
@@ -5398,7 +5362,7 @@ notes = "Boundary marker."
 [region."$7F01"]
 name     = "data_band_no_op_tail"
 role     = "End of the disk-band hex-digit screen-code LUTs + no-op slide (no_op_slide_scratch-data_band_no_op_tail, ~$4F8 bytes)."
-notes    = "The three hex-digit LUTs at hex_digit_lo_lut/hex_digit_hi_lut/hex_digit_rvs_screencode () are followed by a no-op slide before the player_helper_band player-helper band starts."
+internal_notes = "The three hex-digit LUTs at hex_digit_lo_lut/hex_digit_hi_lut/hex_digit_rvs_screencode () are followed by a no-op slide before the player_helper_band player-helper band starts."
 evidence = "trace/entrypoints.json; verified at $7B00/$7C00 via defmon.asm."
 
 [region."$C7FF"]
@@ -5410,13 +5374,14 @@ evidence = "trace/entrypoints.json."
 [region."$E13D"]
 name     = "seqlist_paint_loop_end"
 role     = "End of the seqLIST screen-paint loop body."
-notes    = "Last byte of the loop tail: increment seqlist_paint_loop_end (loop counter) / advance ($02) pointer by $28 row stride / decrement seqLIST_paint_loop_tail / →exit when zero branch / else jump seqLIST_status_painter. Boundary marker for the loop range."
+internal_notes = "Last byte of the loop tail: increment seqlist_paint_loop_end (loop counter) / advance ($02) pointer by $28 row stride / decrement seqLIST_paint_loop_tail / →exit when zero branch / else jump seqLIST_status_painter. Boundary marker for the loop range."
+notes    = "Boundary marker for the loop range."
 evidence = "trace/entrypoints.json."
 
 [region."$09F8"]
 name               = "boot_init_nop_padding"
 role               = "Boot-init no-op padding ($EA × 8) followed by $55/$AA alignment fill, 18 bytes (boot_init_nop_padding)."
-notes              = "Unreached fill between main_loop_close rts-tail and the pre_quiesce_sprite_data pre-init scratch data."
+internal_notes = "Unreached fill between main_loop_close rts-tail and the pre_quiesce_sprite_data pre-init scratch data."
 kbd_probe_excluded = true
 
 [region."$0E04"]
@@ -5427,12 +5392,12 @@ notes = "Read as immediate-mode operands of consecutive lda/and ops; the bytes t
 [region."$0E39"]
 name  = "kbd_matrix_mirror"
 role  = "kbd matrix-mirror state (kbd_matrix_mirror-kbd_matrix_mirror_end, 8 bytes)."
-notes = "Written by kbd_scan each frame from CIA1 matrix scan; read by modifier_extract to build kbd_modifiers/kbd_voice_mute."
+internal_notes = "Written by kbd_scan each frame from CIA1 matrix scan; read by modifier_extract to build kbd_modifiers/kbd_voice_mute."
 
 [region."$0F90"]
 name     = "kbd_scancode_lut"
 role     = "scancode→screen-code LUT (64 bytes, kbd_scancode_lut through scancode 63)."
-notes    = """
+internal_notes = """
 Read by kbd_scan inner walker at kbd_scan_inner_continue: `read kbd_scancode_lut,Y` with Y = scancode position (0..63). Value = defMON internal key code stored to kbd_decoded_key (KEY_NONE = no binding, e.g. modifier keys filtered). Walker order: kbd_scan scans rows 7 down to 0; within each row, column 0 first via ror. So scancode Y = ((7 - row) * 8) + col, with row 7 occupying scancodes 56..63 (Y=63 = row 7 col 0 = RUN/STOP key in the C64 matrix), and row 0 occupying scancodes 0..7. The LUT fills the whole 64-entry table to its last byte (scancode 63). A zero pad then runs up to splash_build_date_string, the splash build-date string (printed separately, not part of this LUT).
 
 Decoded key map by scancode (Y), keyed by the C64 keymatrix row/col:
@@ -5473,6 +5438,36 @@ decoded-key code returned by this LUT:
 defMON's internal slot names (super_arg_slot_q 'Z-slot',
 super_arg_slot_z 'G-slot') follow decoded-byte value, not
 user-facing letter — see super_cmd_dispatch.
+"""
+notes    = """
+Value = defMON internal key code stored to kbd_decoded_key (KEY_NONE = no binding, e.g. modifier keys filtered). So scancode Y = ((7 - row) * 8) + col, with row 7 occupying scancodes 56..63 (Y=63 = row 7 col 0 = RUN/STOP key in the C64 matrix), and row 0 occupying scancodes 0..7. The LUT fills the whole 64-entry table to its last byte (scancode 63). A zero pad then runs up to splash_build_date_string, the splash build-date string (printed separately, not part of this LUT).
+
+Decoded key map by scancode (Y), keyed by the C64 keymatrix row/col:
+
+ Scancode | C64 matrix    | kbd_scancode_lut value | Decoded as
+ ---------+---------------+------------------------+--------------------
+ 0        | row 0 col 0   | $6F                    | INSTDEL
+ 1        | row 0 col 1   | $B5                    | RETURN
+ 2        | row 0 col 2   | $B3                    | CRSRLR
+ 3        | row 0 col 3   | $B1                    | F7
+ 4        | row 0 col 4   | $B7                    | F1
+ 5        | row 0 col 5   | $6A                    | F3
+ 6        | row 0 col 6   | $92                    | F5
+ 7        | row 0 col 7   | $84                    | CRSRUD
+ 8        | row 1 col 7   | $FF                    | LSHIFT (filtered)
+ 9        | row 1 col 6   | $05                    | E
+ 10       | row 1 col 5   | $13                    | S
+ 11       | row 1 col 4   | $1A                    | Z (see super-cmd note)
+ 12       | row 1 col 3   | $34                    | "4"
+ 13       | row 1 col 2   | $01                    | A
+ 14       | row 1 col 1   | $17                    | W
+ 15       | row 1 col 0   | $33                    | "3"
+ ...      | (rows 2-6)    |                        |
+ 57       | row 7 col 6   | $11                    | Q (see super-cmd note)
+ 58       | row 7 col 5   | $FF                    | CBM (filtered)
+ 60       | row 7 col 3   | $32                    | SPACE
+ 62       | row 7 col 1   | $1F                    | LEFTARROW
+ 63       | row 7 col 0   | $31                    | RUN/STOP
 """
 evidence = "tools/re/dasm6502 --start 0x0F90 --len 64 (raw LUT bytes); cross-validated against /tmp/kbd-coverage/S8.json events (CTRL+Z chord fires CMP #$1A arm $878B = decoded $1A; CTRL+W chord fires CMP #$17 path = decoded $17). Walker order verified by tracing $0E47 inner loop $0ED9-$0EE0."
 
@@ -5550,12 +5545,13 @@ role = "Undocumented opcode $4B (immediate): masks A with #$7F then shifts it ri
 [region."$17A7"]
 name  = "player_irq_band_nop_padding"
 role  = "no-op padding ($EA × 89), 89 bytes (player_irq_band_nop_padding)."
-notes = "Fills the gap between the end of the player-IRQ band (~sidtab_row_apply_tr_tail pitch LUT tail) and the LOAD region at sidtab_row_lo. Unreached at runtime; bytes are emitted as $EA fill so any accidental fall-through behaves as a no-op slide."
+internal_notes = "Fills the gap between the end of the player-IRQ band (~sidtab_row_apply_tr_tail pitch LUT tail) and the LOAD region at sidtab_row_lo. Unreached at runtime; bytes are emitted as $EA fill so any accidental fall-through behaves as a no-op slide."
+notes = "Unreached at runtime; bytes are emitted as $EA fill so any accidental fall-through behaves as a no-op slide."
 
 [region."$740F"]
 name               = "disk_paint_lda_imm_smc"
 role               = "Self-mod operand pair ($A9 $00), 2 bytes — operand bytes of lda-immediate inside the disk-menu paint band at screen_clear_space/screen_fill_body screen-clear."
-notes              = "The $A9 is the opcode of the screen-fill `A←$00` at screen_ram_zero_fill (the X-decrement loop body), and $0F/$10 are its operand."
+internal_notes = "The $A9 is the opcode of the screen-fill `A←$00` at screen_ram_zero_fill (the X-decrement loop body), and $0F/$10 are its operand."
 kbd_probe_excluded = true
 
 [region."$745E"]
@@ -5568,7 +5564,8 @@ kbd_probe_excluded = true
 [region."$757F"]
 name               = "disk_confirm_prompt_template"
 role               = "Disk-menu confirm-prompt zstring template (disk_confirm_prompt_template, 14 bytes: '\\x12\\x05\\x01\\x04 \\x0f\\x0f\\x12\\x05\\x3f \\x19\\x2f\\x0e' = 'READ OR? Y/N')."
-notes              = "Read by the disk_confirm_prompt_template prompt-paint loop. Already mentioned in disk_confirm_prompt_loop; this is its own [region] entry."
+internal_notes = "Read by the disk_confirm_prompt_template prompt-paint loop. Already mentioned in disk_confirm_prompt_loop; this is its own [region] entry."
+notes              = "Read by the disk_confirm_prompt_template prompt-paint loop."
 kbd_probe_excluded = true
 
 [region."$78CD"]
@@ -5578,7 +5575,8 @@ role = "Filename-prompt self-mod operand byte ($00), 1 byte — operand of the Y
 [region."$7976"]
 name  = "save_name_input_state"
 role  = "SAVE-name input state slots (save_name_input_state, 26 bytes)."
-notes = "Sentinel ($01 $00 $FF $FF $FF $FF) + 'TS:' marker + 16 bytes of name buffer. Read by save_name_input_state_init and the filename-prompt body."
+internal_notes = "Sentinel ($01 $00 $FF $FF $FF $FF) + 'TS:' marker + 16 bytes of name buffer. Read by save_name_input_state_init and the filename-prompt body."
+notes = "Sentinel ($01 $00 $FF $FF $FF $FF) + 'TS:' marker + 16 bytes of name buffer."
 
 [region."$79BF"]
 name  = "save_name_loop_exit_smc"
@@ -5588,7 +5586,7 @@ notes = "Decodes as sec/rts but is not executed in place: the byte before is an 
 [region."$8355"]
 name               = "super_cmd_arg_prompt_template"
 role               = "super_cmd_arg_prompt super-cmd prompt zstring template (super_cmd_arg_prompt_template, 12 bytes: '\\x04\\x09\\x0e\\x13\\x19\\x0e\\x03 \\x04\\x0c\\x19 ' = 'DINSYNC DLY ')."
-notes              = "Read by super_cmd_arg_prompt via ldx/ldy/call print_zstring. Already mentioned in super_cmd_arg_prompt."
+internal_notes = "Read by super_cmd_arg_prompt via ldx/ldy/call print_zstring. Already mentioned in super_cmd_arg_prompt."
 kbd_probe_excluded = true
 
 [region."$84F3"]
@@ -5619,7 +5617,7 @@ notes = "Not paint-operand data; name retained from the byte triple."
 [region."$B20B"]
 name  = "auto_advance_count_slot"
 role  = "Auto-advance self-mod operand pair ($00 $00), 2 bytes — the count/repeat slots written by auto_advance_loop_body's write auto_advance_count_slot / write auto_advance_repeat and read by the decrement auto_advance_count_slot / decrement auto_advance_repeat loop."
-notes = "Sits between seqED_auto_advance_bare_return bare-return and seqED_auto_advance's A←$BC."
+internal_notes = "Sits between seqED_auto_advance_bare_return bare-return and seqED_auto_advance's A←$BC."
 
 [region."$B2EA"]
 name  = "seqED_step_stride_lut"
@@ -5639,13 +5637,13 @@ notes = "Per-key value table — pattern '07 07 03 05 05 03 05 05 03 0d 0d 05 05
 [region."$BDA0"]
 name               = "sidTAB_staging_prefix"
 role               = "sidTAB staging-buffer prefix (4 bytes, sidTAB_staging_prefix)."
-notes              = "Used by sidTAB_helper sidTAB_common_entry as the latched dispatcher-destination slot. Adjacent to the main sidTAB_staging staging buffer."
+internal_notes = "Used by sidTAB_helper sidTAB_common_entry as the latched dispatcher-destination slot. Adjacent to the main sidTAB_staging staging buffer."
 kbd_probe_excluded = true
 
 [region."$BDA5"]
 name               = "sidTAB_staging_buffer_ext"
 role               = "Extends the sidTAB staging buffer past sidTAB_staging's first byte (78 bytes, sidTAB_staging_buffer_ext)."
-notes              = "Continues the field-mask-pair and digit-phase tables that sidTAB_staging's region entry describes. Mirror entry so the data-coverage gate doesn't flag the post-sidTAB_staging bytes."
+internal_notes = "Continues the field-mask-pair and digit-phase tables that sidTAB_staging's region entry describes. Mirror entry so the data-coverage gate doesn't flag the post-sidTAB_staging bytes."
 kbd_probe_excluded = true
 
 [region."$C05E"]
@@ -5668,19 +5666,20 @@ kbd_probe_excluded = true
 [region."$C66E"]
 name               = "secondary_disk_key_action_lut"
 role               = "Secondary-disk key→action LUT (5 bytes, secondary_disk_key_action_lut: $D4 $D5 $DE $DF $D4)."
-notes              = "Read by secondary_disk_mode_handler secondary-disk handler to dispatch typed keys to per-action arms."
+internal_notes = "Read by secondary_disk_mode_handler secondary-disk handler to dispatch typed keys to per-action arms."
 kbd_probe_excluded = true
 
 [region."$C68B"]
 name               = "sidtab_secondary_no_edit_return"
 role               = "Bare return (1 byte, $60) — landing pad for a sidTAB/secondary-disk no-edit fall-through."
-notes              = "Adjacent to secondary_disk_data_reader-region data-table reader."
+internal_notes = "Adjacent to secondary_disk_data_reader-region data-table reader."
 kbd_probe_excluded = true
 
 [region."$C2D7"]
 name  = "sidtab_c2d7_smc"
 role  = "Self-mod operand byte ($FF), 1 byte — operand of a self-modifying instruction inside the SID#2 sidTAB-mode dispatch."
-notes = "Patched by writer_sidtab_supercmd write sidtab_c2d7_smc + writer_sidtab_supercmd decrement sidtab_c2d7_smc. The body proper begins at sidTAB_dispatch_body."
+internal_notes = "Patched by writer_sidtab_supercmd write sidtab_c2d7_smc + writer_sidtab_supercmd decrement sidtab_c2d7_smc. The body proper begins at sidTAB_dispatch_body."
+notes = "The body proper begins at sidTAB_dispatch_body."
 
 [region."$C84A"]
 name  = "sid2_voice_record_v1"
@@ -5751,7 +5750,7 @@ internal_notes = "Emitted as data because trace/entrypoints.json captures runtim
 [region."$C351"]
 name  = "sidtab_dispatch_end"
 role  = "End-of-span marker for the sidtab_c2d7_smc-sidtab_dispatch_end SID#2 sidTAB-mode dispatch region."
-notes = "The byte at sidtab_dispatch_end is the operand byte of an write inside the dispatch body; bound by the next annotated address at writer_sidtab_cbm_shift_a+."
+internal_notes = "The byte at sidtab_dispatch_end is the operand byte of an write inside the dispatch body; bound by the next annotated address at writer_sidtab_cbm_shift_a+."
 
 [region."$D264"]
 name  = "load_decoder_main_entry_chain_end"
@@ -5791,17 +5790,19 @@ notes = "Patched by adjacent self-mod stores to redirect the indexed loads to a 
 [region."$D783"]
 name  = "load_decoder_noop_tail_return"
 role  = "Bare return, 1 byte — shared landing pad for the LOAD-decoder's no-op tail."
-notes = "Reached by 0 direct callers (fall-through-only) from the configurable_emitter_advance_hook fragment."
+internal_notes = "Reached by 0 direct callers (fall-through-only) from the configurable_emitter_advance_hook fragment."
 
 [region."$D7F8"]
 name  = "psid_export_template"
 role  = "260-byte PSID file header used by defMON's export-to-.sid feature."
-notes = "Starts with the magic 'PSID' / version word (big-endian 2 = PSID v2) / dataOffset $7C / loadAddress player_init — the standard PSID v2 header layout. Copied to the output file's leading 124 bytes and patched with the tune-specific song count, init/play addresses, and metadata."
+internal_notes = "Starts with the magic 'PSID' / version word (big-endian 2 = PSID v2) / dataOffset $7C / loadAddress player_init — the standard PSID v2 header layout. Copied to the output file's leading 124 bytes and patched with the tune-specific song count, init/play addresses, and metadata."
+notes = "Copied to the output file's leading 124 bytes and patched with the tune-specific song count, init/play addresses, and metadata."
 
 [region."$E1A8"]
 name  = "seqlist_step_smc"
 role  = "seqLIST cursor-step self-mod operand slots (4 bytes, seqlist_step_smc-seqlist_step_dy_smc)."
-notes = "seqlist_step_smc/seqlist_step_col_smc = current cursor row/col (latched from seqlist_col_cursor/seqlist_row_counter); seqlist_step_dx_smc/seqlist_step_dy_smc = X/Y step deltas. Patched by seqLIST_cursor_step_body cursor-step body's X→seqlist_step_dx_smc / Y→seqlist_step_dy_smc / write seqlist_step_smc / write seqlist_step_col_smc at entry."
+internal_notes = "seqlist_step_smc/seqlist_step_col_smc = current cursor row/col (latched from seqlist_col_cursor/seqlist_row_counter); seqlist_step_dx_smc/seqlist_step_dy_smc = X/Y step deltas. Patched by seqLIST_cursor_step_body cursor-step body's X→seqlist_step_dx_smc / Y→seqlist_step_dy_smc / write seqlist_step_smc / write seqlist_step_col_smc at entry."
+notes = "seqlist_step_smc/seqlist_step_col_smc = current cursor row/col (latched from seqlist_col_cursor/seqlist_row_counter); seqlist_step_dx_smc/seqlist_step_dy_smc = X/Y step deltas."
 
 # ──────────────────────────────────────────────────────────
 # REFUTED — dead-end claims preserved as anti-recurrence anchors.
@@ -6234,9 +6235,11 @@ condition = "preset index ≥ SPEEDADJ_PRESET_BOUND (4-preset table bounds check
 # ──────────────────────────────────────────────────────────────────────
 
 [smc_dispatch."$8575"]
-description = """SMC dispatch: per-field writer chosen by \
-(ui_mode, kbd_modifiers, kbd_decoded_key). Operand bytes are patched \
-at $844F / $8452 by field_writer_dispatcher's caller chain."""
+description = """
+SMC dispatch: per-field writer chosen by (ui_mode, kbd_modifiers,
+kbd_decoded_key). Operand bytes are patched at $844F / $8452 by
+field_writer_dispatcher's caller chain.
+"""
 patch_sources = ["$844F", "$8452"]
 targets = [
   # seqED writers
@@ -6289,12 +6292,14 @@ targets = [
 ]
 
 [smc_dispatch."$0BB2"]
-description = """Banking trampoline (jsr_with_ram_helper) — the caller \
-supplies the target in (X = low byte, Y = high byte), which the helper \
-stores into this JSR operand before banking RAM in over the I/O area and \
-calling. All 5 call sites are in the disk load/save path and pass an \
-immediate target, so the dispatch set is statically complete: the four \
-RAM-under-I/O routines below."""
+description = """
+Banking trampoline (jsr_with_ram_helper) — the caller supplies the
+target in (X = low byte, Y = high byte), which the helper stores into
+this JSR operand before banking RAM in over the I/O area and calling.
+All 5 call sites are in the disk load/save path and pass an immediate
+target, so the dispatch set is statically complete: the four
+RAM-under-I/O routines below.
+"""
 patch_sources = ["$0BA4", "$0BA7"]
 targets = [
     { addr = "$CEB2", name = "decoder_load_setup", context = "load ($76D5, $7731)" },
@@ -6304,11 +6309,14 @@ targets = [
 ]
 
 [smc_dispatch."$B251"]
-description = """Auto-advance dispatch — one of four entry arms ($B20D, \
-$B21A, $B227, $B234) loads an immediate (lo, hi) and stores it into this \
-JSR's operand at $B252/$B253 before falling through to the shared tail at \
-$B241. The four targets are therefore statically fixed (the immediates), \
-not runtime data: the step_cursor up/down and inc/dec handlers below."""
+description = """
+Auto-advance dispatch — one of four entry arms ($B20D, $B21A, $B227,
+$B234) loads an immediate (lo, hi) and stores it into this JSR's
+operand at $B252/$B253 before falling through to the shared tail at
+$B241. The four targets are therefore statically fixed (the
+immediates), not runtime data: the step_cursor up/down and inc/dec
+handlers below.
+"""
 patch_sources = ["$B20F", "$B214", "$B21C", "$B221", "$B229", "$B22E", "$B236", "$B23B"]
 targets = [
     { addr = "$B2C3", name = "seqED_cursor_step_up_bare", context = "step_cursor up ($B21A arm)" },
@@ -6318,10 +6326,12 @@ targets = [
 ]
 
 [smc_dispatch."$D780"]
-description = """SMC-JMP selecting the configurable emitter's post-write \
-hook. Two arms patch the operand with immediates: $D767/$D769/$D76E \
-(advance hook -> $D784) and $D772/$D774/$D779 (write-only/noop -> $D790). \
-The target set is therefore statically fixed."""
+description = """
+SMC-JMP selecting the configurable emitter's post-write hook. Two
+arms patch the operand with immediates: $D767/$D769/$D76E (advance
+hook -> $D784) and $D772/$D774/$D779 (write-only/noop -> $D790). The
+target set is therefore statically fixed.
+"""
 patch_sources = ["$D769", "$D76E"]
 targets = [
     { addr = "$D784", name = "configurable_emitter_advance_hook", context = "advance ($D767 arm)" },
@@ -6676,4 +6686,4 @@ notes = "Runs with RAM banked in under I/O, so its operands in the colour-RAM ad
 [region."$D9C8"]
 name = "io_overlay_ram_tail"
 role = "Zero-fill RAM beneath the colour-RAM / CIA I/O overlay, after ram_screen_repaint; not used as code or data."
-notes = "Exposed as a distinct span once ram_screen_repaint is decoded as code; the bytes are all zero in the static image."
+internal_notes = "Exposed as a distinct span once ram_screen_repaint is decoded as code; the bytes are all zero in the static image."

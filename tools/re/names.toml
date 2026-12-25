@@ -1,0 +1,677 @@
+# Names of addresses without a role of their own. `entry` names are also
+# instructions the disassembly starts from.
+
+[names]
+# Kbd-scan state vars ($0E43-$0E46). $00/$02 byte values would
+# otherwise be classified as BRK code-starts.
+"$0E43" = "kbd_modifiers_prev"  # prev-frame modifier mask
+"$0E45" = "kbd_decoded_key_prev"  # prev-frame decoded key
+"$0E46" = "kbd_debounce_counter"  # decremented per frame
+# Super-cmd slot vars ($71Cx) — typed-arg accumulators per prefix.
+# Each lo-nibble arm writes its slot; the hi-nibble arm ASL-shifts
+# the prior digit into the high nibble then ORs with the new digit.
+"$71C2" = "super_arg_slot_r"  # R lo: $8717 STA $71C2
+"$71C3" = "super_arg_slot_q"  # Q lo: $8751 STA $71C3 + Q hi shifts
+"$71C4" = "super_arg_slot_swr_hi"  # shared S/W/R hi target (shifted)
+"$71C5" = "super_arg_slot_w"  # W lo: $86FB STA $71C5
+"$71C6" = "super_arg_slot_z"  # Z (single-digit): $878B STA $71C6
+"$7166" = "super_cmd_staged"  # currently-staged super-cmd opcode
+# Save-UI state byte (referenced by $7423 prologue + $7448 cleanup).
+"$9EC5" = "save_ui_saved_state"
+# ── Player runtime state — per-voice records ($1019/$104A/$107B).
+# These slots are also the immediate-operand bytes of instructions in
+# player_play_body, hence not code-starts. Indexed by X = $00 / $31 /
+# $62 (V0 / V1 / V2 stride).
+"$1019" = "voice_record_v0"  # V0 working-record base
+"$101B" = "slide_mode_v0"  # neg=down, pos=up, 0=hold
+"$101E" = "ps_depth_v0"  # pulse-sweep / vibrato depth
+"$101F" = "pitch_base_v0"  # per-voice pitch detune
+"$1023" = "pw_lo_patch_v0"  # PW LO immediate of `ldx #$XX`
+"$1025" = "pw_hi_patch_v0"  # PW HI immediate of `lda #$XX`
+"$104A" = "voice_record_v1"
+"$107B" = "voice_record_v2"
+# ── Row timers (immediate operand of `ldy #$XX` self-mod cell).
+"$114A" = "v0_row_timer"
+"$11D2" = "v1_row_timer"
+"$125A" = "v2_row_timer"
+# ── Sub-frame sentinel opcode at the row-advance gate.
+"$10D8" = "subframe_sentinel_opcode"
+# ── Filter-cutoff slide accumulator + threshold (16-bit).
+"$10B6" = "filter_cutoff_acc_lo"  # paired with $10BE acc-hi (already labeled)
+# ── Playback gate flag.
+"$0AF7" = "playback_state"  # 0 = paused, !=0 = playing
+# ── Sub-frame phase counter (player ratchet).
+"$7172" = "sub_frame_phase"
+# ── Super-command arg state.
+"$71C7" = "super_arg_count"  # how many hex digits left to consume
+"$71C8" = "super_arg"  # resolved super-cmd argument
+# ── Sidcall step counters + row-index slots (V0/V1/V2 × sc1/sc2).
+"$12E0" = "v0_sc1_counter"
+"$1311" = "v1_sc1_counter"
+"$1342" = "v2_sc1_counter"
+"$1373" = "v0_sc2_counter"
+"$13A4" = "v1_sc2_counter"
+"$13D5" = "v2_sc2_counter"
+"$12EF" = "v0_sc1_row_idx"
+"$1320" = "v1_sc1_row_idx"
+"$1351" = "v2_sc1_row_idx"
+"$1382" = "v0_sc2_row_idx"
+"$13B3" = "v1_sc2_row_idx"
+"$13E4" = "v2_sc2_row_idx"
+# ── Groove timer ($1B00 V0-arranger JUMP-COMMAND mechanism).
+"$14EB" = "groove_song_position"  # Y at time of jump
+"$14ED" = "groove_repeat_counter"  # V2's per-row count
+# ── Per-voice current note (indexed $137F,X).
+"$137F" = "current_note_v0"
+# ── Hex-digit screen-code LUTs (256-byte each).
+"$7B00" = "hex_digit_lo_lut"  # cycles 30..39 01..06 indexed by lo nibble
+"$7C00" = "hex_digit_hi_lut"  # 16 copies, indexed by hi nibble (X>>4)
+# ── Pitch-LUT band sub-tables ($1578-$163F).
+"$14F8" = "slide_dec_lut_lo"  # 576-byte backing region
+"$1578" = "pitch_lut_band"  # paired-LUT band start
+"$1583" = "interval_lut_lo_a"  # adjacent-semitone interval lo, table A
+"$1584" = "interval_lut_lo_b"  # adjacent-semitone interval lo, table B
+"$1594" = "slide_dec_lut_hi"
+"$159C" = "note_pitch_lut_lo"
+"$1614" = "slide_inc_lut_hi"
+"$161F" = "interval_lut_hi_a"
+"$1620" = "interval_lut_hi_b"
+"$1638" = "note_pitch_lut_hi"
+# ── High-frequency unlabeled variable slots (≥4 refs in defmon.asm).
+# Editor / runtime state.
+"$08AB" = "editor_busy_wait_counter"  # self-mod immediate at editor_frame_barrier+1
+"$08DA" = "editor_other_delta"  # per-frame delta accumulator
+"$0912" = "editor_aux_counter"  # editor super-cmd page-commit aux counter
+"$716A" = "cursor_redraw_flag"  # set to $04 by cursor_redraw_request to request a paint
+"$716B" = "border_color_state_a"  # written by border_set_a
+"$716C" = "border_color_state_b"  # written by border_set_b
+"$716E" = "ui_state_716e"  # editor-paint state byte
+"$71BB" = "kbd_voice_mute_mirror"  # 2nd kbd voice-mute slot (mirror of $7180?)
+"$71CF" = "super_cmd_state_71cf"  # super-cmd internal state
+# Save / disk / cursor state.
+"$7296" = "seqlist_cursor_aux1"
+"$7298" = "seqlist_cursor_aux2"
+"$7299" = "seqlist_cursor_aux3"
+"$797F" = "save_name_buf_marker"  # '.' marker check in filename buffer
+"$7978" = "save_name_buf_byte0"
+"$7979" = "save_name_buf_byte1"
+"$798F" = "save_name_buf_len"  # filename buffer length (non-zero check)
+# sidTAB staging buffer slots (referenced by all writer arms).
+"$BDA1" = "sidtab_staging_field1"
+"$BDA2" = "sidtab_staging_field2"
+"$BDA3" = "sidtab_staging_field3"
+"$BDD5" = "sidtab_staging_dispatch_smc"
+# SID#2 mirror state.
+"$C81A" = "sid2_v0_voice_record_slot_a"
+"$C81E" = "sid2_v0_voice_record_slot_b"
+"$C8EB" = "sid2_frame_state_slot"
+"$CB7F" = "sid2_cascade_inner_counter"  # SID#2 mirror of cascade gate counter
+# LOAD-decoder / save-encoder state.
+"$CE7E" = "song_end_pointer_hi"  # hi byte paired with song_end_pointer lo
+"$D11C" = "decoder_main_state_d11c"
+"$D309" = "pat_num_occupancy_table_d309"
+"$D512" = "decoder_state_d512"
+"$D51D" = "decoder_xy_smc_d51d"  # paired with decoder_xy_smc_pair
+"$D77E" = "selfmod_emitter_target_lo"  # operand lo of self_modifying_byte_emitter's STA
+"$D77F" = "selfmod_emitter_target_hi"
+# Player / V0 row-read state.
+"$120E" = "player_state_120e"
+"$1296" = "v0_player_state_1296"
+# Per-voice slide accumulator commit slots (X-indexed: V0=$00,
+# V1=$31, V2=$62; sta $102D,X / $102F,X by pitch-slide oscillator).
+"$102D" = "slide_acc_commit_lo"
+"$102F" = "slide_acc_commit_hi"
+# Filter-cutoff slide ADC-imm operand slots (patched at runtime by
+# sidtab_row_apply's filter-slide handler).
+"$10B9" = "filter_cutoff_slide_step_lo_smc"
+"$10C0" = "filter_cutoff_slide_step_hi_smc"
+# Save / disk: overwrite state byte.
+"$792B" = "save_overwrite_state"
+# Super-cmd state cluster ($71B9-$71BD).
+"$71B9" = "super_cmd_state_71b9"
+"$71BA" = "super_cmd_state_71ba"
+"$71BC" = "super_cmd_state_71bc"
+"$71BD" = "super_cmd_state_71bd"
+# SID#2 stereo-sync byte at $0B18.
+"$0B18" = "sid2_stereo_sync_byte"
+# Chip-view step body local cursor save slots.
+"$C05F" = "chipview_cursor_x_save"
+"$C060" = "chipview_cursor_y_save"
+# Decoder running byte-count operand bytes (16-bit at $D60D/$D60E).
+"$D60D" = "decoder_byte_count_lo_smc"
+"$D60E" = "decoder_byte_count_hi_smc"
+# Pat-num occupancy table low byte (paired with pat_num_occupancy_table_d309).
+"$D308" = "pat_num_occupancy_d308"
+# seqED writer state at $B696.
+"$B696" = "seqED_writer_state_b696"
+# SID#2 voice records — V0 step state + per-voice slots.
+"$C81B" = "sid2_v0_voice_record_slot_c"  # paired with sid2_v0_voice_record_slot_a/_b
+"$C823" = "sid2_v0_step_accumulator"  # cascade step-accumulator slot
+"$C8CE" = "sid2_v1_voice_record_slot_a"
+"$C8D9" = "sid2_v1_voice_record_slot_b"
+"$C986" = "sid2_filter_slot_c986"
+"$CA0E" = "sid2_filter_slot_ca0e"
+"$CA96" = "sid2_filter_slot_ca96"
+"$CAE0" = "sid2_filter_slot_cae0"
+"$CB73" = "sid2_cascade_inner_gate_counter"  # self-mod counter at sid2_cascade_inner_gate
+# SID#2 base alias + ZP-style pat-num table.
+"$D504" = "sid2_alias_d504"
+"$D50B" = "sid2_alias_d50b"
+# Kbd matrix row 1 (in matrix mirror).
+"$0E3A" = "kbd_matrix_row1"
+# Player V0 state continuations.
+"$120F" = "v0_player_state_120f"
+"$1297" = "v0_player_state_1297"
+# Save filename buffer additional slots.
+"$7977" = "save_name_buf_pre"
+"$797A" = "save_name_buf_byte2"
+"$797B" = "save_name_buf_byte3"
+# Super-cmd state additional slots.
+"$71C9" = "super_cmd_state_71c9"
+"$71D0" = "super_cmd_state_71d0"
+# Super-cmd writer self-mod.
+"$858A" = "super_cmd_writer_step_byte_smc"
+# SID#2 frame state companions.
+"$C8B6" = "sid2_frame_state_c8b6"
+"$C8BE" = "sid2_frame_state_c8be"
+"$C987" = "sid2_filter_slot_c987"
+"$CA0F" = "sid2_filter_slot_ca0f"
+"$CA97" = "sid2_filter_slot_ca97"
+"$CAEF" = "sid2_cascade_step_counter"  # ($CAEF self-mod counter)
+# seqED paint band tail.
+"$AACE" = "seqED_paint_end_byte_a"
+"$AACF" = "seqED_paint_end_byte_b"
+# Color RAM offset in disk-menu paint.
+"$DAF8" = "color_ram_disk_menu_offset"
+# sidTAB staging buffer additional slot.
+"$BDE4" = "sidtab_staging_field4"
+# SID#2 cascade slot counters (mirror series for V0/V1/V2 × sc1/sc2).
+"$CB11" = "sid2_v0_sc1_counter"
+"$CB42" = "sid2_v1_sc1_counter"
+# ($CB73 already labelled as sid2_cascade_inner_gate_counter above)
+# SID#2 mirror sidcall step counters (siblings of v0/v1/v2_sc1/sc2_counter
+# at $12E0/$1311/$1342/$1373/$13A4/$13D5 in SID#1).
+"$C8CA" = "sid2_cascade_pre_counter"
+"$C94A" = "sid2_v1_sc1_step_counter"
+"$C9D2" = "sid2_v2_sc1_step_counter"
+"$CA5A" = "sid2_v0_sc2_step_counter"
+"$CAED" = "sid2_v2_sc2_step_counter"
+"$CCED" = "sid2_player_init_stride_counter"
+# Decoder save chain state operand bytes ($D64B / $D65C).
+"$D64B" = "decoder_save_state_d64b"
+"$D65C" = "decoder_save_state_d65c"
+# save_prep state continuation.
+"$CFCC" = "save_prep_state_cfcc"
+"$CFD1" = "save_prep_state_cfd1"
+# Save-chain band 5 byte cluster ($CE7A-$CE80, around song_end_pointer).
+"$CE70" = "save_chain_state_ce70"
+"$CE7A" = "save_chain_state_ce7a"
+"$CE7B" = "save_chain_state_ce7b"
+"$CE7F" = "save_chain_state_ce7f"
+"$CE80" = "save_chain_state_ce80"
+"$CBA4" = "sid2_v0_sc2_counter"
+"$CBD5" = "sid2_v1_sc2_counter"
+"$CB82" = "sid2_v2_sc2_counter"
+# SID#2 V0 voice-record additional slots ($C825/$C82D/$C82F).
+"$C825" = "sid2_v0_voice_record_pw_slot"
+"$C82D" = "sid2_v0_voice_record_slide_lo"
+"$C82F" = "sid2_v0_voice_record_slide_hi"
+# Decoder pointer init operand bytes ($D60D/$D60E/$D60F/$D610).
+"$D60F" = "decoder_dest_init_lo_smc"
+"$D610" = "decoder_dest_init_hi_smc"
+# save_prep / decoder save chain state.
+"$CFCB" = "save_prep_state_cfcb"
+# Pat-num occupancy table continuation slots.
+"$D30A" = "pat_num_occupancy_d30a"
+"$D30B" = "pat_num_occupancy_d30b"
+# song_end_pointer cluster (lo/hi already labelled; mid byte here).
+"$CE7C" = "song_end_pointer_pre"
+# Cursor state cluster — 728D companion to seqED_cursor_band ($7280-$729F).
+"$728D" = "cursor_state_728d"
+# ── ZP slots heavily used by editor + decoder ──────────────────────
+# ZP_PTR1: ($02),Y → screen-row address for editor paint code.
+# Set by screen_row_addr_resolver.
+"$0002" = "zp_ptr1_lo"
+"$0003" = "zp_ptr1_hi"
+# sidtab_row pointer: ($FB),Y read by sidtab_row_apply for per-row
+# bitmap walk. Set by the row-fetch landings.
+"$00FB" = "zp_sidtab_row_lo"
+"$00FC" = "zp_sidtab_row_hi"
+# Decoder destination pointer ($FD/$FE): set by decoder_pointer_init,
+# walked by decoder_emit_byte_inc / decoder_emit_byte_dec / etc.
+"$00FD" = "zp_decoder_dest_lo"
+"$00FE" = "zp_decoder_dest_hi"
+# Paint nibble-shift scratch ($FF): each seqED paint page does
+# `sta $FF / asl $FF / asl $FF` to extract high/low nibbles from an
+# arranger byte before writing them to screen as hex digits.
+"$00FF" = "zp_paint_scratch"
+# Miscellaneous ZP scratch slots (touched by various editor paths).
+"$0096" = "zp_scratch_96"
+"$009E" = "zp_scratch_9e"
+"$009F" = "zp_scratch_9f"
+# V0 SID-write patch slots ($1037/$1039/$103B/$103D — operand bytes
+# of LDX/LDY/LDA/EOR immediates inside the V0 SID-write band; zeroed
+# by player_init_body, patched per-frame by sidtab_row_apply).
+"$1037" = "v0_sid_patch_a"
+"$1039" = "v0_sid_patch_b"
+"$103B" = "v0_sid_patch_c"
+"$103D" = "v0_sid_patch_d"
+# SID#2 V0 SID-write patch slots (mirror of v0_sid_patch_a..d).
+"$C837" = "sid2_v0_sid_patch_a"
+"$C839" = "sid2_v0_sid_patch_b"
+"$C83B" = "sid2_v0_sid_patch_c"
+"$C83D" = "sid2_v0_sid_patch_d"
+# Cursor cluster aux + voice-selector LUT extension.
+"$728A" = "cursor_state_728a"
+"$71E4" = "voice_selector_lut_modifier_class"  # per-modifier value class lookup
+# Arranger byte 1 entries (second byte of arranger arrays).
+"$1B01" = "arranger_v0_sid1_byte1"
+"$6E01" = "arranger_v3_sid2_byte1"
+# SMC opcode slots inside filter-cutoff slide accumulator
+# (`adc #$00` opcode byte at $10B8 / $10BF gets patched per-call to
+# swap between A+= and A-= mode).
+"$10B8" = "filter_cutoff_slide_adc_opcode_smc"
+"$10BF" = "filter_cutoff_slide_adc_opcode_smc2"
+# NMI playback gate self-mod slot (paired with playback_state).
+"$0AFB" = "nmi_playback_gate_smc"
+# SID#2 master volume register slot.
+"$D518" = "sid2_master_volume"
+# Save UI: error/state byte after R/W abort.
+"$7723" = "save_overwrite_state_byte"
+# SID#2 cascade self-mod target ($CB20 = SID#2 mirror of cascade
+# silence-latch counter; written by both STA and STY paths).
+"$CB20" = "sid2_cascade_silence_latch_counter"
+# SID#2 mirror cascade slots — siblings of sid2_cascade_*_counter.
+"$CB51" = "sid2_cascade_v1_silence_counter"
+"$CBB3" = "sid2_cascade_v0_sc2_silence_counter"
+"$CBE4" = "sid2_cascade_v1_sc2_silence_counter"
+"$CCEC" = "sid2_player_init_stride"
+# save_prep area state.
+"$CFD0" = "save_prep_state_cfd0"
+"$D50E" = "sid2_alias_d50e"
+"$D50F" = "sid2_alias_d50f"
+# secondary disk mode internal slot.
+"$C246" = "secondary_disk_state_c246"
+# status-line print scratch ($83B7).
+"$83B7" = "statusline_print_state_83b7"
+# State-page extras ($716F, $7288, $7297, $71BF, $71D4).
+"$716F" = "editor_state_716f"
+"$71BF" = "super_cmd_current_step"  # written by super_cmd_write_iter
+"$71D4" = "super_cmd_writer_arm_state"  # written by writer_seqED_speed_or_value
+"$7288" = "seqlist_state_7288"
+"$7297" = "cursor_state_7297"
+# Save-side state ($CE7C-$CE7F cluster, paired with song_end_pointer).
+"$CE75" = "save_chain_counter"  # SAVE/LOAD chain counter (5 refs)
+"$CE78" = "save_chain_state_lo"
+"$CE79" = "save_chain_state_hi"
+# Voice bit-masks at the V0/V1/V2 voice records ($1020 = $01 for V0,
+# $1051 = $02 for V1, $1082 = $04 for V2; complement at +1).
+"$1020" = "v0_voice_bit_mask"  # $01 = V0 SID-bit
+"$1021" = "v0_voice_bit_complement"  # $FE = ~V0
+"$1051" = "v1_voice_bit_mask"  # $02
+"$1052" = "v1_voice_bit_complement"  # $FD
+"$1082" = "v2_voice_bit_mask"  # $04
+"$1083" = "v2_voice_bit_complement"  # $FB
+# sidtab base byte 1 (sidtab_row_lo / _hi byte 1 — these are the FF
+# marker bytes inside the per-row JP table band).
+"$1801" = "sidtab_row_lo_byte1"
+"$1901" = "sidtab_row_hi_byte1"
+"$1E01" = "dl_per_step_counters_byte1"
+# Cursor cluster + LUTs in $72xx that index by X via the sidtab
+# dispatcher (LDA $72D8,X / $7300,X / $7328,X / $7350,X / $7378,X /
+# $73A0,X / $73C8,X — 7 parallel tables at stride $28).
+"$72D8" = "sidtab_dispatch_lut0"
+"$7300" = "sidtab_dispatch_lut1"
+"$7328" = "sidtab_dispatch_lut2"
+"$7350" = "sidtab_dispatch_lut3"
+"$7378" = "sidtab_dispatch_lut4"
+"$73A0" = "sidtab_dispatch_lut5"
+"$73C8" = "sidtab_dispatch_lut6"
+# Color RAM per-row paint anchors (COLOR_RAM + row*$28; LDA/STA $XXXX,X
+# targets in the unrolled seqED paint pages). Rows 1..23; row 0 = COLOR_RAM
+# and row 24 = COLOR_RAM_ROW24 below (incomplete in some pages).
+"$D828" = "color_ram_row01"
+"$D850" = "color_ram_row02"
+"$D878" = "color_ram_row03"
+"$D8A0" = "color_ram_row04"
+"$D8C8" = "color_ram_row05"
+"$D8F0" = "color_ram_row06"
+"$D918" = "color_ram_row07"
+"$D940" = "color_ram_row08"
+"$D968" = "color_ram_row09"
+"$D990" = "color_ram_row10"
+"$D9B8" = "color_ram_row11"
+"$D9E0" = "color_ram_row12"
+"$DA08" = "color_ram_row13"
+"$DA30" = "color_ram_row14"
+"$DA58" = "color_ram_row15"
+"$DA80" = "color_ram_row16"
+"$DAA8" = "color_ram_row17"
+"$DAD0" = "color_ram_row18"
+# ($DAF8 already labelled as color_ram_disk_menu_offset = row19)
+"$DB20" = "color_ram_row20"
+"$DB48" = "color_ram_row21"
+"$DB70" = "color_ram_row22"
+"$DB98" = "color_ram_row23"
+"$DBC0" = "color_ram_row24"
+# Screen RAM per-row paint anchors (SCREEN_RAM + row*$28; mirrors
+# of color_ram_rowNN at $D8xx). Row 0 = SCREEN_RAM ($0400).
+"$0428" = "screen_ram_row01"  # ($0450 already labelled SCREEN_RAM_ROW2_COL16)
+"$0478" = "screen_ram_row03"
+"$04A0" = "screen_ram_row04"
+"$04C8" = "screen_ram_row05"  # ($04F0 = KERNAL_KEYBUF_SCRATCH — row6 alias skipped)
+"$0518" = "screen_ram_row07"
+"$0540" = "screen_ram_row08"
+"$0568" = "screen_ram_row09"
+"$0590" = "screen_ram_row10"
+"$05B8" = "screen_ram_row11"
+"$05E0" = "screen_ram_row12"
+"$0608" = "screen_ram_row13"
+"$0630" = "screen_ram_row14"
+"$0658" = "screen_ram_row15"
+"$0680" = "screen_ram_row16"
+"$06A8" = "screen_ram_row17"
+"$06D0" = "screen_ram_row18"
+"$06F8" = "screen_ram_row19"
+"$0720" = "screen_ram_row20"
+# ($0748 already labelled as SCREEN_RAM_SIDTAB_GLYPH = row21)
+"$0770" = "screen_ram_row22"
+"$0798" = "screen_ram_row23"
+"$07C0" = "screen_ram_row24"
+# Paint-page template anchor (indexed via Y).
+"$AD82" = "seqED_status_template_base"  # the LDA $AD82,Y target
+# ── Misc operand-byte / data-byte slots.
+"$12DE" = "row_advance_band_end"  # tail SAX operand of V2 row-advance band
+"$D6D9" = "decoder_term_lo_smc"  # SBC-imm operand (= src_floor lo)
+"$D6E0" = "decoder_term_hi_smc"  # SBC-imm operand (= src_floor hi)
+# ── Auto-advance loop slots (count + repeat).
+"$B20B" = "auto_advance_count"
+"$B20C" = "auto_advance_repeat"
+# ── Editor frame counters (per-frame delta accumulators).
+"$08F5" = "editor_row_delta"
+"$08FC" = "editor_col_delta"
+# ── Per-mode super-cmd state save table ($0C7D-$0C8C, 16 bytes).
+"$0C7D" = "super_cmd_save_table"
+"$0C8C" = "super_cmd_save_table_end"
+# ── Screen RAM (top-left of the 25×40 grid).
+"$0400" = "screen_ram"
+"$0413" = "screen_ram_row0_col19"  # disk menu "blocks" column anchor
+# ── seqLIST cursor-step self-mod slots.
+"$E1A8" = "seqlist_step_row_smc"
+"$E1A9" = "seqlist_step_col_smc"
+"$E1AA" = "seqlist_step_dx_smc"
+"$E1AB" = "seqlist_step_dy_smc"
+# ── Row-advance branch landing pads (BMI target inside row_advance_band_vX).
+"$114B" = "v0_row_advance_bmi"
+# ── SID#2 mirror state vars (parallel to SID#1 working records).
+"$C8AA" = "sid2_silence_latch_acc"
+# ── Default SID#2 base address (stereo mode).
+"$D500" = "sid2_base_default"
+# ── Status-line buffer ($71A3-$71B0 visible + scratch through $71B6).
+"$71A3" = "statusline_buffer"
+"$71B0" = "statusline_buffer_end"
+"$71B6" = "statusline_scratch"
+# ── sidTAB cursor descriptor LUT (chip-view editable-cell map).
+"$BDB3" = "sidtab_cell_descriptor_lut"
+# ── Per-voice slide-mode + freq-lookup operand slots inside the
+# row-read body (`row_read_body_v0`).
+"$101A" = "v0_slide_acc"  # slide accumulator hi (within voice_record_v0)
+"$1186" = "v0_freq_lookup_smc"  # self-mod operand of LDA in row_read_body_v0
+# ── SID#2 voice record (mirror of voice_record_v0 at $1019).
+"$C819" = "sid2_voice_record_v0"
+# ── V1 sidcall1 refetch target landing (mid-cascade).
+"$131F" = "v1_sc1_refetch"
+# ── Speed-adjust documentary block header (NOT a code-start; mid-instruction).
+"$0D24" = "speedadj_block_header"
+# ── Auto-advance writer self-mod slots ($B252/$B253) — patched by
+# the seqED_auto_advance / seqED_auto_advance_octave dispatchers
+# to redirect JSR at $B251 to note_arm_auto_writer or $B380.
+"$B252" = "auto_advance_writer_smc_lo"
+"$B253" = "auto_advance_writer_smc_hi"
+# ── Cursor-walk self-mod slots inside seqED_cursor_walk_dispatcher.
+"$B347" = "cursor_walk_x_offset_smc"
+"$B348" = "cursor_walk_y_delta_smc"
+# ── Super-cmd writer step counter SMC operand.
+"$84F4" = "super_cmd_writer_step_smc"
+# ── Directory-paint self-mod operand high bytes (paired with the
+# function-labelled low bytes at $75C8 / $75CF).
+"$75C9" = "dir_paint_blocks_col_smc_hi"
+"$75D0" = "dir_paint_name_col_smc_hi"
+# ── Kbd matrix mirror (8 bytes at $0E39-$0E40).
+"$0E39" = "kbd_matrix_mirror"
+"$0E40" = "kbd_matrix_mirror_end"
+"$0F90" = "kbd_scancode_lut"  # 64-byte scancode→screen-code
+# ── Voice-selector LUT band ($71D5/$71D8/$71DB/$71DE/$71E1, stride 3).
+"$71D5" = "voice_selector_lut_v0"
+"$71D8" = "voice_selector_lut_v1"
+"$71DB" = "voice_selector_lut_v2"
+"$71DE" = "voice_selector_lut_v3"
+"$71E1" = "voice_selector_lut_v4"
+# ── Status-line / UI mode mirrors.
+"$7170" = "ui_mode_mirror"
+"$71B7" = "statusline_color_mirror"
+"$71BE" = "super_cmd_status_mirror"
+# ── seqED per-mode slot offsets (filled by super_cmd_state_load).
+"$0C80" = "super_cmd_save_slot_b"
+"$0C83" = "super_cmd_save_slot_c"
+"$0C86" = "super_cmd_save_slot_d"
+"$0C89" = "super_cmd_save_slot_e"
+# ── Player-tick + row-read landmarks (immediate operands of
+# self-modifying instructions inside row_advance_band / row_read_body).
+"$1149" = "v0_row_ldy_smc"
+"$1187" = "v0_freq_lookup_smc_hi"
+"$11B4" = "v0_row_dur_sax_smc"
+"$104C" = "v1_voice_record_pad"
+"$149C" = "ps_sweep_add_path_smc"
+
+[entry]
+# NMI SID#2-silence self-mod counter block ($0AD9-$0AEC): `lda #imm;
+# beq tail; DEC $0ADA (self-patches that imm); jsr $C51F; ...; rti`.
+# Statically unreachable (entered via the post-NMI branch fan-out),
+# so seed it explicitly to decode as code instead of a .byte run.
+"$0889" = "post_load_startup"
+"$0AD9" = "nmi_sid2_silence_count"
+"$D92A" = "ram_screen_repaint"
+"$E491" = "pattern_bank_lookup_helper"
+"$E4C8" = "seqlist_pattern_bank_full"
+"$E4CF" = "seqlist_row_clone_setup"
+"$E4FD" = "seqlist_row_insert_setup"
+"$E517" = "seqlist_row_copy_loop"
+"$7735" = "save_failure_panic_loop"
+"$D772" = "configurable_emitter_post_write_hook_writeonly"
+"$E357" = "seqLIST_writer_super_arg_dispatch"
+"$0AED" = "nmi_irq_entry"
+"$0B8B" = "raster_irq_entry"
+# $D780 auto-advance dispatch targets (reached only via the
+# self_modifying_byte_emitter JMP at $D780; no I/O aliasing).
+"$D784" = "configurable_emitter_advance_hook"
+"$D790" = "configurable_emitter_noop_tail"
+# Player API (per docs:callingtheplayer)
+"$1000" = "player_init"
+"$1003" = "player_play"
+"$1006" = "player_sound_update"
+# Main editor loop
+"$092C" = "main_loop"
+"$0939" = "mode_dispatch"
+"$0E47" = "kbd_scan"
+"$0F32" = "modifier_extract"
+# Field-writer dispatcher
+"$844C" = "field_writer_dispatcher"
+# Per-mode handlers
+"$AE78" = "seqED_handler"
+"$AE85" = "seqED_dispatch"
+"$E550" = "seqLIST_handler"
+"$BBB5" = "sidTAB_handler"
+# NOTE: `$C491` is NOT the visible disk menu (that's `$75DB` below).
+# It's a secondary mode-$20 dispatcher reachable only by CTRL+/ from
+# sidTAB ($BD5D writer site). The harness has no path through it.
+"$C491" = "secondary_disk_mode_handler"
+# seqED writer arms (from $AE78 cascade)
+"$AEB3" = "seqED_note_arm"
+"$AECA" = "seqED_clear_advance_arm"
+"$AED8" = "seqED_clear_arm"
+"$AF1C" = "seqED_sidcall_arm"
+"$AFC3" = "seqED_cursor_step"
+"$AFCE" = "seqED_cursor_wrap"
+"$B06E" = "seqED_ctrl_prefix"
+"$B075" = "seqED_super_set"
+"$B134" = "seqED_cbm_shift_arm"
+"$B177" = "seqED_ctrl_cbm"
+"$B187" = "seqED_speed_arm"
+"$B27D" = "seqED_voice_selector_check"
+# seqED writer endpoints
+"$B396" = "writer_sidcall"
+"$B3DF" = "writer_note"
+"$B3F6" = "writer_clear_note"
+"$B3FF" = "writer_speed"
+# seqLIST writer endpoints + helpers
+"$E13E" = "seqLIST_helper"
+"$E149" = "writer_seqlist_advance"
+"$E211" = "writer_seqlist_digit"
+"$E233" = "writer_seqlist_clear"
+"$E23C" = "writer_seqlist_supercmd"
+"$E41E" = "writer_seqlist_row_clone"
+"$E444" = "writer_seqlist_row_insert"
+"$E52C" = "writer_seqlist_dec"
+"$E53E" = "writer_seqlist_inc"
+# sidTAB writer endpoints + staging
+"$BDA4" = "sidTAB_staging"
+"$BDF3" = "sidTAB_helper"
+"$BE15" = "sidTAB_shifted_helper"
+"$C15F" = "writer_sidtab_digit"
+"$C146" = "writer_sidtab_toggle"
+"$C199" = "writer_sidtab_clear_advance"
+"$C1AB" = "writer_sidtab_inc"
+"$C1CE" = "writer_sidtab_dec"
+"$C211" = "writer_sidtab_supercmd"
+"$C352" = "writer_sidtab_cbm_shift_a"
+"$C36A" = "writer_sidtab_inst_row"
+"$C406" = "writer_sidtab_cbm_shift_b"
+# Secondary-disk-mode writer (reached only via $C491)
+"$C4FA" = "writer_disk_filename"
+# Global pre-dispatch (called from main loop *before* $0939 mode
+# dispatch). Catches voice-mute toggles, F-keys, and the LSHIFT+X
+# disk-menu chord (at $8244 → $7423 → $75DB nested input loop).
+"$80C4" = "global_pre_dispatch"
+"$8234" = "global_shift_modifier_arm"
+"$8244" = "shift_x_disk_menu_chord"  # LSHIFT+X handler entry
+# Visible disk menu — the nested UI loop the harness drives.
+# $7423 is the save-UI / menu entry helper called from $8244.
+# $75DB is the input loop proper: paints the menu, scans keys at
+# $7618, dispatches at $7629+ (bare SPACE refresh, COMMA/PERIOD
+# drive nav, S save, LEFTARROW exit). Runs nested under the main
+# loop and suspends $0939 dispatch for the menu's lifetime — so
+# `$7167` stays at $01 (seqED) while the menu is up.
+"$7423" = "save_ui_entry"
+"$75DB" = "disk_menu_input_loop"
+"$7618" = "disk_menu_kbd_scan"
+"$7629" = "disk_menu_prev_drive_arm"  # bare COMMA → DEC $BA (also dispatch entry)
+"$763A" = "disk_menu_next_drive_arm"  # bare PERIOD → INC $BA
+"$7643" = "disk_menu_refresh_arm"  # bare SPACE → JMP $75DB
+"$76B6" = "disk_menu_exit_arm"  # bare LEFTARROW
+"$76E4" = "disk_menu_save_arm"  # bare 'S'
+# Secondary disk mode entry (CTRL+/ in sidTAB → mode = $20)
+"$BD5D" = "sidTAB_ctrl_slash_arm"
+"$BD6A" = "mode_disk_set"  # sole LDA #$20; STA $7167
+# Post-LOAD decoder (RAM-under-I/O at $D6xx/$D7xx; banked-in by
+# $0A78 setting $01=#$35).
+"$D6B8" = "decoder_emit_byte_inc"  # STA ($FD),Y + INC $FD + count
+"$D6C9" = "decoder_block_helper"  # 2× JSR $D74C wrappers
+"$D709" = "decoder_loop_entry"  # LDX #$00 / loop top (probe-confirmed)
+"$D712" = "decoder_fill_jump"  # JMP $D732 (fall-into fill-loop)
+"$D732" = "decoder_emit_byte_dec"  # downward-fill writer
+"$D74C" = "decoder_src_decr"  # decrement source pointer ($02/$03) by 1
+# Save-encoder chain. Not in entrypoints.json
+# because the trace_runner moved the save earlier in the sweep
+# (gotcha #9 fix) — these get executed only when a real defMON SAVE
+# runs. SEEDed here so the emitter disassembles them; annotations
+# in tools/re/annotations.toml describe each routine.
+"$CE81" = "save_prep_orchestrator"  # JSR $CF2A / $CF6A / $CFEF
+"$CEB2" = "decoder_load_setup"  # patches $D60D/$D60E from $AE/$AF-3
+"$CF2A" = "save_prep_markers"  # fill empty song-position slots with $11
+"$CFEF" = "save_prep_zero_pat_base"  # zero $1A00..$1AFF
+"$CF6A" = "save_prep_arranger_scan"  # arranger pat-num search
+# Code reachable only via indirect JSR / self-mod (no direct
+# JSR/JMP-abs caller). The dynamic sweep doesn't exercise these
+# paths so they're missing from trace/entrypoints.json; SEEDed
+# here so the emitter disassembles them as instructions instead
+# of `.byte` data.
+"$B21A" = "seqED_auto_advance_via_b2c3"  # variant of $B20D, writer=$B2C3
+"$B3C8" = "writer_seqED_speed_or_value"  # CBM/CTRL writer-arm dispatch
+"$B5A1" = "writer_seqED_pat_base_resolve"  # pat_base resolver
+"$B5B0" = "writer_seqED_kbd_xy_preload"  # kbd_modifiers → X/Y stride preload
+"$B5C0" = "writer_seqED_jmp_to_paint"  # 1-byte JMP $B5EB trampoline
+"$B5C3" = "writer_seqED_pattern_to_screen"  # copy ($02),Y pattern row to screen
+"$B5EB" = "writer_seqED_screen_to_pattern"  # inverse: copy ($02),Y → ($FD),Y
+"$B607" = "writer_seqED_pattern_copy_v3"  # adjacent variant
+"$B623" = "writer_seqED_jmp_screen_to_pat"  # 3-byte JMP $B5EB trampoline
+"$B626" = "writer_seqED_flag_byte_merge"  # merge flag-byte high/low nibbles
+"$B660" = "writer_seqED_pat_base_high"  # alt pat_base resolver
+"$C2D8" = "sidTAB_C2D8_dispatch_body"  # $C2D7 is the self-mod operand byte
+"$CC9D" = "sid2_pitch_pw_clamp_commit"  # SID#2 PS sweep clamp + commit
+"$CE16" = "sid2_sidtab_ctrl_accumulator"  # SID#2 sidtab CTRL accumulator
+"$CEFE" = "sid2_jp_marker_walker"  # SID#2 JP-marker mirror walker
+"$D02C" = "load_decoder_setup_chain"  # JSR D0CC/D1E4/D3DF/D51E/D365
+"$D28C" = "load_decoder_continuation_d28c"  # past the $D289 infinite loop
+"$D30F" = "load_decoder_pat_base_walk"  # walk $1A00/$1A80 → ($FD/$FE)
+# ── Super-cmd parser ($8641 state machine).
+# Prefix phase: CTRL+letter sets $71C0 (super_cmd_flags) to a bitmask.
+# Digit phase: $868B reads $71C0 and dispatches to lo/hi-nibble arms.
+# Names use SCREEN-CODE letter (the actual decoded key per $0F90 LUT),
+# not the wiki's user-facing letter (which is shifted by one in some
+# places). See annotations.toml [function.$8641] for the full table.
+"$8604" = "hex_digit_validate"  # decoded-key → 0..F nibble
+"$861D" = "super_flag_or"  # ORA $71C1 (super-cmd extra mask)
+"$8624" = "super_arg_buffer_init"  # paint typed-arg prompt
+"$85D5" = "super_init_full"  # full super-cmd state reset
+"$85F8" = "super_set_active"  # mark super-cmd mode active
+"$85FE" = "super_enter_status"  # 'enter super mode' init
+"$8641" = "super_cmd_dispatch"  # parser entry (called from main_loop)
+"$86BE" = "super_cmd_s_lo_nibble"  # $71C0==$01: S 1st digit
+"$86DB" = "super_cmd_s_hi_nibble"  # $71C0==$02: S 2nd digit
+"$86F5" = "super_cmd_terminate"  # shared exit (lo committed/abort)
+"$86FB" = "super_cmd_w_lo_nibble"  # $71C0==$04: W 1st digit
+"$8717" = "super_cmd_r_lo_nibble"  # $71C0==$10: R 1st digit
+"$8734" = "super_cmd_wr_hi_nibble"  # $71C0==$20: shared W/R 2nd digit
+"$8751" = "super_cmd_q_lo_nibble"  # $71C0==$40: Q 1st digit
+"$876E" = "super_cmd_q_hi_nibble"  # $71C0==$80: Q 2nd digit
+"$878B" = "super_cmd_z_arm"  # $71C0==$08: Z (single-digit)
+# ── $82xx CBM+F-key dispatch arms.
+# Reached from $80C4 global_pre_dispatch → $8234 modifier cascade.
+# CMP arms below all JMP to per-action handlers in $0Dxx.
+"$8282" = "cbm_only_modifier_arm"  # CPX #$20 entry
+"$82A9" = "cbm_shift_modifier_arm"  # CPX #$30 entry
+"$82D0" = "ctrl_only_modifier_arm"  # CPX #$04 entry
+"$828C" = "speedadj_cbm_f1_bumpup"  # JMP $0D3C with A=$01
+"$8295" = "speedadj_cbm_f3_bumpup_inv"  # JMP $0D3C with A=$80
+"$829C" = "speedadj_cbm_f5_subframe_up"  # JMP $0DD6
+"$82A3" = "speedadj_cbm_f7_shiftleft"  # JMP $0D5F
+"$82B3" = "speedadj_cbmshift_f1_bumpdown"  # JMP $0D4B with A=$01
+"$82BC" = "speedadj_cbmshift_f3_bumpdown_inv"  # JMP $0D4B with A=$80
+"$82C3" = "speedadj_cbmshift_f5_subframe_dn"  # JMP $0DE3
+"$82CA" = "speedadj_cbmshift_f7_shiftright"  # JMP $0D69
+# ── Speed-adjust sub-arms ($0Dxx). All share the $0DAC write-back tail
+# (Timer-A → CIA1 $DD04/$DD05). Dispatched by the $82xx parser arms above.
+"$0D3C" = "speedadj_bump_up"  # ADC Timer-A
+"$0D4B" = "speedadj_bump_down"  # SBC Timer-A
+"$0D5F" = "speedadj_shift_left"  # ROL Timer-A (×2)
+"$0D69" = "speedadj_shift_right"  # LSR Timer-A (÷2 with $0800 floor)
+"$0D79" = "speedadj_preset_loader"  # LSHIFT+F1/F3/F5/F7 presets
+"$0DAC" = "speedadj_writeback_tail"  # Timer-A → DD04/DD05 + status repaint
+"$0DD6" = "speedadj_subframe_up"  # CBM+F5: $715C += 1 (clamp 8)
+"$0DE3" = "speedadj_subframe_down"  # CBM+SHIFT+F5: $715C -= 1 (clamp 1)
+"$0DED" = "speedadj_status_repaint"  # shared tail of $0DD6/$0DE3
+# ── IEC encoder/save band ($7F0x).
+# Custom bit-bang IEC primitives — NOT KERNAL.
+"$7F02" = "iec_tx_byte"  # send 1 byte with ATN handshake
+"$7F4E" = "iec_clk_pulse"  # pulse CLK line (sync from player)
+"$7F6F" = "vic_display_on"  # $D011 bit 4 SET (24-row display)
+"$7F78" = "vic_display_off"  # $D011 bit 4 CLEAR (blank)
+"$7F81" = "iec_bus_quiesce"  # 256-iter bit-bang IEC reset
+# ── Status-line print family ($83xx). Used by super-cmd arms +
+# disk-menu paint + Timer-A status display.
+"$838C" = "statusline_clear"  # clear status line buffer
+"$83B6" = "statusline_print_char"  # A = char to print
+"$83D5" = "statusline_print_hex_byte"  # X = byte → two hex digits
+"$83E2" = "statusline_print_zstring"  # X/Y = pointer to zstring
+"$83F9" = "statusline_scroll_left"  # scroll status line left
