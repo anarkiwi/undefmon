@@ -30,13 +30,13 @@ import bisect
 import functools
 import re
 import tomllib
-from collections.abc import Callable
 from pathlib import Path
 
-from tools.re import branches, decoder, smc
+from vagrant_moses import regnames
+
+from tools.re import branches, decoder, smc, values
 from tools.re.decoder import END_ADDR_EXCL, LOAD_ADDR
 from tools.re.dasm6502 import (
-    fixed_operand,
     operand_bytes,
     KICKASS_DUP_MNEMONICS,
     emit_instruction,
@@ -1623,180 +1623,8 @@ def _render_memory_map_grid(
     return lines
 
 
-# ── Hardware-register flag/value decoders ────────────────────────────
-# Maps a hardware-register address to a function that turns the byte
-# value being written into a short human-readable hint. Used by the emit
-# loop to append a `; <decode>` tail to STA/STX/STY instructions whose
-# target is a known register AND whose immediate value is known from an
-# immediately-preceding LDA/LDX/LDY #imm. Hints are deliberately terse
-# — the goal is to surface the operational intent (`enable IRQ on
-# raster`, `BASIC off, KERNAL+I/O in`) without restating the full
-# register's bit layout, which lives in the C64 reference docs.
-
-
-def _decode_cpu_port(v: int) -> str:
-    parts = []
-    parts.append("BASIC " + ("in" if v & 0x01 else "out"))
-    parts.append("KERNAL " + ("in" if v & 0x02 else "out"))
-    parts.append("I/O " if v & 0x04 else "char ROM")
-    if v & 0x20:
-        parts.append("cas motor off")
-    return ", ".join(parts)
-
-
-def _decode_vic_cr1(v: int) -> str:
-    parts = []
-    if v & 0x80:
-        parts.append("RST8")
-    parts.append("ECM" if v & 0x40 else "ECM off")
-    parts.append("BMM" if v & 0x20 else "text")
-    parts.append("DEN" if v & 0x10 else "blank")
-    parts.append("25 rows" if v & 0x08 else "24 rows")
-    yscroll = v & 0x07
-    parts.append(f"yscroll={yscroll}")
-    return ", ".join(parts)
-
-
-def _decode_vic_cr2(v: int) -> str:
-    parts = []
-    if v & 0x20:
-        parts.append("RES")
-    parts.append("MCM" if v & 0x10 else "MCM off")
-    parts.append("40 cols" if v & 0x08 else "38 cols")
-    parts.append(f"xscroll={v & 0x07}")
-    return ", ".join(parts)
-
-
-def _decode_vic_mem_ptr(v: int) -> str:
-    matrix_base = ((v >> 4) & 0x0F) * 0x0400
-    char_base = ((v >> 1) & 0x07) * 0x0800
-    return f"matrix=${matrix_base:04X}, char=${char_base:04X}"
-
-
-def _decode_vic_irq_mask(v: int) -> str:
-    parts = []
-    if v & 0x01:
-        parts.append("raster")
-    if v & 0x02:
-        parts.append("sprite-bg coll")
-    if v & 0x04:
-        parts.append("sprite-sprite coll")
-    if v & 0x08:
-        parts.append("light pen")
-    return "enable " + ("/".join(parts) if parts else "none")
-
-
-def _decode_vic_sprite_enable(v: int) -> str:
-    on = [str(i) for i in range(8) if v & (1 << i)]
-    return f"sprites on: {'/'.join(on) if on else 'none'}"
-
-
-def _decode_sid_ctrl(v: int) -> str:
-    waves = []
-    if v & 0x10:
-        waves.append("TRI")
-    if v & 0x20:
-        waves.append("SAW")
-    if v & 0x40:
-        waves.append("PUL")
-    if v & 0x80:
-        waves.append("NOI")
-    parts = ["+".join(waves) or "wave off"]
-    if v & 0x01:
-        parts.append("GATE")
-    if v & 0x02:
-        parts.append("SYNC")
-    if v & 0x04:
-        parts.append("RING")
-    if v & 0x08:
-        parts.append("TEST")
-    return " ".join(parts)
-
-
-def _decode_sid_vol_filter(v: int) -> str:
-    parts = [f"vol={v & 0x0F}"]
-    if v & 0x10:
-        parts.append("LP")
-    if v & 0x20:
-        parts.append("BP")
-    if v & 0x40:
-        parts.append("HP")
-    if v & 0x80:
-        parts.append("V3 mute")
-    return ", ".join(parts)
-
-
-def _decode_cia_icr(v: int) -> str:
-    action = "enable" if v & 0x80 else "disable"
-    sources = []
-    if v & 0x01:
-        sources.append("TA")
-    if v & 0x02:
-        sources.append("TB")
-    if v & 0x04:
-        sources.append("TOD")
-    if v & 0x08:
-        sources.append("SP")
-    if v & 0x10:
-        sources.append("FLAG")
-    return f"{action} " + ("/".join(sources) if sources else "(no sources)")
-
-
-def _decode_cia_cra(v: int) -> str:
-    parts = []
-    parts.append("start TA" if v & 0x01 else "stop TA")
-    if v & 0x02:
-        parts.append("PB6 out")
-    parts.append("one-shot" if v & 0x08 else "continuous")
-    if v & 0x10:
-        parts.append("force load")
-    parts.append("count CNT" if v & 0x20 else "count φ2")
-    if v & 0x40:
-        parts.append("SP out")
-    parts.append("TOD 50Hz" if v & 0x80 else "TOD 60Hz")
-    return ", ".join(parts)
-
-
-def _decode_cia_crb(v: int) -> str:
-    parts = []
-    parts.append("start TB" if v & 0x01 else "stop TB")
-    if v & 0x02:
-        parts.append("PB7 out")
-    parts.append("one-shot" if v & 0x08 else "continuous")
-    if v & 0x10:
-        parts.append("force load")
-    src = (v >> 5) & 0x03
-    parts.append(
-        ["count φ2", "count CNT", "count TA underflow", "count TA underflow & CNT"][src]
-    )
-    if v & 0x80:
-        parts.append("TOD-alarm-set mode")
-    return ", ".join(parts)
-
-
-HW_IMM_DECODERS: dict[int, Callable[[int], str]] = {
-    0x0001: _decode_cpu_port,
-    0xD011: _decode_vic_cr1,
-    0xD015: _decode_vic_sprite_enable,
-    0xD016: _decode_vic_cr2,
-    0xD018: _decode_vic_mem_ptr,
-    0xD019: _decode_vic_irq_mask,  # write-1-to-clear; same bit layout
-    0xD01A: _decode_vic_irq_mask,
-    0xD404: _decode_sid_ctrl,
-    0xD40B: _decode_sid_ctrl,
-    0xD412: _decode_sid_ctrl,
-    0xD504: _decode_sid_ctrl,
-    0xD50B: _decode_sid_ctrl,
-    0xD512: _decode_sid_ctrl,
-    0xD418: _decode_sid_vol_filter,
-    0xD518: _decode_sid_vol_filter,
-    0xDC0D: _decode_cia_icr,
-    0xDD0D: _decode_cia_icr,
-    0xDC0E: _decode_cia_cra,
-    0xDD0E: _decode_cia_cra,
-    0xDC0F: _decode_cia_crb,
-    0xDD0F: _decode_cia_crb,
-}
+# SID mirrors past the second SID, where defMON uses the RAM instead.
+_SID_MIRRORS = range(0xD520, 0xD800)
 
 
 def _emit_memory_map(
@@ -2308,6 +2136,7 @@ def emit_source(
     switch_dispatchers: dict[int, dict] | None = None,
     register_inputs: dict[int, dict[str, int]] | None = None,
     reg_effects: dict[int, dict] | None = None,
+    written: dict[int, int] | None = None,
 ) -> tuple[int, int]:
     """Emit the .s body. Returns (instr_count, data_byte_count).
 
@@ -2356,6 +2185,7 @@ def emit_source(
     switch_dispatchers = switch_dispatchers or {}
     register_inputs = register_inputs or {}
     reg_effects = reg_effects or {}
+    written = written or {}
 
     # SMC-target audit: every address that's the operand of an
     # STA/STX/STY-abs anywhere in the disassembled image. The imm-mode
@@ -3128,21 +2958,6 @@ def emit_source(
     # the active text encoding is sticky — track it so we only emit
     # so we only emit a switch directive when it actually changes.
     current_enc: str = "none"
-    # Sliding window of recently emitted instruction PCs, used to find
-    # each branch's flag-setter. Cleared whenever we cross a branch
-    # target (the inbound flag state is unknown from another arrival
-    # path) and whenever data interrupts the code stream.
-    recent_instr_pcs: list[int] = []
-    WINDOW_DEPTH = 8
-
-    # Last `LDA/LDX/LDY #imm` value per register, used to decode the byte
-    # being written to a hardware register on the next STA/STX/STY. Set
-    # by the LD?-imm emit path, consumed (and cleared) by the
-    # corresponding ST? emit path, and invalidated whenever any other
-    # instruction emits (so we never decode against a stale immediate
-    # from many instructions back).
-    prev_imm: dict[str, int | None] = {"a": None, "x": None, "y": None}
-
     # {start_addr: segment_dict} for O(1) entry-point lookup.
     seg_starts = {s["start"]: s for s in segments if base <= s["start"] < end_excl}
     # End-points where we emit the closing rule.
@@ -3962,13 +3777,6 @@ def emit_source(
                 _enter_block(pc)
             if pc in seq_inline_comments:
                 fh.write(f";     {seq_inline_comments[pc]}\n")
-            # When this PC is a branch target the inbound flag state is
-            # unknown — drop the predecessor window so the next branch
-            # doesn't reach into instructions from an unrelated arrival
-            # path.
-            if pc in branch_targets:
-                recent_instr_pcs = []
-                prev_imm = {"a": None, "x": None, "y": None}
             mnem, mode, n = instr_at[pc]
             mnem_lower = mnem.lower()
             p1, p2 = operand_bytes(mem, pc, n)
@@ -4044,22 +3852,14 @@ def emit_source(
 
             cond_text = branch_text.get(pc)
 
-            # Hardware-register decode: when this is a STA/STX/STY into
-            # a register listed in HW_IMM_DECODERS and the immediately
-            # prior instruction was a matching LD?-imm, append a short
-            # hint decoding the bits being written (e.g. "BASIC off,
-            # KERNAL+I/O in" for CPU_PORT). The strict "immediately
-            # prior" rule avoids false positives from any intervening
-            # instruction that would have invalidated the register's
-            # contents — see prev_imm bookkeeping below.
+            # A store of one known value into a described chip register.
             hw_text = None
-            if mnem_lower in ("sta", "stx", "sty") and mode in ("abs", "absx", "absy"):
+            if pc in written and mode in ("abs", "absx", "absy"):
                 tgt = p1 | (p2 << 8)
-                reg = mnem_lower[-1]  # 'a', 'x', or 'y'
-                imm = prev_imm.get(reg)
-                if tgt in HW_IMM_DECODERS and imm is not None:
-                    reg_name = labels.get(tgt, f"${tgt:04X}")
-                    hw_text = f"{reg_name} := {HW_IMM_DECODERS[tgt](imm)}"
+                if tgt not in _SID_MIRRORS and (
+                    said := regnames.describe(tgt, written[pc])
+                ):
+                    hw_text = f"{labels.get(tgt, f'${tgt:04X}')} := {said}"
             # SMC-immediate comment: classify the operand byte at pc+1
             # for any imm-mode 2-byte instruction (LDA/LDX/LDY/CMP/CPX/
             # CPY/ADC/SBC/AND/ORA/EOR). Three outcomes:
@@ -4088,23 +3888,11 @@ def emit_source(
                 tail_parts.append(f"; {smc_imm_text}")
             tail = ("  " + "  ".join(tail_parts)) if tail_parts else ""
 
-            # Update prev_imm bookkeeping. LD?-imm seeds the matching
-            # register's slot; every other instruction invalidates all
-            # three (safer than tracking arithmetic / transfers).
-            if mode == "imm" and mnem_lower in ("lda", "ldx", "ldy"):
-                seeded = mnem_lower[-1]
-                prev_imm = {"a": None, "x": None, "y": None, seeded: p1}
-            else:
-                prev_imm = {"a": None, "x": None, "y": None}
-
             if with_bytes:
                 bytes_hex = " ".join(f"{mem[pc + i]:02X}" for i in range(n))
                 fh.write(f"{line}; ${pc:04X}  {bytes_hex}{tail}\n")
             else:
                 fh.write(f"{line.rstrip()}    ; ${pc:04X}{tail}\n")
-            recent_instr_pcs.append(pc)
-            if len(recent_instr_pcs) > WINDOW_DEPTH:
-                recent_instr_pcs.pop(0)
             pc += n
             if pc in seg_ends:
                 emit_segment_footer(seg_ends[pc])
@@ -4119,12 +3907,8 @@ def emit_source(
             pc += 1
             pending_start = pc
             continue
-        # data byte — also breaks the predecessor window since the next
-        # instruction is reached from elsewhere, not by fall-through.
         if not pending_data:
             pending_start = pc
-            recent_instr_pcs = []
-            prev_imm = {"a": None, "x": None, "y": None}
         pending_data.append(mem[pc])
         data_count += 1
         pc += 1
@@ -4278,12 +4062,10 @@ def load_register_inputs(
     Returns ``{entry_pc: {"a"|"x"|"y": var_addr_int}}``. The var name is
     resolved by reverse-lookup against the annotation catalogue (every
     region with a ``name`` field is a candidate). Unresolved names raise
-    SystemExit — typos in this field would silently break the imm-subst
-    walker without it.
+    SystemExit.
 
-    Used by ``build_imm_substitutions`` to seed register provenance at
-    each declared function entry, propagating enum bindings across the
-    JSR/JMP boundaries the straight-line walker can't follow.
+    ``values.definitions`` takes them as what the registers hold at each
+    declared function entry.
     """
     name_to_addr: dict[str, int] = {}
     for addr, body in annotations.items():
@@ -4311,169 +4093,6 @@ def load_register_inputs(
             resolved[reg] = name_to_addr[var_name]
         out[addr] = resolved
     return out
-
-
-def build_imm_substitutions(
-    mem: bytes,
-    instr_at: dict,
-    value_names: dict[int, dict[int, str]],
-    register_inputs: dict[int, dict[str, int]] | None = None,
-    compared: dict[int, tuple[int, int]] | None = None,
-) -> dict[int, str]:
-    """Walk instructions in PC order, track A/X/Y provenance, and
-    return {pc_of_imm_instr: symbolic_name} for every immediate whose
-    value is provably bound to an enum-bound variable's value_names.
-
-    Patterns recognised:
-
-      * ``lda/ldx/ldy #imm`` followed by ``sta/stx/sty enum_var`` —
-        the imm at the LD-IMM PC gets the enum's symbolic name.
-      * ``lda/ldx/ldy enum_var`` followed by ``cmp/cpx/cpy #imm`` —
-        the imm at the CMP PC gets the symbolic name.
-
-    ``register_inputs`` — optional ``{entry_pc: {reg: var_addr, ...}}``
-    map sourced from `[function."$XXXX"].register_inputs` entries in
-    annotations.toml. Seeds the walker's A/X/Y provenance whenever it
-    reaches a function entry that declares register inputs. Lets
-    cpy/cmp inside a dispatcher arm pick up the enum even when the
-    LDY happens in the caller across a JSR boundary — e.g.
-    `ldy kbd_decoded_key / jsr sidtab_cascade` reaches the arm with
-    Y still bound to kbd_decoded_key, but the walker can't see that
-    without the explicit hint.
-
-    ``compared`` — ``{setter_pc: (variable, value)}`` of the comparisons
-    behind the conditional branches. Names the immediates the linear walk
-    loses track of, such as the later arms of a cascade.
-
-    Branches, jumps, and any reg-mutating instruction (and/ora/eor,
-    inx/iny, transfers, …) clear the corresponding register state, so
-    only short straight-line windows match. The walker is intentionally
-    conservative: false positives would rewrite a literal that isn't
-    actually a member of the enum.
-    """
-    if not value_names:
-        return {}
-    register_inputs = register_inputs or {}
-    pcs_sorted = sorted(instr_at.keys())
-    # Register state: None | ("imm", value, imm_pc) | ("var", var_addr)
-    A = X = Y = None
-    subs: dict[int, str] = {}
-
-    # Only function-end / call-site control transfers reset register
-    # state in the PC-order linear walk. Conditional branches and bare
-    # JMPs let the next instruction (in PC order) keep the provenance
-    # we already have — JMPs because at runtime they preserve all
-    # registers, conditional branches because the fall-through path
-    # by definition keeps the predecessor's state. JSR / RTS / RTI
-    # are the boundary cases: a called routine may clobber anything,
-    # and a return restores the pre-JSR state (which the walker
-    # doesn't track across the call). Cross-block JMPs that DO need
-    # a register-state hint at the target should declare
-    # `register_inputs` at the target function so the seed restores it.
-    BRANCH_OPS = {"jsr", "rts", "rti"}
-
-    for pc in pcs_sorted:
-        # Function-entry seed: if this PC is the start of a function
-        # whose annotation declared register_inputs, override whatever
-        # the walker's PC-order state has and bind A/X/Y to the
-        # declared enum-var addresses.
-        seeds = register_inputs.get(pc)
-        if seeds:
-            for reg_letter, var_addr in seeds.items():
-                if var_addr not in value_names:
-                    continue
-                provenance = ("var", var_addr)
-                if reg_letter == "a":
-                    A = provenance
-                elif reg_letter == "x":
-                    X = provenance
-                elif reg_letter == "y":
-                    Y = provenance
-
-        mnem, mode, n = instr_at[pc]
-        op = mnem.lower()
-        p1, p2 = operand_bytes(mem, pc, n)
-
-        if mode == "imm":
-            if op == "lda":
-                A = ("imm", p1, pc)
-                continue
-            if op == "ldx":
-                X = ("imm", p1, pc)
-                continue
-            if op == "ldy":
-                Y = ("imm", p1, pc)
-                continue
-            if op in ("cmp", "cpx", "cpy"):
-                reg = {"cmp": A, "cpx": X, "cpy": Y}[op]
-                if reg is not None and reg[0] == "var":
-                    var_addr = reg[1]
-                    if var_addr in value_names and p1 in value_names[var_addr]:
-                        subs[pc] = value_names[var_addr][p1]
-                continue
-            # AND/ORA/EOR/etc with imm clobbers A but doesn't bind it
-            if op in ("and", "ora", "eor", "adc", "sbc"):
-                A = None
-                continue
-            continue
-
-        addr = fixed_operand(mode, p1, p2)
-        if mode in ("abs", "zp") and addr is not None:
-            if op == "sta" and A is not None and A[0] == "imm":
-                if addr in value_names and A[1] in value_names[addr]:
-                    subs[A[2]] = value_names[addr][A[1]]
-            elif op == "stx" and X is not None and X[0] == "imm":
-                if addr in value_names and X[1] in value_names[addr]:
-                    subs[X[2]] = value_names[addr][X[1]]
-            elif op == "sty" and Y is not None and Y[0] == "imm":
-                if addr in value_names and Y[1] in value_names[addr]:
-                    subs[Y[2]] = value_names[addr][Y[1]]
-            elif op == "lda":
-                A = ("var", addr) if addr in value_names else None
-            elif op == "ldx":
-                X = ("var", addr) if addr in value_names else None
-            elif op == "ldy":
-                Y = ("var", addr) if addr in value_names else None
-            elif op in ("and", "ora", "eor", "adc", "sbc"):
-                A = None
-            elif op in ("inc", "dec"):
-                pass  # memory-only; registers untouched
-            continue
-
-        # Implied / transfer / branch / etc. — conservative state
-        # clearing for anything that touches the registers. Transfers
-        # only clobber the destination; the source is preserved.
-        if op == "tax":
-            X = None  # A → X (A preserved)
-        elif op == "txa":
-            A = None  # X → A (X preserved)
-        elif op in ("inx", "dex"):
-            X = None
-        elif op == "tay":
-            Y = None  # A → Y (A preserved)
-        elif op == "tya":
-            A = None  # Y → A (Y preserved)
-        elif op in ("iny", "dey"):
-            Y = None
-        elif op in ("pla", "tsx"):
-            A = None if op == "pla" else A
-            X = None if op == "tsx" else X
-        elif op in ("rol", "ror", "asl", "lsr") and mode == "acc":
-            A = None
-        elif op in BRANCH_OPS:
-            # Conservative: clear all on any control transfer. (A more
-            # precise walker would re-converge at branch targets, but
-            # the false-negative cost is fine — we just won't rewrite
-            # across branches.)
-            A = X = Y = None
-
-    # The comparisons the linear walk cannot follow across a branch.
-    for setter, (variable, value) in (compared or {}).items():
-        name = value_names.get(variable, {}).get(value)
-        if name and instr_at[setter][1] == "imm":
-            subs.setdefault(setter, name)
-
-    return subs
 
 
 def load_byte_runs(annotations_path: Path) -> dict[int, list[dict]]:
@@ -4801,9 +4420,7 @@ def main(argv: list[str] | None = None) -> int:
         smc_targets = effects.smc_dispatch_targets(Path(args.annotations))
         reg_effects = {
             int(k.lstrip("$"), 16): v
-            for k, v in effects.analyze(
-                mem, instr_at, fn_entries, args.start, args.end, smc=smc_targets
-            ).items()
+            for k, v in effects.analyze(mem, instr_at, fn_entries, smc_targets).items()
         }
 
     # Per-PC IMM operand overrides (manual `[imm."$XXXX"]` entries).
@@ -4823,24 +4440,21 @@ def main(argv: list[str] | None = None) -> int:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with out_path.open("w", encoding="utf-8") as fh:
         register_inputs_map = load_register_inputs(annotations)
+        image = decoder.Image(mem, instr_at, consumed)
         tested: dict[int, branches.Condition] = {}
+        imm_subs_map: dict[int, str] = {}
+        written: dict[int, int] = {}
         if not args.bytes_only:
-            tested = branches.tests(
-                decoder.Image(mem, instr_at, consumed), patched.dispatch, patches
+            code = values.definitions(
+                image, patched.dispatch, patches, register_inputs_map
             )
+            tested = branches.tests(code)
+            imm_subs_map = values.names(code, image, value_names_per_var)
+            written = values.written(code, image)
         blocks, block_names = build_block_pc_index(annotations, instr_at)
         prose = branches.Prose(
             lambda addr: _name_for_address(addr, labels, blocks, block_names),
             value_names_per_var,
-            lambda pc: register_inputs_map.get(_nearest_block_pc(pc, blocks), {}),
-        )
-        compared = {
-            test.setter: known
-            for pc, test in tested.items()
-            if test.setter is not None and (known := prose.constant(test, pc))
-        }
-        imm_subs_map = build_imm_substitutions(
-            mem, instr_at, value_names_per_var, register_inputs_map, compared
         )
         imm_subs_map.update(imm_overrides_map)
         ka_fh = _KickAssWriter(fh)
@@ -4861,16 +4475,15 @@ def main(argv: list[str] | None = None) -> int:
             imm_subs=imm_subs_map,
             value_names_per_var=value_names_per_var,
             branch_text={
-                **{pc: prose.test(test, pc) for pc, test in tested.items()},
+                **{pc: prose.test(test) for pc, test in tested.items()},
                 **branch_condition_overrides,
             },
             named_constants=named_constants,
             smc_dispatch=patched.dispatch,
             smc_branch=patched.branch,
             smc_opcode=patched.opcode,
-            switch_dispatchers=branches.cascades(
-                tested, prose, decoder.Image(mem, instr_at, consumed)
-            ),
+            switch_dispatchers=branches.cascades(tested, prose, image),
+            written=written,
             register_inputs=register_inputs_map,
             reg_effects=reg_effects,
         )

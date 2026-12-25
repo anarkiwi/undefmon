@@ -1,23 +1,12 @@
-"""Minimal 6502 disassembler for defMON RE work.
+"""Kick Assembler operands for the instructions of the image.
 
-The opcode table is ``cloudchaymber.isa``'s. Output is one line per
-instruction. Branch + jump targets are computed and shown in operand. Address
-labels are emitted from a caller-supplied label dict.
-
-Usage as library:
-    from tools.re.dasm6502 import disassemble
-    for line in disassemble(mem, start, end_excl, labels={0x0B8B: "irq_main"}):
-        print(line)
-
-Usage as CLI:
-    python3 -m tools.re.dasm6502 --bin artefacts/defmon-static.bin --start 0xB8B --len 200
-"""
+``emit_instruction`` renders an operand with the labels, record fields, hardware
+regions and value names that apply to it. For a plain listing of any range, use
+``dejennings dis``."""
 
 from __future__ import annotations
 
-import argparse
 import bisect
-from pathlib import Path
 
 from cloudchaymber import isa
 
@@ -33,57 +22,20 @@ OPS: dict[int, tuple[str, str, int]] = {
     if name != "JAM"
 }
 
+_WORD_FORMATS = {"abs": "{}", "absx": "{},x", "absy": "{},y", "ind": "({})"}
+_BYTE_FORMATS = {
+    "zp": "{}",
+    "zpx": "{},x",
+    "zpy": "{},y",
+    "indx": "({},x)",
+    "indy": "({}),y",
+}
+
 # Duplicate-encoding undocumented opcodes whose canonical mnemonic
 # (`anc`/`sbc`) assembles to the OTHER encoding ($0B/$E9). Kick Assembler
 # provides `anc2`/`sbc2` to reproduce these exact bytes; the emitter uses
 # this map to pick the right mnemonic for them.
 KICKASS_DUP_MNEMONICS = {0x2B: "anc2", 0xEB: "sbc2"}
-
-
-# Operand suffix per addressing mode.
-def fmt_operand(
-    mode: str, p1: int, p2: int, pc: int, labels: dict[int, str]
-) -> tuple[str, int | None]:
-    """Returns (text, target_addr_or_None). target is set for abs/abx/aby/ind/rel
-    so callers can build cross-references."""
-
-    def lbl(addr: int) -> str:
-        return labels.get(addr, f"${addr:04X}")
-
-    if mode == "impl":
-        return "", None
-    if mode == "imm":
-        return f"#${p1:02X}", None
-    if mode == "zp":
-        return f"${p1:02X}", p1
-    if mode == "zpx":
-        return f"${p1:02X},X", None
-    if mode == "zpy":
-        return f"${p1:02X},Y", None
-    if mode == "indx":
-        return f"(${p1:02X},X)", None
-    if mode == "indy":
-        return f"(${p1:02X}),Y", None
-    if mode == "abs":
-        addr = p1 | (p2 << 8)
-        return lbl(addr), addr
-    if mode == "absx":
-        addr = p1 | (p2 << 8)
-        return f"{lbl(addr)},X", addr
-    if mode == "absy":
-        addr = p1 | (p2 << 8)
-        return f"{lbl(addr)},Y", addr
-    if mode == "ind":
-        addr = p1 | (p2 << 8)
-        return f"({lbl(addr)})", addr
-    if mode == "rel":
-        # relative branch: target = pc + 2 + signed(p1)
-        off = p1 if p1 < 0x80 else p1 - 256
-        target = (pc + 2 + off) & 0xFFFF
-        return lbl(target), target
-    if mode == "acc":
-        return "A", None
-    return "?", None
 
 
 def render_struct_offset(seg: dict, addr: int) -> str | None:
@@ -275,45 +227,19 @@ def emit_instruction(
     def lbl_zp(addr: int) -> str:
         return labels.get(addr, f"${addr:02X}")
 
-    if mode == "impl":
+    if mode in ("impl", "acc"):
+        # Kick Assembler reads the `a` of `lsr a` as a symbol.
         return ""
     if mode == "imm":
         if imm_subs and pc in imm_subs:
             return f"#{imm_subs[pc]}"
         return f"#${p1:02X}"
-    if mode == "zp":
-        return lbl_zp(p1)
-    if mode == "zpx":
-        return f"{lbl_zp(p1)},x"
-    if mode == "zpy":
-        return f"{lbl_zp(p1)},y"
-    if mode == "indx":
-        return f"({lbl_zp(p1)},x)"
-    if mode == "indy":
-        return f"({lbl_zp(p1)}),y"
-    if mode == "abs":
-        addr = p1 | (p2 << 8)
-        return f"{lbl(addr)}"
-    if mode == "absx":
-        addr = p1 | (p2 << 8)
-        return f"{lbl(addr)},x"
-    if mode == "absy":
-        addr = p1 | (p2 << 8)
-        return f"{lbl(addr)},y"
-    if mode == "ind":
-        addr = p1 | (p2 << 8)
-        return f"({lbl(addr)})"
     if mode == "rel":
         if branch_operand_override and pc in branch_operand_override:
             return branch_operand_override[pc]
-        off = p1 if p1 < 0x80 else p1 - 256
-        target = (pc + 2 + off) & 0xFFFF
-        return lbl(target)
-    if mode == "acc":
-        # Kick Assembler uses the bare mnemonic for accumulator mode
-        # (`lsr`, not `lsr a` — the latter parses `a` as a symbol).
-        return ""
-    return "?"
+        return lbl((pc + 2 + isa.s8(p1)) & 0xFFFF)
+    name = lbl(p1 | p2 << 8) if mode in _WORD_FORMATS else lbl_zp(p1)
+    return (_WORD_FORMATS | _BYTE_FORMATS)[mode].format(name)
 
 
 def operand_bytes(mem: bytes, pc: int, size: int) -> tuple[int, int]:
@@ -327,48 +253,3 @@ def fixed_operand(mode: str, p1: int, p2: int) -> int | None:
     if mode == "abs":
         return p1 | (p2 << 8)
     return p1 if mode == "zp" else None
-
-
-def disassemble(
-    mem: bytes,
-    start: int,
-    end: int,
-    labels: dict[int, str] | None = None,
-    stop_on_rts: bool = False,
-):
-    """Yield disassembly lines from [start, end)."""
-    labels = labels or {}
-    pc = start
-    while pc < end:
-        op = mem[pc]
-        if op not in OPS:
-            yield f"  {pc:04X}  {op:02X}                    ??? .byte ${op:02X}"
-            pc += 1
-            continue
-        mnem, mode, n = OPS[op]
-        p1, p2 = operand_bytes(mem, pc, n)
-        operand_text, _target = fmt_operand(mode, p1, p2, pc, labels)
-        bytes_text = " ".join(f"{mem[pc + i]:02X}" for i in range(n))
-        label_text = labels.get(pc, "")
-        yield f"  {pc:04X}  {bytes_text:<10}  {mnem} {operand_text:<14}  {label_text}"
-        pc += n
-        if stop_on_rts and mnem in ("RTS", "RTI", "JMP"):
-            break
-
-
-def main(argv: list[str] | None = None) -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--bin", default="artefacts/defmon-static.bin")
-    ap.add_argument("--start", type=lambda s: int(s, 0), required=True)
-    ap.add_argument("--len", dest="length", type=lambda s: int(s, 0), default=64)
-    ap.add_argument("--stop-rts", action="store_true")
-    args = ap.parse_args(argv)
-
-    mem = Path(args.bin).read_bytes()
-    end = min(args.start + args.length, 0x10000)
-    for line in disassemble(mem, args.start, end, stop_on_rts=args.stop_rts):
-        print(line)
-
-
-if __name__ == "__main__":
-    main()

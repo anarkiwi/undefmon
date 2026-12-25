@@ -1,8 +1,8 @@
-"""Unit tests for the minimal 6502 disassembler used by emit_defmon_source."""
+"""Unit tests for the opcode table and operands emit_defmon_source uses."""
 
 import unittest
 
-from tools.re.dasm6502 import OPS, disassemble, emit_instruction, fmt_operand
+from tools.re.dasm6502 import OPS, emit_instruction
 
 
 class TestOpsTable(unittest.TestCase):
@@ -112,37 +112,28 @@ class TestEmitInstruction(unittest.TestCase):
         )
         self.assertEqual(out, "color_ram_row07,x")
 
+    def test_every_addressing_mode(self):
+        """Labels name words and zero-page bytes, inside each mode's syntax."""
+        labels = {0x1012: "word", 0x12: "byte"}
+        expected = {
+            "abs": "word",
+            "absx": "word,x",
+            "absy": "word,y",
+            "ind": "(word)",
+            "zp": "byte",
+            "zpx": "byte,x",
+            "zpy": "byte,y",
+            "indx": "(byte,x)",
+            "indy": "(byte),y",
+        }
+        for mode, text in expected.items():
+            self.assertEqual(emit_instruction(mode, 0x12, 0x10, 0x0800, labels), text)
+
     def test_implicit(self):
         self.assertEqual(emit_instruction("impl", 0, 0, 0x0800), "")
 
     def test_accumulator_is_bare(self):
         self.assertEqual(emit_instruction("acc", 0, 0, 0x0800), "")
-
-
-class TestFmtOperand(unittest.TestCase):
-    def test_jmp_abs_returns_target(self):
-        _operand, target = fmt_operand("abs", 0x00, 0x10, 0x0800, {})
-        self.assertEqual(target, 0x1000)
-
-    def test_branch_relative_target(self):
-        _operand, target = fmt_operand("rel", 0x0E, 0, 0x0800, {})
-        self.assertEqual(target, 0x0810)
-
-    def test_immediate_has_no_target(self):
-        _operand, target = fmt_operand("imm", 0x42, 0, 0x0800, {})
-        self.assertIsNone(target)
-
-
-class TestDisassemble(unittest.TestCase):
-    def test_lda_imm_then_jmp(self):
-        mem = bytearray(0x10000)
-        mem[0x0800:0x0805] = b"\xa9\x42\x4c\x00\x10"
-        lines = list(disassemble(bytes(mem), 0x0800, 0x0805))
-        self.assertEqual(len(lines), 2)
-        self.assertIn("LDA", lines[0])
-        self.assertIn("#$42", lines[0])
-        self.assertIn("JMP", lines[1])
-        self.assertIn("$1000", lines[1])
 
 
 if __name__ == "__main__":

@@ -2032,7 +2032,7 @@ vic_cia_quiesce: {
 //   vic_cia_quiesce sets up IRQ-off + A←$7F; vic_cia_quiesce_body executes the actual quiesce sequence (CIA1/CIA2 ICR mask, VIC raster-IRQ disable, IRQ/break vector patch, sprite-enable clear, default banking). Reached only as fall-through. Not a separate function — see vic_cia_quiesce.
 vic_cia_quiesce_body: {
                            sta  CIA1_ICR    // $0A42  ; CIA1_ICR := disable TA/TB/TOD/SP/FLAG
-                           sta  CIA2_ICR    // $0A45
+                           sta  CIA2_ICR    // $0A45  ; CIA2_ICR := disable TA/TB/TOD/SP/FLAG
                            lda  #$00    // $0A48
                            sta  VIC_IRQ_MASK    // $0A4A  ; VIC_IRQ_MASK := enable none
                            lda  #$00    // $0A4D
@@ -2068,7 +2068,7 @@ vic_cia_quiesce_body: {
 irq_banking_setup: {
                            lda  #$7F    // $0A78
                            sta  CIA1_ICR    // $0A7A  ; CIA1_ICR := disable TA/TB/TOD/SP/FLAG
-                           sta  CIA2_ICR    // $0A7D
+                           sta  CIA2_ICR    // $0A7D  ; CIA2_ICR := disable TA/TB/TOD/SP/FLAG
                            lda  #$35    // $0A80
                            sta  CPU_PORT    // $0A82
                            lda  #$ED    // $0A84
@@ -2200,7 +2200,7 @@ nmi_irq_entry: {
                            sta  nmi_sid2_silence_cont + $04    // $0AED
                            stx  nmi_sid2_silence_cont + $06    // $0AF0
                            sty  nmi_sid2_silence_cont + $08    // $0AF3
-                           lda  #PLAYBACK_OFF    // $0AF6  ; ← playback_state
+                           lda  #$00    // $0AF6  ; ← playback_state
                            beq  nmi_sid2_silence_count    // $0AF8  playback_state was PLAYBACK_OFF?
                            lda  #$02    // $0AFA  ; ← nmi_playback_gate_smc
                            sta  VIC_BORDER    // $0AFC
@@ -2327,7 +2327,6 @@ boot_init_band_end: {
 //
 //   callers:             5 sites in the disk-band LOAD chain: disk_menu_return_handler, save_overwrite_body, save_overwrite_body, disk_menu_ui_band_end (all part of disk_menu_return_handler load_tune + post-LOAD secondary-pass dispatch). Lets callers invoke the RAM-with-I/O LOAD-decoder without exposing the bank-swap dance.
 //   inputs:              X = target addr lo, Y = target addr hi.
-//   outputs:             X
 //   registers clobbered: A, X, Y
 //
 //   Caller passes (X = target lo, Y = target hi); jsr_with_ram_helper self-mods the call operand at jsr_with_ram_helper, raises IRQ-off, saves $01 banking byte, sets $01=#$30 (RAM visible at ram_under_io-ram_under_io_end, KERNAL/CHARGEN/I/O all banked out), JSRs the target, restores $01, IRQ-on, return.
@@ -2627,13 +2626,13 @@ l_3:                       dex    // $0CA3
                            bpl  l_1    // $0CA4  (X − 1) had bit 7 clear?
                            lda  #$08    // $0CA6
                            sta  SID_V1_CTRL    // $0CA8  ; SID_V1_CTRL := wave off TEST
-                           sta  save_encode_clear_dedup.SID_V2_CTRL    // $0CAB
-                           sta  SID_V3_CTRL    // $0CAE
+                           sta  save_encode_clear_dedup.SID_V2_CTRL    // $0CAB  ; SID_V2_CTRL := wave off TEST
+                           sta  SID_V3_CTRL    // $0CAE  ; SID_V3_CTRL := wave off TEST
                            ldy  stereo_enable    // $0CB1
                            beq  l_4    // $0CB4  stereo_enable was STEREO_OFF?
-                           sta  sid2_alias_d504    // $0CB6
-                           sta  save_encoder_jp_chain_walker.sid2_alias_d50b    // $0CB9
-                           sta  save_encoder_jp_chain_walker.decoder_state_d512    // $0CBC
+                           sta  sid2_alias_d504    // $0CB6  ; sid2_alias_d504 := wave off TEST
+                           sta  save_encoder_jp_chain_walker.sid2_alias_d50b    // $0CB9  ; sid2_alias_d50b := wave off TEST
+                           sta  save_encoder_jp_chain_walker.decoder_state_d512    // $0CBC  ; decoder_state_d512 := wave off TEST
                            lda  #$0F    // $0CBF
                            sta  sid2_master_volume    // $0CC1  ; sid2_master_volume := vol=15
 l_4:                       rts    // $0CC4
@@ -3147,7 +3146,7 @@ l_2:                       sta  kbd_scan_inner_continue + $1A    // $0EEB
                            lda  kbd_scancode_lut,y    // $0EEE
                            cmp  #$FF    // $0EF1
                            bne  l_3    // $0EF3  kbd_scancode_lut,Y was not $FF?
-                           lda  #KEY_NONE    // $0EF5  ; ← (SMC operand at $0EF6, no name)
+                           lda  #$FF    // $0EF5  ; ← (SMC operand at $0EF6, no name)
                            jmp  kbd_scan_inner_continue    // $0EF7
 l_3:                       sta  kbd_decoded_key    // $0EFA
                            jsr  modifier_extract    // $0EFD
@@ -3196,6 +3195,7 @@ l_2:                       ldy  #$0C    // $0F18
 // 3-instruction helper: Y←$02 / Y→kbd_debounce_counter / return.
 //
 //   callers:             kbd_scan_samemod_branch BEQ (only).
+//   outputs:             Y
 //   registers clobbered: Y
 //
 //   Resets the keyboard-state retry counter at kbd_debounce_counter to 2. Reached by →retry_counter_reload when zero from kbd_scan_samemod_branch (the retry-budget-exhausted branch of kbd_dead_trampoline's dead path).
@@ -3828,7 +3828,7 @@ v0_gate_n_tail: {
                            stx  v0_slide_acc    // $11AD
                            stx  slide_mode_v0    // $11B0
 l_1:                       iny    // $11B3
-v0_row_dur_sax_smc:        ldx  #SILENCE_FLAG_EOS    // $11B4  ; ← (SMC operand at $11B5, no name)
+v0_row_dur_sax_smc:        ldx  #$FF    // $11B4  ; ← (SMC operand at $11B5, no name)
                            bpl  V0_row_read_tail    // $11B6  v0_gate_n_tail_$E had bit 7 clear?
                            stx  silence_or_endsong_flag    // $11B8
                            bmi  row_advance_band_v1    // $11BB  v0_gate_n_tail_$E had bit 7 set?
@@ -3942,7 +3942,7 @@ l_2:                       iny    // $1224
                            stx  voice_record_v1.slide_acc_lo    // $1235
                            stx  v1_voice_record_pad    // $1238
 l_3:                       iny    // $123B
-                           ldx  #SILENCE_FLAG_EOS    // $123C  ; ← (SMC operand at $123D, no name)
+                           ldx  #$FF    // $123C  ; ← (SMC operand at $123D, no name)
                            bpl  l_4    // $123E  row_read_body_v1_$36 had bit 7 clear?
                            stx  silence_or_endsong_flag    // $1240
                            bmi  row_advance_band_v2    // $1243  row_read_body_v1_$36 had bit 7 set?
@@ -4045,7 +4045,7 @@ l_2:                       iny    // $12AC
                            stx  voice_record_v2.slide_acc_lo    // $12BD
                            stx  voice_record_v2.slide_mode    // $12C0
 l_3:                       iny    // $12C3
-                           ldx  #SILENCE_FLAG_EOS    // $12C4  ; ← (SMC operand at $12C5, no name)
+                           ldx  #$FF    // $12C4  ; ← (SMC operand at $12C5, no name)
                            bpl  l_4    // $12C6  row_read_body_v2_$36 had bit 7 clear?
                            stx  silence_or_endsong_flag    // $12C8
                            bmi  sidtab_cascade_entry    // $12CB  row_read_body_v2_$36 had bit 7 set?
@@ -5637,7 +5637,6 @@ l_1:                       bit  VIC_CR1    // $73F5
 // Screen-clear with A=#$20.
 //
 //   callers:             disk_menu_drive_info_paint JSR (disk-menu open paint preamble inside save_ui_entry chain).
-//   inputs:              A
 //   registers clobbered: A, X
 //
 //   A←$20 / fall through to screen_fill_body. Fills the four screen-RAM pages screen_ram-SCREEN_RAM_END with the SPACE glyph (X = $00..$FF wraps via the →loop when nonzero at screen_ram_zero_fill). Used by the disk-menu open to blank the editor backdrop before the menu paint. Adjacent to screen_fill_body which is the same loop without the A preload — callers that want a non-space fill go through screen_fill_body directly.
@@ -5741,6 +5740,7 @@ save_ui_entry: {
 // Disk-menu close tail.
 //
 //   callers:             save_ui_entry (fallthrough after JSR disk_menu_input_loop returns via disk_menu_exit_arm LEFTARROW arm)
+//   outputs:             X
 //   registers clobbered: A, X, Y
 //
 //   Spins polling the keyboard until all keys are released ($FF == no key), then quiesces the IEC bus, re-installs the defMON IRQ vectors, clears save_ui_saved_state, and returns to save_ui_entry's caller.
@@ -5912,9 +5912,9 @@ l_1:                       jsr  KERNAL_CHRIN    // $74EC
 l_2:                       jsr  KERNAL_CHRIN    // $7504
                            tax    // $7507
                            beq  dir_entry_inner_loop    // $7508  KERNAL_CHRIN->A was zero?
-                           cmp  #KEY_SPACE    // $750A
+                           cmp  #$20    // $750A
                            beq  l_2    // $750C  KERNAL_CHRIN->A was $20?
-                           cmp  #KEY_R    // $750E
+                           cmp  #$12    // $750E
                            beq  disk_menu_R_handler    // $7510  KERNAL_CHRIN->A was $12?
                            cmp  #$42    // $7512
                            beq  disk_menu_B_handler    // $7514  KERNAL_CHRIN->A was $42?
@@ -6537,7 +6537,7 @@ l_3:                       lda  disk_subtitle_template + $30,x    // $77EB
                            dex    // $77F1
                            bpl  l_3    // $77F2  (X − 1) had bit 7 clear?
 l_4:                       jsr  kbd_scan    // $77F4
-                           cmp  #KEY_NONE    // $77F7
+                           cmp  #$FF    // $77F7
                            bne  l_4    // $77F9  kbd_scan->A was not $FF?
 l_5:                       lda  #$60    // $77FB
 l_6:                       cmp  VIC_RASTER    // $77FD
@@ -6852,6 +6852,7 @@ l_1:                       inc  VIC_SP2_X.VIC_BG0    // $79B9
 // Prepares the save filename pointer and length (from the entered name) before the disk save SETNAM.
 //
 //   callers:             3 code sites: $7863, $7873, $78AC
+//   outputs:             A, X, Y
 //   registers clobbered: A, X, Y
 save_setnam_prep: {
                            lda  save_name_buf_pre    // $79C1
@@ -7638,19 +7639,19 @@ shift_x_disk_menu_chord: {
 //     default                     → shift_x_disk_menu_chord_5
 l_1:                       cpy  #KEY_F1    // $825B
                            bne  l_2    // $825D  kbd_decoded_key was not KEY_F1?
-                           ldx  #$01    // $825F
+                           ldx  #SUB_FRAME_1X    // $825F
                            jmp  speedadj_preset_loader    // $8261
 l_2:                       cpy  #KEY_F3    // $8264
                            bne  l_3    // $8266  kbd_decoded_key was not KEY_F3?
-                           ldx  #$02    // $8268
+                           ldx  #SUB_FRAME_2X    // $8268
                            jmp  speedadj_preset_loader    // $826A
 l_3:                       cpy  #KEY_F5    // $826D
                            bne  l_4    // $826F  kbd_decoded_key was not KEY_F5?
-                           ldx  #$04    // $8271
+                           ldx  #SUB_FRAME_4X    // $8271
                            jmp  speedadj_preset_loader    // $8273
 l_4:                       cpy  #KEY_F7    // $8276
                            bne  l_5    // $8278  kbd_decoded_key was not KEY_F7?
-                           ldx  #$08    // $827A
+                           ldx  #SUB_FRAME_8X    // $827A
                            jmp  speedadj_preset_loader    // $827C
 l_5:                       jmp  statusline_print_bare_return    // $827F
 }
@@ -8013,7 +8014,7 @@ print_char_to_statusline_2: sty  statusline_print_state_83b7    // $83D1
 //
 //   callers:             5 code sites: $0DCD, $0DD3, $8377, $C682, $C688
 //   inputs:              X = byte value.
-//   outputs:             X, Y
+//   outputs:             Y
 //   registers clobbered: A, X, Y
 statusline_print_hex_byte: {
                            lda  hex_digit_hi_lut,x    // $83D5
@@ -8547,6 +8548,7 @@ super_cmd_write_dispatch_bare_return: {
 //
 //   callers:             2 code sites: $082B, $8656
 //   inputs:              X
+//   outputs:             X
 //   registers clobbered: A, X
 //
 //   Full super-command state reset.
@@ -8604,6 +8606,7 @@ super_set_active: {
 //
 //   callers:             2 code sites: $85DF super_cmd_state_init, $8650
 //   inputs:              X
+//   outputs:             X
 //   registers clobbered: A, X
 //
 //   Combined 'enter super mode' init.
@@ -8664,7 +8667,6 @@ super_flag_or: {
 //
 //   callers:             5 code sites: $86C9, $8706, $8722, $875C, $8794
 //   inputs:              A, X
-//   outputs:             X
 //   registers clobbered: A, X, Y
 //
 //   Sets up the status line to echo the user's typed super-command arg digits. Patches print_ff_helper's dispatch address with A (so the next $FF print routes to the caller's wanted target), sets statusline_color_mirror = $FF (the 'persistent' sentinel so statusline_tick doesn't auto-clear), and prints a leading space if the cursor isn't already at column 0. Called by super-command entry chords.
@@ -8687,7 +8689,6 @@ l_1:                       jsr  statusline_clear    // $8639
 //
 //   callers:             super_arg_buffer_init JMP (1 site inside super_arg_buffer_init body).
 //   inputs:              X
-//   outputs:             X
 //   registers clobbered: A, X, Y
 //
 //   Used as a tail jump from super_arg_buffer_init inside super_arg_buffer_init to emit the $FF sentinel that marks 'super-arg typing in progress' on the status line.
@@ -13229,6 +13230,12 @@ seqED_dispatch: {
                            cpx  #$00    // $AE85
                            beq  l_1    // $AE87  kbd_modifiers was zero?
                            jmp  seqED_clear_arm.l_5    // $AE89
+// ─── switch (kbd_decoded_key) — 4 cases ───
+//     case KEY_CRSRUD             → seqED_CRSRUD_bare_arm
+//     case KEY_CRSRLR             → $AE97
+//     case KEY_LEFTARROW          → seqED_CRSRUD_bare_arm_3
+//     case KEY_STOP               → $AEAA
+//     default                     → seqED_CRSRUD_bare_arm_5
 l_1:                       cpy  #KEY_CRSRUD    // $AE8C
                            bne  seqED_CRSRUD_bare_arm.l_1    // $AE8E  kbd_decoded_key was not KEY_CRSRUD?
 }
@@ -13244,19 +13251,19 @@ l_1:                       cpy  #KEY_CRSRUD    // $AE8C
 seqED_CRSRUD_bare_arm: {
                            jmp  note_arm_auto_writer    // $AE90
 l_1:                       cpy  #KEY_CRSRLR    // $AE93
-                           bne  l_2    // $AE95  Y was not $6A?
+                           bne  l_2    // $AE95  kbd_decoded_key was not KEY_CRSRLR?
                            jmp  seqED_cursor_step_up_bare.l_1    // $AE97
 l_2:                       cpy  #KEY_LEFTARROW    // $AE9A
-                           bne  l_4    // $AE9C  Y was not $1F?
+                           bne  l_4    // $AE9C  kbd_decoded_key was not KEY_LEFTARROW?
 l_3:                       lda  #$04    // $AE9E
                            jsr  mode_transition_wrapper    // $AEA0
                            jmp  super_cmd_page_commit.l_39    // $AEA3
 l_4:                       cpy  #KEY_STOP    // $AEA6
-                           bne  l_5    // $AEA8  Y was not $93?
+                           bne  l_5    // $AEA8  kbd_decoded_key was not KEY_STOP?
                            lda  #$02    // $AEAA
                            jmp  mode_transition_wrapper    // $AEAC
 l_5:                       cpy  #KEY_CRSRLR    // $AEAF
-                           bcs  seqED_note_arm.l_1    // $AEB1  Y was $6A or above?
+                           bcs  seqED_note_arm.l_1    // $AEB1  kbd_decoded_key was KEY_CRSRLR or above?
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -13265,7 +13272,6 @@ l_5:                       cpy  #KEY_CRSRLR    // $AEAF
 // seqED note-key arm.
 //
 //   inputs:              Y
-//   outputs:             X, Y
 //   registers clobbered: A, X, Y
 //
 //   code edges:          fall-through from $AEB1 in seqED_CRSRUD_bare_arm_5 (2 bytes earlier)
@@ -13280,8 +13286,15 @@ seqED_note_arm: {
                            ldy  #$B3    // $AEBE
                            jsr  field_writer_dispatcher    // $AEC0
                            jmp  seqED_auto_advance    // $AEC3
-l_1:                       cpy  #$20    // $AEC6
-                           bne  seqED_clear_advance_arm.l_1    // $AEC8  Y was not $20?
+// ─── switch (kbd_decoded_key) — 5 cases ───
+//     case KEY_SPACE              → seqED_clear_advance_arm
+//     case KEY_INSTDEL            → seqED_clear_arm
+//     case KEY_PERIOD             → $AEE3
+//     case KEY_COMMA              → $AEEE
+//     case KEY_RETURN             → $AEF9
+//     default                     → seqED_clear_arm_4
+l_1:                       cpy  #KEY_SPACE    // $AEC6
+                           bne  seqED_clear_advance_arm.l_1    // $AEC8  kbd_decoded_key was not KEY_SPACE?
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -13301,12 +13314,6 @@ seqED_clear_advance_arm: {
                            ldy  #$B3    // $AECC
                            jsr  field_writer_dispatcher    // $AECE
                            jmp  seqED_auto_advance    // $AED1
-// ─── switch (kbd_decoded_key) — 4 cases ───
-//     case KEY_INSTDEL            → seqED_clear_arm
-//     case KEY_PERIOD             → $AEE3
-//     case KEY_COMMA              → $AEEE
-//     case KEY_RETURN             → $AEF9
-//     default                     → seqED_clear_arm_4
 l_1:                       cpy  #KEY_INSTDEL    // $AED4
                            bne  seqED_clear_arm.l_1    // $AED6  kbd_decoded_key was not KEY_INSTDEL?
 }
@@ -13376,41 +13383,52 @@ l_1:                       inc  digit_phase    // $AF20
                            ldx  #$96    // $AF23
                            ldy  #$B3    // $AF25
                            jmp  field_writer_dispatcher    // $AF27
-l_2:                       cpy  #$30    // $AF2A
-                           bcc  l_3    // $AF2C  Y was below $30?
-                           cpy  #$3A    // $AF2E
-                           bcs  l_3    // $AF30  Y was $3A or above?
+l_2:                       cpy  #KEY_0    // $AF2A
+                           bcc  l_3    // $AF2C  kbd_decoded_key was below KEY_0?
+                           cpy  #KEY_POUND    // $AF2E
+                           bcs  l_3    // $AF30  kbd_decoded_key was KEY_POUND or above?
                            tya    // $AF32
                            and  #$0F    // $AF33
-                           bpl  l_1    // $AF35  (Y & $0F) had bit 7 clear?
-l_3:                       cpy  #$20    // $AF37
-                           bne  l_4    // $AF39  Y was not $20?
+                           bpl  l_1    // $AF35  (kbd_decoded_key & $0F) had bit 7 clear?
+// ─── switch (kbd_decoded_key) — 9 cases ───
+//     case KEY_SPACE              → $AF3B
+//     case KEY_INSTDEL            → $AF49
+//     case KEY_PERIOD             → $AF54
+//     case KEY_COMMA              → $AF5F
+//     case KEY_SLASH              → $AF6A
+//     case KEY_STOP               → $AF75
+//     case KEY_LEFTARROW          → $AF91
+//     case KEY_X                  → $AFA4
+//     case KEY_V                  → $AFB2
+//     default                     → seqED_sidcall_arm_12
+l_3:                       cpy  #KEY_SPACE    // $AF37
+                           bne  l_4    // $AF39  kbd_decoded_key was not KEY_SPACE?
                            ldx  #$C8    // $AF3B
                            ldy  #$B3    // $AF3D
                            jsr  field_writer_dispatcher    // $AF3F
                            jmp  seqED_auto_advance    // $AF42
-l_4:                       cpy  #$84    // $AF45
-                           bne  l_5    // $AF47  Y was not $84?
+l_4:                       cpy  #KEY_INSTDEL    // $AF45
+                           bne  l_5    // $AF47  kbd_decoded_key was not KEY_INSTDEL?
                            ldx  #$C8    // $AF49
                            ldy  #$B3    // $AF4B
                            jmp  field_writer_dispatcher    // $AF4D
-l_5:                       cpy  #$2E    // $AF50
-                           bne  l_6    // $AF52  Y was not $2E?
+l_5:                       cpy  #KEY_PERIOD    // $AF50
+                           bne  l_6    // $AF52  kbd_decoded_key was not KEY_PERIOD?
                            ldx  #$EB    // $AF54
                            ldy  #$B4    // $AF56
                            jmp  field_writer_dispatcher    // $AF58
-l_6:                       cpy  #$2C    // $AF5B
-                           bne  l_7    // $AF5D  Y was not $2C?
+l_6:                       cpy  #KEY_COMMA    // $AF5B
+                           bne  l_7    // $AF5D  kbd_decoded_key was not KEY_COMMA?
                            ldx  #$06    // $AF5F
                            ldy  #$B5    // $AF61
                            jmp  field_writer_dispatcher    // $AF63
-l_7:                       cpy  #$2F    // $AF66
-                           bne  l_8    // $AF68  Y was not $2F?
+l_7:                       cpy  #KEY_SLASH    // $AF66
+                           bne  l_8    // $AF68  kbd_decoded_key was not KEY_SLASH?
                            ldx  #$21    // $AF6A
                            ldy  #$B5    // $AF6C
                            jmp  field_writer_dispatcher    // $AF6E
-l_8:                       cpy  #$93    // $AF71
-                           bne  l_9    // $AF73  Y was not $93?
+l_8:                       cpy  #KEY_STOP    // $AF71
+                           bne  l_9    // $AF73  kbd_decoded_key was not KEY_STOP?
                            jsr  seqLIST_step_auto_advance    // $AF75
                            sec    // $AF78
                            sbc  seqlist_scroll    // $AF79
@@ -13420,8 +13438,8 @@ l_8:                       cpy  #$93    // $AF71
                            sta  seqlist_col_cursor    // $AF85
                            lda  #$02    // $AF88
                            jmp  mode_transition_wrapper    // $AF8A
-l_9:                       cpy  #$1F    // $AF8D
-                           bne  l_10    // $AF8F  Y was not $1F?
+l_9:                       cpy  #KEY_LEFTARROW    // $AF8D
+                           bne  l_10    // $AF8F  kbd_decoded_key was not KEY_LEFTARROW?
                            jsr  chip_view_cursor_home    // $AF91
                            clc    // $AF94
                            adc  #$01    // $AF95
@@ -13429,20 +13447,20 @@ l_9:                       cpy  #$1F    // $AF8D
                            lda  (zp_ptr1_lo),y    // $AF98
                            sta  sidtab_scroll    // $AF9A
                            jmp  seqED_CRSRUD_bare_arm.l_3    // $AF9D
-l_10:                      cpy  #$18    // $AFA0
-                           bne  l_11    // $AFA2  Y was not $18?
+l_10:                      cpy  #KEY_X    // $AFA0
+                           bne  l_11    // $AFA2  kbd_decoded_key was not KEY_X?
                            jsr  seqed_scratch_clear    // $AFA4
                            ldx  #$C0    // $AFA7
                            ldy  #$B5    // $AFA9
                            jmp  field_writer_dispatcher    // $AFAB
-l_11:                      cpy  #$16    // $AFAE
-                           bne  l_12    // $AFB0  Y was not $16?
+l_11:                      cpy  #KEY_V    // $AFAE
+                           bne  l_12    // $AFB0  kbd_decoded_key was not KEY_V?
                            ldx  #$C3    // $AFB2
                            ldy  #$B5    // $AFB4
                            jmp  field_writer_dispatcher    // $AFB6
 l_12:                      jmp  seqED_auto_advance_bare_return    // $AFB9
-l_13:                      cpx  #$10    // $AFBC
-                           beq  seqED_cursor_step    // $AFBE  X was $10?
+l_13:                      cpx  #KBD_MOD_SHIFT    // $AFBC
+                           beq  seqED_cursor_step    // $AFBE  kbd_modifiers was KBD_MOD_SHIFT?
                            jmp  seqED_ctrl_prefix    // $AFC0
 }
 
@@ -13452,16 +13470,16 @@ l_13:                      cpx  #$10    // $AFBC
 // seqED bare-CRSR arm.
 //
 //   callers:             1 code sites: $AFBE
-//   inputs:              Y
+//   inputs:              A, Y
 //   registers clobbered: A, X, Y
 //
 //   CRSRUD ($6F) → jump seqED_cursor_step_up_bare step cursor; else falls through to the digit-keys check via seqED_cursor_wrap.
 seqED_cursor_step: {
-                           cpy  #$6F    // $AFC3
-                           bne  l_1    // $AFC5  Y was not $6F?
+                           cpy  #KEY_CRSRUD    // $AFC3
+                           bne  l_1    // $AFC5  kbd_decoded_key was not KEY_CRSRUD?
                            jmp  seqED_cursor_step_up_bare    // $AFC7
-l_1:                       cpy  #$6A    // $AFCA
-                           bne  seqED_cursor_wrap.l_1    // $AFCC  Y was not $6A?
+l_1:                       cpy  #KEY_CRSRLR    // $AFCA
+                           bne  seqED_cursor_wrap.l_1    // $AFCC  kbd_decoded_key was not KEY_CRSRLR?
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -13476,10 +13494,10 @@ l_1:                       cpy  #$6A    // $AFCA
 //   Followed by inline note-octave digit handler (keys $01..$06 are A-F-shifted nibbles for the sidCALL hex pair).
 seqED_cursor_wrap: {
                            jmp  seqED_CRSRLR_bare_arm    // $AFCE
-l_1:                       cpy  #$01    // $AFD1
-                           bcc  l_3    // $AFD3  Y was below $01?
-                           cpy  #$07    // $AFD5
-                           bcs  l_3    // $AFD7  Y was $07 or above?
+l_1:                       cpy  #KEY_A    // $AFD1
+                           bcc  l_3    // $AFD3  kbd_decoded_key was below KEY_A?
+                           cpy  #KEY_G    // $AFD5
+                           bcs  l_3    // $AFD7  kbd_decoded_key was KEY_G or above?
                            tya    // $AFD9
                            clc    // $AFDA
                            adc  #$09    // $AFDB
@@ -13490,41 +13508,51 @@ l_2:                       pha    // $AFDD
                            pla    // $AFE5
                            jsr  field_writer_dispatcher    // $AFE6
                            rts    // $AFE9
-l_3:                       cpy  #$30    // $AFEA
-                           bcc  l_4    // $AFEC  Y was below $30?
-                           cpy  #$3A    // $AFEE
-                           bcs  l_4    // $AFF0  Y was $3A or above?
+l_3:                       cpy  #KEY_0    // $AFEA
+                           bcc  l_4    // $AFEC  kbd_decoded_key was below KEY_0?
+                           cpy  #KEY_POUND    // $AFEE
+                           bcs  l_4    // $AFF0  kbd_decoded_key was KEY_POUND or above?
                            tya    // $AFF2
                            and  #$0F    // $AFF3
-                           bpl  l_2    // $AFF5  (Y & $0F) had bit 7 clear?
-l_4:                       cpy  #$20    // $AFF7
-                           bne  l_5    // $AFF9  Y was not $20?
+                           bpl  l_2    // $AFF5  (kbd_decoded_key & $0F) had bit 7 clear?
+// ─── switch (kbd_decoded_key) — 8 cases ───
+//     case KEY_SPACE              → $AFFB
+//     case KEY_INSTDEL            → $B009
+//     case KEY_PERIOD             → $B014
+//     case KEY_COMMA              → $B01F
+//     case KEY_SLASH              → $B02A
+//     case KEY_STOP               → $B035
+//     case KEY_LEFTARROW          → $B051
+//     case KEY_RETURN             → $B064
+//     default                     → seqED_cursor_wrap_12
+l_4:                       cpy  #KEY_SPACE    // $AFF7
+                           bne  l_5    // $AFF9  kbd_decoded_key was not KEY_SPACE?
                            ldx  #$C8    // $AFFB
                            ldy  #$B3    // $AFFD
                            jsr  field_writer_dispatcher    // $AFFF
                            jmp  seqED_auto_advance    // $B002
-l_5:                       cpy  #$84    // $B005
-                           bne  l_6    // $B007  Y was not $84?
+l_5:                       cpy  #KEY_INSTDEL    // $B005
+                           bne  l_6    // $B007  kbd_decoded_key was not KEY_INSTDEL?
                            ldx  #$C8    // $B009
                            ldy  #$B3    // $B00B
                            jmp  field_writer_dispatcher    // $B00D
-l_6:                       cpy  #$2E    // $B010
-                           bne  l_7    // $B012  Y was not $2E?
+l_6:                       cpy  #KEY_PERIOD    // $B010
+                           bne  l_7    // $B012  kbd_decoded_key was not KEY_PERIOD?
                            ldx  #$EB    // $B014
                            ldy  #$B4    // $B016
                            jmp  field_writer_dispatcher    // $B018
-l_7:                       cpy  #$2C    // $B01B
-                           bne  l_8    // $B01D  Y was not $2C?
+l_7:                       cpy  #KEY_COMMA    // $B01B
+                           bne  l_8    // $B01D  kbd_decoded_key was not KEY_COMMA?
                            ldx  #$06    // $B01F
                            ldy  #$B5    // $B021
                            jmp  field_writer_dispatcher    // $B023
-l_8:                       cpy  #$2F    // $B026
-                           bne  l_9    // $B028  Y was not $2F?
+l_8:                       cpy  #KEY_SLASH    // $B026
+                           bne  l_9    // $B028  kbd_decoded_key was not KEY_SLASH?
                            ldx  #$21    // $B02A
                            ldy  #$B5    // $B02C
                            jmp  field_writer_dispatcher    // $B02E
-l_9:                       cpy  #$93    // $B031
-                           bne  l_10    // $B033  Y was not $93?
+l_9:                       cpy  #KEY_STOP    // $B031
+                           bne  l_10    // $B033  kbd_decoded_key was not KEY_STOP?
                            jsr  seqLIST_step_auto_advance    // $B035
                            sec    // $B038
                            sbc  seqlist_scroll    // $B039
@@ -13534,8 +13562,8 @@ l_9:                       cpy  #$93    // $B031
                            sta  seqlist_col_cursor    // $B045
                            lda  #$02    // $B048
                            jmp  mode_transition_wrapper    // $B04A
-l_10:                      cpy  #$1F    // $B04D
-                           bne  l_11    // $B04F  Y was not $1F?
+l_10:                      cpy  #KEY_LEFTARROW    // $B04D
+                           bne  l_11    // $B04F  kbd_decoded_key was not KEY_LEFTARROW?
                            jsr  chip_view_cursor_home    // $B051
                            clc    // $B054
                            adc  #$02    // $B055
@@ -13543,8 +13571,8 @@ l_10:                      cpy  #$1F    // $B04D
                            lda  (zp_ptr1_lo),y    // $B058
                            sta  sidtab_scroll    // $B05A
                            jmp  seqED_CRSRUD_bare_arm.l_3    // $B05D
-l_11:                      cpy  #$92    // $B060
-                           bne  l_12    // $B062  Y was not $92?
+l_11:                      cpy  #KEY_RETURN    // $B060
+                           bne  l_12    // $B062  kbd_decoded_key was not KEY_RETURN?
                            ldx  #$63    // $B064
                            ldy  #$B4    // $B066
                            jmp  field_writer_dispatcher    // $B068
@@ -13557,14 +13585,13 @@ l_12:                      jmp  seqED_auto_advance_bare_return    // $B06B
 // seqED CTRL-prefix arm.
 //
 //   callers:             1 code sites: $AFC0
-//   inputs:              X, Y
-//   outputs:             X, Y
+//   inputs:              A, X, Y
 //   registers clobbered: A, X, Y
 //
 //   compare X=$04 (CTRL only) / →seq when zeroED_super_set; else jump seqED_cbm_shift_arm.
 seqED_ctrl_prefix: {
-                           cpx  #$04    // $B06E
-                           beq  seqED_super_set    // $B070  X was $04?
+                           cpx  #KBD_MOD_CTRL    // $B06E
+                           beq  seqED_super_set    // $B070  kbd_modifiers was KBD_MOD_CTRL?
                            jmp  seqED_cbm_shift_arm    // $B072
 }
 
@@ -13577,8 +13604,13 @@ seqED_ctrl_prefix: {
 //   inputs:              X, Y
 //   registers clobbered: A, X, Y
 seqED_super_set: {
-                           cpy  #$88    // $B075
-                           bne  l_1    // $B077  Y was not $88?
+// ─── switch (kbd_decoded_key) — 3 cases ───
+//     case KEY_HOME               → $B079
+//     case KEY_CRSRUD             → $B08F
+//     case KEY_PERIOD             → $B099
+//     default                     → seqED_super_set_3
+                           cpy  #KEY_HOME    // $B075
+                           bne  l_1    // $B077  kbd_decoded_key was not KEY_HOME?
                            lda  #$08    // $B079
                            sta  page_offset    // $B07B
                            lda  #$FF    // $B07E
@@ -13586,12 +13618,12 @@ seqED_super_set: {
                            lda  #$19    // $B083
                            sta  step_cursor    // $B085
                            jmp  seqLIST_step_auto_advance    // $B088
-l_1:                       cpy  #$6F    // $B08B
-                           bne  l_2    // $B08D  Y was not $6F?
+l_1:                       cpy  #KEY_CRSRUD    // $B08B
+                           bne  l_2    // $B08D  kbd_decoded_key was not KEY_CRSRUD?
                            inc  page_pair_counter    // $B08F
                            jmp  post_write_paint_tail    // $B092
-l_2:                       cpy  #$2E    // $B095
-                           bne  l_3    // $B097  Y was not $2E?
+l_2:                       cpy  #KEY_PERIOD    // $B095
+                           bne  l_3    // $B097  kbd_decoded_key was not KEY_PERIOD?
                            lda  octave_offset    // $B099
                            cmp  #$60    // $B09C
                            bcs  l_3    // $B09E  octave_offset was $60 or above?
@@ -13599,22 +13631,22 @@ l_2:                       cpy  #$2E    // $B095
                            adc  #$0C    // $B0A1
                            sta  octave_offset    // $B0A3
                            rts    // $B0A6
-l_3:                       cpy  #$2C    // $B0A7
-                           bne  l_4    // $B0A9  Y was not $2C?
+l_3:                       cpy  #KEY_COMMA    // $B0A7
+                           bne  l_4    // $B0A9  kbd_decoded_key was not KEY_COMMA?
                            lda  octave_offset    // $B0AB
                            beq  l_4    // $B0AE  octave_offset was zero?
                            sec    // $B0B0
                            sbc  #$0C    // $B0B1
                            sta  octave_offset    // $B0B3
                            rts    // $B0B6
-l_4:                       cpy  #$1F    // $B0B7
-                           bne  l_5    // $B0B9  Y was not $1F?
+l_4:                       cpy  #KEY_LEFTARROW    // $B0B7
+                           bne  l_5    // $B0B9  kbd_decoded_key was not KEY_LEFTARROW?
                            lda  stereo_enable    // $B0BB
                            beq  l_5    // $B0BE  stereo_enable was STEREO_OFF?
                            jsr  chipview_toggle_helper    // $B0C0
                            jmp  chip_view_voice_cells_paint    // $B0C3
-l_5:                       cpy  #$07    // $B0C6
-                           bne  l_8    // $B0C8  Y was not $07?
+l_5:                       cpy  #KEY_G    // $B0C6
+                           bne  l_8    // $B0C8  kbd_decoded_key was not KEY_G?
                            jsr  seqED_step_cursor_increment    // $B0CA
                            sec    // $B0CD
                            sbc  #$01    // $B0CE
@@ -13629,8 +13661,13 @@ l_7:                       sta  step_cursor    // $B0E1
                            lda  #$08    // $B0E4
                            sta  page_offset    // $B0E6
                            jmp  seqED_auto_advance_bare_return    // $B0E9
-l_8:                       cpy  #$08    // $B0EC
-                           bne  l_9    // $B0EE  Y was not $08?
+// ─── switch (kbd_decoded_key) — 3 cases ───
+//     case KEY_H                  → $B0F0
+//     case KEY_J                  → $B107
+//     case KEY_K                  → $B11E
+//     default                     → seqED_super_set_11
+l_8:                       cpy  #KEY_H    // $B0EC
+                           bne  l_9    // $B0EE  kbd_decoded_key was not KEY_H?
                            jsr  seqED_step_cursor_increment    // $B0F0
                            sta  page_pair_counter    // $B0F3
                            lda  #$01    // $B0F6
@@ -13638,8 +13675,8 @@ l_8:                       cpy  #$08    // $B0EC
                            lda  #$08    // $B0FB
                            sta  page_offset    // $B0FD
                            jmp  seqED_auto_advance_bare_return    // $B100
-l_9:                       cpy  #$0A    // $B103
-                           bne  l_10    // $B105  Y was not $0A?
+l_9:                       cpy  #KEY_J    // $B103
+                           bne  l_10    // $B105  kbd_decoded_key was not KEY_J?
                            jsr  seqED_step_cursor_increment    // $B107
                            sta  page_pair_counter    // $B10A
                            lda  #$09    // $B10D
@@ -13647,8 +13684,8 @@ l_9:                       cpy  #$0A    // $B103
                            lda  #$08    // $B112
                            sta  page_offset    // $B114
                            jmp  seqED_auto_advance_bare_return    // $B117
-l_10:                      cpy  #$0B    // $B11A
-                           bne  l_11    // $B11C  Y was not $0B?
+l_10:                      cpy  #KEY_K    // $B11A
+                           bne  l_11    // $B11C  kbd_decoded_key was not KEY_K?
                            jsr  seqED_step_cursor_increment    // $B11E
                            sta  page_pair_counter    // $B121
                            lda  #$11    // $B124
@@ -13666,36 +13703,42 @@ l_11:                      jmp  seqED_auto_advance_bare_return    // $B131
 //
 //   callers:             1 code sites: $B072
 //   inputs:              A, X, Y
-//   outputs:             X, Y
 //   registers clobbered: A, X, Y
 //
 //   compare X=$30 (CBM+SHIFT bitmask) / →seq when nonzeroED_ctrl_cbm. Inner: CRSRUD → call super_arg_extract + jump seqED_auto_advance_octave; INSTDEL → writer (X=$B8,Y=$B4).
 seqED_cbm_shift_arm: {
                            cpx  #$30    // $B134
-                           bne  seqED_ctrl_cbm    // $B136  X was not $30?
-                           cpy  #$6F    // $B138
-                           bne  l_1    // $B13A  Y was not $6F?
+                           bne  seqED_ctrl_cbm    // $B136  kbd_modifiers was not $30?
+// ─── switch (kbd_decoded_key) — 5 cases ───
+//     case KEY_CRSRUD             → $B13C
+//     case KEY_INSTDEL            → $B146
+//     case KEY_SPACE              → $B151
+//     case KEY_X                  → $B15F
+//     case KEY_V                  → $B16D
+//     default                     → seqED_cbm_shift_arm_5
+                           cpy  #KEY_CRSRUD    // $B138
+                           bne  l_1    // $B13A  kbd_decoded_key was not KEY_CRSRUD?
                            jsr  super_arg_extract    // $B13C
                            jmp  seqED_auto_advance_octave    // $B13F
-l_1:                       cpy  #$84    // $B142
-                           bne  l_2    // $B144  Y was not $84?
+l_1:                       cpy  #KEY_INSTDEL    // $B142
+                           bne  l_2    // $B144  kbd_decoded_key was not KEY_INSTDEL?
                            ldx  #$B8    // $B146
                            ldy  #$B4    // $B148
                            jmp  field_writer_dispatcher    // $B14A
-l_2:                       cpy  #$20    // $B14D
-                           bne  l_3    // $B14F  Y was not $20?
+l_2:                       cpy  #KEY_SPACE    // $B14D
+                           bne  l_3    // $B14F  kbd_decoded_key was not KEY_SPACE?
                            ldx  #$B8    // $B151
                            ldy  #$B4    // $B153
                            jsr  field_writer_dispatcher    // $B155
                            jmp  seqED_auto_advance    // $B158
-l_3:                       cpy  #$18    // $B15B
-                           bne  l_4    // $B15D  Y was not $18?
+l_3:                       cpy  #KEY_X    // $B15B
+                           bne  l_4    // $B15D  kbd_decoded_key was not KEY_X?
                            jsr  seqed_scratch_clear    // $B15F
                            ldx  #$EB    // $B162
                            ldy  #$B5    // $B164
                            jmp  field_writer_dispatcher    // $B166
-l_4:                       cpy  #$16    // $B169
-                           bne  l_5    // $B16B  Y was not $16?
+l_4:                       cpy  #KEY_V    // $B169
+                           bne  l_5    // $B16B  kbd_decoded_key was not KEY_V?
                            ldx  #$07    // $B16D
                            ldy  #$B6    // $B16F
                            jmp  field_writer_dispatcher    // $B171
@@ -13714,11 +13757,11 @@ l_5:                       jmp  seqED_auto_advance_bare_return    // $B174
 //   compare X=$24 / bne +pass; else if Y ∈ [$01..$06]: A←Y, A+=$09 to map keycode to nibble, fall into seqED_speed_arm with prepared A.
 seqED_ctrl_cbm: {
                            cpx  #$24    // $B177
-                           bne  seqED_speed_arm.l_8    // $B179  X was not $24?
-                           cpy  #$01    // $B17B
-                           bcc  seqED_speed_arm.l_1    // $B17D  Y was below $01?
-                           cpy  #$07    // $B17F
-                           bcs  seqED_speed_arm.l_1    // $B181  Y was $07 or above?
+                           bne  seqED_speed_arm.l_8    // $B179  kbd_modifiers was not $24?
+                           cpy  #KEY_A    // $B17B
+                           bcc  seqED_speed_arm.l_1    // $B17D  kbd_decoded_key was below KEY_A?
+                           cpy  #KEY_G    // $B17F
+                           bcs  seqED_speed_arm.l_1    // $B181  kbd_decoded_key was KEY_G or above?
                            tya    // $B183
                            clc    // $B184
                            adc  #$09    // $B185
@@ -13740,44 +13783,51 @@ seqED_speed_arm: {
                            ldy  #$B3    // $B189
                            jsr  field_writer_dispatcher    // $B18B
                            jmp  seqED_auto_advance    // $B18E
-l_1:                       cpy  #$31    // $B191
-                           bcc  l_2    // $B193  Y was below $31?
-                           cpy  #$3A    // $B195
-                           bcs  l_2    // $B197  Y was $3A or above?
+l_1:                       cpy  #KEY_1    // $B191
+                           bcc  l_2    // $B193  kbd_decoded_key was below KEY_1?
+                           cpy  #KEY_POUND    // $B195
+                           bcs  l_2    // $B197  kbd_decoded_key was KEY_POUND or above?
                            tya    // $B199
                            and  #$0F    // $B19A
-                           bpl  seqED_speed_arm    // $B19C  (Y & $0F) had bit 7 clear?
-l_2:                       cpy  #$2E    // $B19E
-                           bne  l_3    // $B1A0  Y was not $2E?
+                           bpl  seqED_speed_arm    // $B19C  (kbd_decoded_key & $0F) had bit 7 clear?
+// ─── switch (kbd_decoded_key) — 5 cases ───
+//     case KEY_PERIOD             → $B1A2
+//     case KEY_COMMA              → $B1AD
+//     case KEY_X                  → $B1B8
+//     case KEY_V                  → $B1C6
+//     case KEY_SPACE              → $B1D1
+//     default                     → seqED_speed_arm_7
+l_2:                       cpy  #KEY_PERIOD    // $B19E
+                           bne  l_3    // $B1A0  kbd_decoded_key was not KEY_PERIOD?
                            ldx  #$50    // $B1A2
                            ldy  #$B5    // $B1A4
                            jmp  field_writer_dispatcher    // $B1A6
-l_3:                       cpy  #$2C    // $B1A9
-                           bne  l_4    // $B1AB  Y was not $2C?
+l_3:                       cpy  #KEY_COMMA    // $B1A9
+                           bne  l_4    // $B1AB  kbd_decoded_key was not KEY_COMMA?
                            ldx  #$73    // $B1AD
                            ldy  #$B5    // $B1AF
                            jmp  field_writer_dispatcher    // $B1B1
-l_4:                       cpy  #$18    // $B1B4
-                           bne  l_5    // $B1B6  Y was not $18?
+l_4:                       cpy  #KEY_X    // $B1B4
+                           bne  l_5    // $B1B6  kbd_decoded_key was not KEY_X?
                            jsr  seqed_scratch_clear    // $B1B8
                            ldx  #$23    // $B1BB
                            ldy  #$B6    // $B1BD
                            jmp  field_writer_dispatcher    // $B1BF
-l_5:                       cpy  #$16    // $B1C2
-                           bne  l_6    // $B1C4  Y was not $16?
+l_5:                       cpy  #KEY_V    // $B1C2
+                           bne  l_6    // $B1C4  kbd_decoded_key was not KEY_V?
                            ldx  #$26    // $B1C6
                            ldy  #$B6    // $B1C8
                            jmp  field_writer_dispatcher    // $B1CA
-l_6:                       cpy  #$20    // $B1CD
-                           bne  l_7    // $B1CF  Y was not $20?
+l_6:                       cpy  #KEY_SPACE    // $B1CD
+                           bne  l_7    // $B1CF  kbd_decoded_key was not KEY_SPACE?
                            ldx  #$60    // $B1D1
                            ldy  #$B6    // $B1D3
                            jmp  field_writer_dispatcher    // $B1D5
 l_7:                       jmp  seqED_auto_advance_bare_return    // $B1D8
 l_8:                       cpx  #$14    // $B1DB
-                           bne  seqED_auto_advance_bare_return    // $B1DD  X was not $14?
-                           cpy  #$6F    // $B1DF
-                           bne  l_10    // $B1E1  Y was not $6F?
+                           bne  seqED_auto_advance_bare_return    // $B1DD  kbd_modifiers was not $14?
+                           cpy  #KEY_CRSRUD    // $B1DF
+                           bne  l_10    // $B1E1  kbd_decoded_key was not KEY_CRSRUD?
                            jsr  seqED_step_cursor_increment    // $B1E3
                            beq  l_9    // $B1E6  seqED_step_cursor_increment returned zero?
                            dec  page_pair_counter    // $B1E8
@@ -13789,8 +13839,8 @@ l_9:                       lda  #$FF    // $B1EE
                            lda  #$19    // $B1F8
                            sta  step_cursor    // $B1FA
                            jmp  post_write_paint_tail    // $B1FD
-l_10:                      cpy  #$0C    // $B200
-                           bne  l_11    // $B202  Y was not $0C?
+l_10:                      cpy  #KEY_L    // $B200
+                           bne  l_11    // $B202  kbd_decoded_key was not KEY_L?
                            inc  playback_state + $16    // $B204
 l_11:                      jmp  seqED_auto_advance_bare_return    // $B207
 }
@@ -15458,7 +15508,6 @@ sidTAB_handler: {
 //
 //   callers:             1 code sites: $BBBE
 //   inputs:              A, X, Y
-//   outputs:             X, Y
 //   registers clobbered: A, X, Y
 //
 //   Branches on modifier byte X: no-mod (X=$00) takes the hex-letter arm; otherwise (any modifier) falls into the CBM/LSHIFT cascade. Reached from sidTAB_handler via jsr.
@@ -15475,7 +15524,6 @@ sidtab_cascade: {
 //
 //   callers:             1 code sites: $BBC4
 //   inputs:              A, Y
-//   outputs:             X, Y
 //   registers clobbered: A, X, Y
 //
 //   Decoded keys Y=$01..$06 are letters A-F (per kbd_scancode_lut LUT); fall outside that range and the digit-arm at sidtab_cascade_nomod_hex_digit_arm handles 0-9 instead. On a hex-letter hit, biases Y by +9 to reach nibble values $0A..$0F, then dispatches via field_writer_dispatcher and advances the cursor right.
@@ -15500,7 +15548,6 @@ l_1:                       ldx  #$5F    // $BBD5
 //
 //   callers:             2 code sites: $BBCB, $BBCF
 //   inputs:              A, Y
-//   outputs:             X, Y
 //   registers clobbered: A, X, Y
 //
 //   Decoded keys Y=$30..$39 are the hex digits '0'..'9'. Strips the top nibble (A &= $0F) to extract the digit value and shares the writer entry with the hex-letter arm at sidtab_cascade_nomod_hex_letter_arm.
@@ -15521,7 +15568,6 @@ sidtab_cascade_nomod_hex_digit_arm: {
 //
 //   callers:             2 code sites: $BBE1, $BBE5
 //   inputs:              A, Y
-//   outputs:             X, Y
 //   registers clobbered: A, X, Y
 //
 //   Decoded $6F per kbd_scancode_lut LUT row-0 bit-0.
@@ -15549,7 +15595,6 @@ sidtab_cascade_nomod_instdel_arm: {
 //
 //   callers:             1 code sites: $BBEF
 //   inputs:              A, Y
-//   outputs:             X, Y
 //   registers clobbered: A, X, Y
 //
 //   Decoded $6A per kbd_scancode_lut row-0 bit-5.
@@ -15566,7 +15611,6 @@ sidtab_cascade_nomod_f3_arm: {
 //
 //   callers:             1 code sites: $BBF6
 //   inputs:              A, Y
-//   outputs:             X, Y
 //   registers clobbered: A, X, Y
 sidtab_cascade_nomod_leftarrow_arm: {
                            cpy  #KEY_LEFTARROW    // $BBFB
@@ -15594,7 +15638,6 @@ sidtab_cascade_nomod_entry: {
 //
 //   callers:             1 code sites: $BBFD
 //   inputs:              A, Y
-//   outputs:             X, Y
 //   registers clobbered: A, X, Y
 sidtab_cascade_nomod_space_arm: {
                            cpy  #KEY_SPACE    // $BC08
@@ -15612,7 +15655,6 @@ sidtab_cascade_nomod_space_arm: {
 //
 //   callers:             1 code sites: $BC0A
 //   inputs:              A, Y
-//   outputs:             X, Y
 //   registers clobbered: A, X, Y
 sidtab_cascade_nomod_period_arm: {
                            cpy  #KEY_PERIOD    // $BC16
@@ -15629,7 +15671,6 @@ sidtab_cascade_nomod_period_arm: {
 //
 //   callers:             1 code sites: $BC18
 //   inputs:              A, Y
-//   outputs:             X, Y
 //   registers clobbered: A, X, Y
 sidtab_cascade_nomod_comma_arm: {
                            cpy  #KEY_COMMA    // $BC21
@@ -15646,7 +15687,6 @@ sidtab_cascade_nomod_comma_arm: {
 //
 //   callers:             1 code sites: $BC23
 //   inputs:              A, Y
-//   outputs:             X, Y
 //   registers clobbered: A, X, Y
 //
 //   Decoded $92 = F5 via kbd_scancode_lut.
@@ -15667,7 +15707,6 @@ sidtab_cascade_nomod_f5_arm: {
 //
 //   callers:             1 code sites: $BC2E
 //   inputs:              A, Y
-//   outputs:             X, Y
 //   registers clobbered: A, X, Y
 sidtab_cascade_nomod_clrhome_arm: {
                            cpy  #KEY_STOP    // $BC3C
@@ -15700,8 +15739,7 @@ l_1:                       jmp  sidtab_dispatch_bare_return    // $BC53
 // sidTAB cascade CBM entry (compare X=$20).
 //
 //   callers:             1 code sites: $BBC6
-//   inputs:              X, Y
-//   outputs:             X, Y
+//   inputs:              A, X, Y
 //   registers clobbered: A, X, Y
 //
 //   kbd_modifiers modifier KBD_MOD_CBM = CBM (per modifier_extract). Mirrors sidtab_cascade_nomod_hex_letter_arm's no-mod shape but selects CBM-modified writer targets.
@@ -15727,8 +15765,7 @@ l_1:                       ldx  #$5F    // $BC66
 // sidTAB cascade CBM arm — hex digit range ($30-$39).
 //
 //   callers:             2 code sites: $BC5C, $BC60
-//   inputs:              Y
-//   outputs:             X, Y
+//   inputs:              A, Y
 //   registers clobbered: A, X, Y
 //
 //   A&=$0F → jump sidtab_cascade_cbm_entry (writer X=$5F Y=$C1, post-jump chipview_step_down chip-view DOWN).
@@ -15748,8 +15785,7 @@ sidtab_cascade_cbm_hex_digit_arm: {
 // sidTAB cascade CBM arm — CBM+INSTDEL ($6F → jump cursor_redraw_request sidtab_scroll +1 + cursor redraw).
 //
 //   callers:             2 code sites: $BC72, $BC76
-//   inputs:              Y
-//   outputs:             X, Y
+//   inputs:              A, Y
 //   registers clobbered: A, X, Y
 sidtab_cascade_cbm_instdel_arm: {
 // ─── switch (kbd_decoded_key) — 5 cases ───
@@ -15770,8 +15806,7 @@ sidtab_cascade_cbm_instdel_arm: {
 // sidTAB cascade CBM arm — CBM+SPACE ($20 → writer C199 with X=$99 Y=$C1, post-write chip-view DOWN).
 //
 //   callers:             1 code sites: $BC80
-//   inputs:              Y
-//   outputs:             X, Y
+//   inputs:              A, Y
 //   registers clobbered: A, X, Y
 sidtab_cascade_cbm_space_arm: {
                            cpy  #KEY_SPACE    // $BC85
@@ -15788,8 +15823,7 @@ sidtab_cascade_cbm_space_arm: {
 // sidTAB cascade CBM arm — CBM+LEFTARROW ($1F → A←$01 / call mode_transition_wrapper / jump vic_sprite_init: exit to seqED).
 //
 //   callers:             1 code sites: $BC87
-//   inputs:              Y
-//   outputs:             X, Y
+//   inputs:              A, Y
 //   registers clobbered: A, X, Y
 sidtab_cascade_cbm_leftarrow_arm: {
                            cpy  #KEY_LEFTARROW    // $BC93
@@ -15805,8 +15839,7 @@ l_1:                       lda  #$01    // $BC97
 // sidTAB cascade CBM arm — CBM+F5 ($92 → writer C36A with X=$6A Y=$C3 = JP/DL field writer).
 //
 //   callers:             1 code sites: $BC95
-//   inputs:              Y
-//   outputs:             X, Y
+//   inputs:              A, Y
 //   registers clobbered: A, X, Y
 sidtab_cascade_cbm_f5_arm: {
                            cpy  #KEY_RETURN    // $BC9F
@@ -15837,8 +15870,7 @@ l_1:                       jmp  sidtab_dispatch_bare_return    // $BCB1
 // sidTAB cascade LSHIFT entry (compare X=$10).
 //
 //   callers:             1 code sites: $BC58
-//   inputs:              X, Y
-//   outputs:             X, Y
+//   inputs:              A, X, Y
 //   registers clobbered: A, X, Y
 //
 //   kbd_modifiers modifier KBD_MOD_SHIFT = LSHIFT per modifier_extract. Selects LSHIFT-modified writer targets; same range-then-key-cascade shape.
@@ -15854,8 +15886,7 @@ sidtab_cascade_lshift_entry: {
 // sidTAB cascade LSHIFT arm — A..F hex letter ($01-$06): tya+9 → writer X=$5F Y=$C1, then call sidTAB_shifted_helper (shifted-helper) + →test when negative to chain into chipview_step_left chip-view LEFT or fall to chipview_step_right RIGHT.
 //
 //   callers:             1 code sites: $BCB6
-//   inputs:              Y
-//   outputs:             X, Y
+//   inputs:              A, Y
 //   registers clobbered: A, X, Y
 sidtab_cascade_lshift_hex_letter_arm: {
                            cpy  #KEY_A    // $BCBB
@@ -15881,8 +15912,7 @@ l_2:                       jsr  chipview_step_left    // $BCD6
 // sidTAB cascade LSHIFT arm — hex digit ($30-$39): A&=$0F → jump sidtab_cascade_lshift_hex_letter_arm (writer X=$5F Y=$C1).
 //
 //   callers:             2 code sites: $BCBD, $BCC1
-//   inputs:              Y
-//   outputs:             X, Y
+//   inputs:              A, Y
 //   registers clobbered: A, X, Y
 sidtab_cascade_lshift_hex_digit_arm: {
                            cpy  #KEY_0    // $BCDC
@@ -15900,8 +15930,7 @@ sidtab_cascade_lshift_hex_digit_arm: {
 // sidTAB cascade LSHIFT arm — LSHIFT+INSTDEL ($6F → jump chipview_step_up chip-view UP).
 //
 //   callers:             2 code sites: $BCDE, $BCE2
-//   inputs:              Y
-//   outputs:             X, Y
+//   inputs:              A, Y
 //   registers clobbered: A, X, Y
 sidtab_cascade_lshift_instdel_arm: {
 // ─── switch (kbd_decoded_key) — 6 cases ───
@@ -15923,8 +15952,7 @@ sidtab_cascade_lshift_instdel_arm: {
 // sidTAB cascade LSHIFT arm — LSHIFT+F3 ($6A → jump chipview_step_left chip-view LEFT).
 //
 //   callers:             1 code sites: $BCEC
-//   inputs:              Y
-//   outputs:             X, Y
+//   inputs:              A, Y
 //   registers clobbered: A, X, Y
 sidtab_cascade_lshift_f3_arm: {
                            cpy  #KEY_CRSRLR    // $BCF1
@@ -15938,8 +15966,7 @@ sidtab_cascade_lshift_f3_arm: {
 // sidTAB cascade LSHIFT arm — LSHIFT+SPACE ($20 → writer C199 with X=$99 Y=$C1, post-write chipview_step_down chip-view DOWN).
 //
 //   callers:             1 code sites: $BCF3
-//   inputs:              Y
-//   outputs:             X, Y
+//   inputs:              A, Y
 //   registers clobbered: A, X, Y
 sidtab_cascade_lshift_space_arm: {
                            cpy  #KEY_SPACE    // $BCF8
@@ -15956,8 +15983,7 @@ sidtab_cascade_lshift_space_arm: {
 // sidTAB cascade LSHIFT arm — LSHIFT+LEFTARROW ($1F → jump sidtab_cascade_cbm_leftarrow_arm = CBM+LEFTARROW body, exits to seqED).
 //
 //   callers:             1 code sites: $BCFA
-//   inputs:              Y
-//   outputs:             X, Y
+//   inputs:              A, Y
 //   registers clobbered: A, X, Y
 sidtab_cascade_lshift_leftarrow_arm: {
                            cpy  #KEY_LEFTARROW    // $BD06
@@ -15971,8 +15997,7 @@ sidtab_cascade_lshift_leftarrow_arm: {
 // sidTAB cascade LSHIFT arm — LSHIFT+F5 ($92 → writer C2D8 with X=$D8 Y=$C2).
 //
 //   callers:             1 code sites: $BD08
-//   inputs:              Y
-//   outputs:             X, Y
+//   inputs:              A, Y
 //   registers clobbered: A, X, Y
 sidtab_cascade_lshift_f5_arm: {
                            cpy  #KEY_RETURN    // $BD0D
@@ -16004,7 +16029,6 @@ l_1:                       jmp  sidtab_dispatch_bare_return    // $BD1F
 //
 //   callers:             1 code sites: $BCB8
 //   inputs:              A, X, Y
-//   outputs:             X, Y
 //   registers clobbered: A, X, Y
 //
 //   3-key arm: $6F → cursor_redraw_request (sidtab_scroll wrap-to-0), $20 → writer C352, $92 → writer C406.
@@ -16019,7 +16043,6 @@ sidtab_cascade_cbmlshift_entry: {
 // sidTAB cascade CBM+LSHIFT arm — CBM+LSHIFT+INSTDEL ($6F → jump cursor_redraw_request: clear sidtab_scroll to 0).
 //
 //   inputs:              A, Y
-//   outputs:             X, Y
 //   registers clobbered: A, X, Y
 //
 //   code edges:          fall-through from $BD24 in sidtab_cascade_cbmlshift_entry (2 bytes earlier)
@@ -16041,7 +16064,6 @@ sidtab_cascade_cbmlshift_instdel_arm: {
 //
 //   callers:             1 code sites: $BD28
 //   inputs:              A, Y
-//   outputs:             X, Y
 //   registers clobbered: A, X, Y
 sidtab_cascade_cbmlshift_space_arm: {
                            cpy  #KEY_SPACE    // $BD2D
@@ -16075,7 +16097,6 @@ l_1:                       jmp  sidtab_dispatch_bare_return    // $BD43
 //
 //   callers:             1 code sites: $BD24
 //   inputs:              X, Y
-//   outputs:             X, Y
 //   registers clobbered: A, X, Y
 //
 //   3 arms: $6F → sidtab_scroll +8 (sidtab_cascade_ctrl_instdel_arm), $2F → mode_disk_set chain (sidTAB_ctrl_slash_arm), $1F → stereo toggle (sidtab_cascade_ctrl_leftarrow_arm).
@@ -16092,9 +16113,13 @@ sidtab_cascade_ctrl_entry: {
 //
 //   callers:             1 code sites: $BD48
 //   inputs:              X, Y
-//   outputs:             X, Y
 //   registers clobbered: A, X, Y
 sidtab_cascade_ctrl_instdel_arm: {
+// ─── switch (kbd_decoded_key) — 3 cases ───
+//     case KEY_CRSRUD             → $BD51
+//     case KEY_SLASH              → sidtab_ctrl_slash_bg_blue_site
+//     case KEY_LEFTARROW          → $BD76
+//     default                     → sidtab_cascade_ctrl_leftarrow_arm_1
                            cpy  #KEY_CRSRUD    // $BD4D
                            bne  sidTAB_ctrl_slash_arm    // $BD4F  kbd_decoded_key was not KEY_CRSRUD?
                            lda  sidtab_scroll    // $BD51
@@ -16111,13 +16136,12 @@ sidtab_cascade_ctrl_instdel_arm: {
 //
 //   callers:             1 code sites: $BD4F
 //   inputs:              X, Y
-//   outputs:             X, Y
 //   registers clobbered: A, X, Y
 //
 //   On match of the slash key ($2F), tints the background (set_bg_blue), saves the outgoing ui_mode into ui_mode_prev, and falls into mode_disk_set to commit ui_mode = UI_MODE_DISK secondary disk mode. Only reachable from sidTAB.
 sidTAB_ctrl_slash_arm: {
                            cpy  #KEY_SLASH    // $BD5D
-                           bne  sidtab_cascade_ctrl_leftarrow_arm    // $BD5F  Y was not $2F?
+                           bne  sidtab_cascade_ctrl_leftarrow_arm    // $BD5F  kbd_decoded_key was not KEY_SLASH?
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -17714,6 +17738,7 @@ l_1:                       ldx  #$99    // $C63D
 // Advances the SID#2 base pointer (sid2_base_lo) by $20 and re-reads the secondary-disk data.
 //
 //   callers:             1 code sites: $8385
+//   inputs:              X
 //   outputs:             X, Y
 //   registers clobbered: A, X, Y
 sid2_base_advance: {
@@ -18252,7 +18277,6 @@ sid2_row_advance_step_smc: {
 // SID#2 cascade post-tick gate with self-modifying counter.
 //
 //   callers:             4 code sites: $C816, $CA60, $CA8C, $CACB
-//   inputs:              X
 //   outputs:             A, X, Y
 //   registers clobbered: A, X, Y
 //
@@ -18286,7 +18310,6 @@ l_2:                       sta  zp_sidtab_row_hi    // $CAFC
 // SID#2 silence-flag latch path — mirror of part of player_sound_update SID#1 subframe.
 //
 //   callers:             sid2_cascade_post_tick_gate BMI (the cascade gate fall-through in sid2_cascade_post_tick_gate post-tick), sid2_cascade_post_tick_gate JMP.
-//   inputs:              X
 //   outputs:             A, X, Y
 //   registers clobbered: A, X, Y
 //
@@ -18569,8 +18592,8 @@ sid2_cascade_step_dispatcher: {
 // ──────────────────────────────────────────────────────────────────────
 // SID#2 PS-sweep clamp + commit (37 bytes, sid2_pitch_pw_clamp_commit).
 //
-//   inputs:              A, X
-//   outputs:             A, X, Y
+//   inputs:              A, X, Y
+//   outputs:             A, X
 //   registers clobbered: A, X, Y
 //
 //   code edges:          fall-through from $CC9C in sid2_cascade_step_dispatcher (1 bytes earlier)
@@ -18843,7 +18866,6 @@ l_11:                      lda  sid2_silence_latch_acc    // $CE09
 //
 //   callers:             2 code sites: $CDFD, $CE06
 //   inputs:              A, Y
-//   outputs:             X
 //   registers clobbered: A, X, Y
 //
 //   Confluence point for SID#2's CTRL row-apply: three mutation modes (replace, AND-with-mask, OR-with-mask) all converge on the STA sid2_silence_latch_acc here. The two non-fall-through arms (single-source replace, AND-mask) jump in from sid2_sidtab_row_apply; the OR-mask fall-through arrives directly. sid2_silence_latch_acc is the single-byte CTRL combiner slot mirroring the equivalent area in SID#1's sidtab_row_apply body.
@@ -18858,7 +18880,6 @@ sid2_sidtab_row_apply_ctrl_write: {
 //
 //   callers:             1 code sites: $CDF0
 //   inputs:              Y
-//   outputs:             X
 //   registers clobbered: A, X, Y
 //
 //   Y←$96 / beq +43 / A&=$40 / beq +6 / increment Y / read ($FB),Y / write sid2_voice_record_v2 / A←X / and … — CTRL-accumulator merge logic feeding the sid2_sidtab_row_apply_ctrl_write write sid2_silence_latch_acc write. Mirror of SID#1's sidtab_row_apply cascade CTRL handling.
@@ -18968,7 +18989,6 @@ save_prep_orchestrator: {
 // ──────────────────────────────────────────────────────────────────────
 // patches the decoder's end-of-stream bound from KERNAL_LOAD_END_LO/KERNAL_LOAD_END_HI (KERNAL LOAD's end-of-program pointer).
 //
-//   outputs:             X
 //   registers clobbered: A, X, Y
 //
 //   Sets $02/$03 src start to ($AE-3, $AF) so decoder_block_helper walks backward from there. Called immediately after KERNAL LOAD completes, before JMP decoder_block_helper to run the decoder. The SBC #$03 backs the pointer up by 3 bytes so the first read at offset +0/+1/+2 examines the last 3 bytes of the loaded body.
@@ -19000,7 +19020,6 @@ decoder_load_setup: {
 // ──────────────────────────────────────────────────────────────────────
 // LOAD-decoder src-floor patcher — sets the sbc-immediate operand bytes at decoder_term_lo_smc / decoder_term_hi_smc to lo/hi of the src_floor (typically $00 / $18 = sidtab_row_lo).
 //
-//   outputs:             X
 //   registers clobbered: A, X, Y
 //
 //   code edges:          fall-through from $CED4 in decoder_load_setup (3 bytes earlier)
@@ -20463,7 +20482,8 @@ decoder_loop_entry: {
 // ──────────────────────────────────────────────────────────────────────
 // Decoder fill-jump.
 //
-//   inputs:              A, X, Y
+//   inputs:              A, X
+//   outputs:             X
 //   registers clobbered: A, X, Y
 //
 //   code edges:          fall-through from $D70F in decoder_loop_entry (3 bytes earlier)
@@ -20525,7 +20545,7 @@ l_2:                       pla    // $D731
 // Decoder descending-fill entry (load Y=#$00).
 //
 //   callers:             2 code sites: $D712 decoder_fill_jump, $D746
-//   inputs:              A, X, Y
+//   inputs:              A, X
 //   outputs:             X
 //   registers clobbered: A, X, Y
 //
@@ -21716,7 +21736,6 @@ seqlist_pattern_bank_full: {
 // ──────────────────────────────────────────────────────────────────────
 // seqLIST row-duplicate (via row-insert): copies the current arranger row into a freshly inserted pattern.
 //
-//   outputs:             X
 //   registers clobbered: A, X, Y
 //
 //   Stamps the source row into the writer_seqlist_row_insert SMC operand, calls writer_seqlist_row_insert, and on success points the copy source at the new pattern's pat_base_lo/pat_base_hi and jumps to seqlist_row_copy_loop.

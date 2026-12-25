@@ -32,9 +32,9 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from cloudchaymber import isa
+import networkx as nx
+from dejennings.decode import as_image, decode
 
-from tools.re.dasm6502 import OPS
 from tools.re.decoder import ENDS_FLOW
 from tools.re.emit_defmon_source import (
     END_ADDR_EXCL,
@@ -50,44 +50,7 @@ ENTRYPOINTS = REPO_ROOT / "trace" / "entrypoints.json"
 ANNOTATIONS = REPO_ROOT / "tools" / "re" / "annotations.toml"
 STATIC_BIN = REPO_ROOT / "artefacts" / "defmon-static.bin"
 
-_ADDR_MODES_RESOLVING_TO_TARGET = {"abs", "absx", "absy", "ind", "rel"}
-
-
-def _operand_target(mem: bytes, pc: int, mode: str, n: int) -> int | None:
-    """Resolve the 16-bit target of an instruction's operand, if any.
-
-    Returns None for addressing modes that don't encode a 16-bit target
-    (imm, zp, zpx, zpy, izx, izy, imp, acc).
-    """
-    if mode in ("abs", "absx", "absy", "ind"):
-        if n != 3:
-            return None
-        return mem[pc + 1] | (mem[pc + 2] << 8)
-    if mode == "rel":
-        if n != 2:
-            return None
-        off = mem[pc + 1]
-        if off >= 0x80:
-            off -= 256
-        return (pc + 2 + off) & 0xFFFF
-    return None
-
-
-# Opcodes that transfer control (and thus drive reachability).
-_CONTROL_OPS = {
-    0x20,  # JSR
-    0x4C,  # JMP abs
-    0x6C,  # JMP ind  (target unknown statically)
-    # Branches:
-    0x10,
-    0x30,
-    0x50,
-    0x70,
-    0x90,
-    0xB0,
-    0xD0,
-    0xF0,
-}
+_WORD_MODES = frozenset({"abs", "absx", "absy", "ind", "rel"})
 
 
 @dataclass
@@ -102,14 +65,9 @@ class CallGraph:
     # target -> predecessor PC (fall-through is unique per target — there is
     # at most one instruction immediately before any given code-start).
     fall_through_in: dict[int, int] = field(default_factory=dict)
-    # source -> [target, ...]
-    code_out: dict[int, list[int]] = field(default_factory=dict)
     # reachability
     seeds: set[int] = field(default_factory=set)
     reachable: set[int] = field(default_factory=set)
-
-    def in_data(self, pc: int) -> bool:
-        return pc not in self.code_starts and pc not in self.consumed
 
     def to_json_obj(self, labels: dict[int, str] | None = None) -> dict:
         labels = labels or {}
@@ -165,104 +123,35 @@ def build(
     considered a data byte.
     """
     graph = CallGraph(code_starts=set(code_starts), consumed=set(consumed))
-    code_addrs = graph.code_starts | graph.consumed
-
-    # Pass 1: real edges from accepted code-starts.
-    for pc in graph.code_starts:
-        if pc < start or pc >= end_excl:
-            continue
-        op = mem[pc]
-        info = OPS.get(op)
-        if info is None:
-            continue
-        _, mode, n = info
-        if pc + n > end_excl:
-            continue
-        if mode not in _ADDR_MODES_RESOLVING_TO_TARGET:
-            continue
-        tgt = _operand_target(mem, pc, mode, n)
-        if tgt is None or not start <= tgt < end_excl:
-            continue
-        graph.code_in.setdefault(tgt, []).append(pc)
-        graph.code_out.setdefault(pc, []).append(tgt)
-
-    # Pass 1b: fall-through edges. For every accepted code-start whose
-    # opcode falls through (i.e. not RTS/RTI/JMP/BRK) and whose pc+n is
-    # also an accepted code-start, record the predecessor. The map is
-    # 1:1 because there is at most one instruction directly preceding
-    # any given code-start.
-    for pc in graph.code_starts:
-        if pc < start or pc >= end_excl:
-            continue
-        op = mem[pc]
-        info = OPS.get(op)
-        if info is None:
-            continue
-        _, _, n = info
-        nxt = pc + n
-        if nxt >= end_excl:
-            continue
-        if not op not in ENDS_FLOW:
-            continue
-        if nxt in graph.code_starts:
-            graph.fall_through_in[nxt] = pc
-
-    # Pass 2: apparent edges from bytes that aren't code but read as a
-    # documented instruction.
+    image = as_image(mem)
+    insns = {}
     for pc in range(start, end_excl):
-        if pc in code_addrs or mem[pc] in isa.ILLEGAL_OPCODES:
+        insn = decode(image, pc)
+        if insn.mn == "JAM" or insn.end > end_excl:
             continue
-        op = mem[pc]
-        info = OPS.get(op)
-        if info is None:
+        code = pc in graph.code_starts
+        if code:
+            insns[pc] = insn
+            if insn.end in graph.code_starts and insn.op not in ENDS_FLOW:
+                graph.fall_through_in[insn.end] = pc
+        elif pc in graph.consumed or insn.illegal:
             continue
-        _, mode, n = info
-        if pc + n > end_excl:
+        if insn.mode not in _WORD_MODES or not start <= insn.ref < end_excl:
             continue
-        if mode not in _ADDR_MODES_RESOLVING_TO_TARGET:
-            continue
-        tgt = _operand_target(mem, pc, mode, n)
-        if tgt is None or not start <= tgt < end_excl:
-            continue
-        graph.apparent_in_from_data.setdefault(tgt, []).append(pc)
+        edges = graph.code_in if code else graph.apparent_in_from_data
+        edges.setdefault(insn.ref, []).append(pc)
 
-    # Pass 3: reachability from seeds along control-flow edges.
-    if seeds is None:
-        seeds = set()
-    graph.seeds = {s for s in seeds if start <= s < end_excl}
-    graph.reachable = _walk_reachable(
-        mem, graph.code_starts, graph.seeds, start, end_excl
+    graph.seeds = {s for s in seeds or () if start <= s < end_excl}
+    flow = nx.DiGraph()
+    flow.add_nodes_from(insns)
+    flow.add_edges_from(
+        (pc, to)
+        for pc, insn in insns.items()
+        for to in (insn.target, *(to for _, to in insn.succ))
+        if to in insns
     )
+    graph.reachable.update(*nx.bfs_layers(flow, graph.seeds & insns.keys()))
     return graph
-
-
-def _walk_reachable(
-    mem: bytes, code_starts: set[int], seeds: set[int], start: int, end_excl: int
-) -> set[int]:
-    """Forward closure along JSR/JMP-abs/branch/fall-through edges."""
-    reachable: set[int] = set()
-    frontier = list(seeds & code_starts)
-    while frontier:
-        pc = frontier.pop()
-        if pc in reachable:
-            continue
-        reachable.add(pc)
-        op = mem[pc]
-        info = OPS.get(op)
-        if info is None:
-            continue
-        _, mode, n = info
-        if pc + n > end_excl:
-            continue
-        # fall-through
-        if op not in ENDS_FLOW and (pc + n) in code_starts:
-            frontier.append(pc + n)
-        # control transfer
-        if op in _CONTROL_OPS:
-            tgt = _operand_target(mem, pc, mode, n)
-            if tgt is not None and start <= tgt < end_excl and tgt in code_starts:
-                frontier.append(tgt)
-    return reachable
 
 
 def default_seeds(annotations: dict[int, dict]) -> set[int]:

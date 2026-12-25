@@ -13,7 +13,7 @@
 
 `tools/sweep.py` runs defMON on `vagrant-moses`, a cycle-exact C64 with a 1541, and
 operates it with `defmon-driver`. `tools/emulator.py` joins the two: the driver's
-waits run on emulated time, so a sweep gives the same trace every time.
+waits run the machine, so a sweep gives the same trace every time.
 
 For each example tune it runs every documented editor command from each editor
 screen, then the disk commands on a scratch copy of the disk. It also plays the tune
@@ -33,11 +33,29 @@ each documented command executed.
    branch offsets and opcodes, from `cloudchaymber`'s analysis of what the whole
    program stores over its own code.
 3. `tools/re/callgraph.py`, `branches.py` and `reg_effects.py` derive callers,
-   branch conditions and register use. The conditions are `cloudchaymber`'s;
-   `branches.py` puts them in words.
-4. `tools/re/emit_defmon_source.py` writes `defmon.asm` from all of it.
+   branch conditions and register use. The conditions and the registers are
+   `cloudchaymber`'s; `branches.py` puts the conditions in words.
+4. `tools/re/values.py` finds the constants compared with or stored in each
+   variable, which take the names of its declared values.
+5. `tools/re/emit_defmon_source.py` writes `defmon.asm` from all of it.
 
-Opcode sizes, addressing modes, register effects and data flow are `cloudchaymber`'s.
+Opcode sizes, addressing modes, register effects and data flow are `cloudchaymber`'s;
+operands and control flow are decoded by `dejennings`. The effects of KERNAL calls and the
+meaning of chip register values are `vagrant-moses`'.
+
+## Debugging
+
+`tools/debug.py` takes defMON to an editor screen, with a tune loaded if one is
+named, and opens [`jennings-handler`](https://github.com/anarkiwi/jennings-handler)'s
+debugger there. The curated names work wherever a command takes an address, and the
+roles of the code show as comments:
+
+    python3 -m tools.debug --tune 4 --screen sidtab \
+        --do "break raster_irq_entry; run; back 3; who ui_mode"
+
+Without `--do` or `--script` it reads commands from stdin; `help` lists them.
+`--names FILE` writes the names for `jennings-handler`'s `--annotations`, to use them in
+its listings.
 
 ## Checks
 

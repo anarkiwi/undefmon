@@ -22,6 +22,7 @@ Needs Python 3.12+; `make roundtrip` also needs Java and Kick Assembler 5.25
 | `make lint` | checks the annotations |
 | `make roundtrip` | assembles `defmon.asm` and compares the bytes |
 | `make sweep` | records the code defMON executes into `trace/entrypoints.json` |
+| `python3 -m tools.debug` | debugs a running defMON by the names in `defmon.asm` |
 | `make callgraph`, `make reg-effects`, `make unreachable-triage` | analysis reports |
 
 `FIXTURECACHE_DIR` shares the downloaded release between checkouts, and

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from tools import roundtrip_check
-from tools.re import dasm6502, emit_defmon_source
+from tools.re import emit_defmon_source
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFMON_ASM = ROOT / "defmon.asm"
@@ -67,13 +67,3 @@ def test_roundtrip_check(tmp_path, header, change, status):
     prg.write_bytes(header + body)
     args = ["--static", str(STATIC_BIN), "--reassembled", str(prg)]
     assert roundtrip_check.main(args) == status
-
-
-def test_disassembler_command(capsys):
-    """The command prints up to the first return."""
-    dasm6502.main(
-        ["--bin", str(STATIC_BIN), "--start", "0xB4B8", "--len", "64", "--stop-rts"]
-    )
-    lines = capsys.readouterr().out.splitlines()
-    assert lines[0].split()[:5] == ["B4B8", "A9", "8F", "LDA", "#$8F"]
-    assert lines[-1].split() == ["B4C0", "60", "RTS"]

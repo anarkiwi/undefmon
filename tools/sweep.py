@@ -124,35 +124,35 @@ def sweep_tune(
     from defmon_driver.tune_manifest import TUNES
     from defmon_driver.tune_navigation import cursor_load_tune, state_reset
 
-    from tools.emulator import session
+    from tools.emulator import branch, session, wait_disk_idle
 
     tune = next(t for t in TUNES if t.dir_index == dir_index)
     actions = {}
-    with session(image, disk) as (driver, recorder, clock):
+    with session(image, disk) as (driver, recorder):
 
         def finish(name: str) -> None:
-            clock.sleep(SETTLE)
-            clock.wait_disk_idle()
+            driver.clock.sleep(SETTLE)
+            wait_disk_idle(driver)
             actions[name] = recorder.take().tolist()
 
         finish("boot")
         cursor_load_tune(driver, tune)
         finish("load_tune")
-        with clock.branch(driver):
+        with branch(driver):
             driver.play_from_start()
-            clock.sleep(PLAY)
+            driver.clock.sleep(PLAY)
             finish("play")
-        with clock.branch(driver):
+        with branch(driver):
             slide_playing_row(driver)
             finish("seqed/slide")
         entering = editor_screens(driver)
         for screen in screens:
-            with clock.branch(driver):
+            with branch(driver):
                 for command in entering[screen]:
                     command()
                 finish(screen)
                 for name, action in driver.all_documented_actions():
-                    with clock.branch(driver):
+                    with branch(driver):
                         action()
                         finish(f"{screen}/{name}")
         for name, action in driver.all_documented_actions():
@@ -179,21 +179,21 @@ def scan_keys(
     from vagrant_moses import memmap
     from vice_driver.keys import lookup
 
-    from tools.emulator import session
+    from tools.emulator import branch, session
 
     frame = memmap.PAL.cycles_per_frame
     modifier_sets = [
         chord for n in range(len(modifiers) + 1) for chord in combinations(modifiers, n)
     ]
     actions = {}
-    with session(image, sid=sid) as (driver, recorder, clock):
+    with session(image, sid=sid) as (driver, recorder):
         recorder.take()
         entering = editor_screens(driver) | cursor_edges(driver)
         for screen in screens:
-            with clock.branch(driver):
+            with branch(driver):
                 for command in entering[screen]:
                     command()
-                clock.sleep(SETTLE)
+                driver.clock.sleep(SETTLE)
                 for chord in modifier_sets:
                     held = [lookup(name) for name in chord]
                     for key in product(range(8), range(8)):

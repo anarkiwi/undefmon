@@ -1,14 +1,14 @@
 """What each conditional branch tests, in words.
 
-``cloudchaymber.flow.conditions`` gives the comparison behind every branch as
+``cloudchaymber.flow.conditions.Definitions`` gives the comparison behind every branch as
 expressions; ``Prose`` names their variables and constants."""
 
 from __future__ import annotations
 
 import operator
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Mapping
 
-from cloudchaymber.flow.conditions import Condition, conditions
+from cloudchaymber.flow.conditions import Condition, Definitions
 
 from tools.re.decoder import Image
 
@@ -36,23 +36,10 @@ _RETURNED = {
 _ALTERNATIVES = 3
 
 
-def tests(
-    image: Image, targets: Mapping[int, dict], patches: Mapping[int, Collection[int]]
-) -> dict[int, Condition]:
-    """``{branch: condition}`` of the branches one instruction sets the flag for.
-    ``targets`` are the catalogued patched transfers and ``patches`` the stores
-    that name each byte of code."""
-    found = conditions(
-        image.mem,
-        image.instr_at,
-        patched=patches,
-        jumps={
-            pc: [target["addr"] for target in entry["targets"]]
-            for pc, entry in targets.items()
-            if entry.get("targets")
-        },
-    )
-    return {pc: of[0] for pc, of in found.items() if len(of) == 1}
+def tests(code: Definitions) -> dict[int, Condition]:
+    """``{branch: condition}`` of the branches one instruction sets the flag for."""
+    branches = (pc for pc in code.starts if code.role(pc).ctrl[0] == "br")
+    return {pc: of[0] for pc in branches if len(of := code.branch(pc)) == 1}
 
 
 def fold(expr: tuple) -> tuple:
@@ -87,36 +74,30 @@ def counter(expr: tuple) -> str | None:
 
 class Prose:
     """Words for conditions: ``name`` gives an address its label, ``enums`` a
-    variable's named values, ``inputs(branch)`` the variables the registers hold on
-    entry to the function around it."""
+    variable's named values."""
 
     def __init__(
         self,
         name: Callable[[int], str],
         enums: Mapping[int, Mapping[int, str]],
-        inputs: Callable[[int], Mapping[str, int]],
     ):
-        self.name, self.enums, self.inputs = name, enums, inputs
+        self.name, self.enums = name, enums
 
-    def variable(self, expr: tuple, pc: int) -> int | None:
+    def variable(self, expr: tuple) -> int | None:
         """The address of the variable ``expr`` is, if it is just one."""
-        if expr[0] == "load" and expr[1] in ("abs", "zp"):
-            return expr[2]
-        if expr[0] == "in":
-            return self.inputs(pc).get(expr[1].lower())
-        return None
+        return expr[2] if expr[0] == "load" and expr[1] in ("abs", "zp") else None
 
-    def constant(self, test: Condition, pc: int) -> tuple[int, int] | None:
+    def constant(self, test: Condition) -> tuple[int, int] | None:
         """``(variable, value)`` of a test of a variable against a constant."""
-        address = self.variable(fold(test.left), pc)
+        address = self.variable(fold(test.left))
         if address is None or test.right[0] != "const":
             return None
         return address, test.right[1]
 
-    def text(self, expr: tuple, pc: int) -> str:
+    def text(self, expr: tuple) -> str:
         """``expr`` as an operand."""
         kind, *args = expr
-        address = self.variable(expr, pc)
+        address = self.variable(expr)
         if address is not None:
             return self.name(address)
         if kind == "const":
@@ -136,22 +117,22 @@ class Prose:
         if kind == "pull":
             return "pulled byte"
         if kind == "any":
-            either = " or ".join(self.text(arg, pc) for arg in args)
+            either = " or ".join(self.text(arg) for arg in args)
             return counter(expr) or f"({either})"
         if kind in ("ADC", "SBC"):
-            return self.sum(kind, args, pc)
+            return self.sum(kind, args)
         if kind in _INFIX:
-            left, right = (self.text(arg, pc) for arg in args)
+            left, right = (self.text(arg) for arg in args)
             if args[1][0] == "const" and kind not in "&|^":
                 right = str(args[1][1])
             return f"({left} {_INFIX[kind]} {right})"
-        return f"{kind.lower()}({', '.join(self.text(arg, pc) for arg in args)})"
+        return f"{kind.lower()}({', '.join(self.text(arg) for arg in args)})"
 
-    def sum(self, kind: str, args: list[tuple], pc: int) -> str:
+    def sum(self, kind: str, args: list[tuple]) -> str:
         """An addition or subtraction with its carry."""
         left, right, carry = args
         sign, neutral = ("+", 0) if kind == "ADC" else ("−", 1)
-        words = f"{self.text(left, pc)} {sign} {self.text(right, pc)}"
+        words = f"{self.text(left)} {sign} {self.text(right)}"
         if carry == ("const", 1 - neutral):
             words += f" {sign} 1"
         elif carry != ("const", neutral):
@@ -172,8 +153,8 @@ class Prose:
             map(self.complex, expr[1:])
         )
 
-    def test(self, test: Condition, pc: int) -> str | None:
-        """The condition for the branch at ``pc``, or None where it says nothing."""
+    def test(self, test: Condition) -> str | None:
+        """The condition, or None where it says nothing."""
         left, right = fold(test.left), fold(test.right)
         if left[0] == right[0] == "const":
             holds = _HOLDS[test.relation](left[1], right[1])
@@ -181,21 +162,21 @@ class Prose:
         if self.complex(left) or self.complex(right):
             return None
         if right == ZERO and test.relation in ("==", "!="):
-            return self.against_zero(left, test.relation == "!=", pc)
+            return self.against_zero(left, test.relation == "!=")
         value = None
-        if known := self.constant(test, pc):
+        if known := self.constant(test):
             value = self.enums.get(known[0], {}).get(known[1])
         return _COMPARED[test.relation].format(
-            self.text(left, pc), value or self.text(right, pc)
+            self.text(left), value or self.text(right)
         )
 
-    def against_zero(self, left: tuple, held: bool, pc: int) -> str:
+    def against_zero(self, left: tuple, held: bool) -> str:
         """A test for zero (``held``: non-zero), a bit or a flag."""
         kind, *args = left
         if kind == "call" and args[1] in _RETURNED:
             return f"{self.callee(left)} returned {_RETURNED[args[1]][not held]}?"
         if kind == "carry" and args[0][0] in ("ADC", "SBC"):
-            words = self.sum(args[0][0], list(args[0][1:]), pc)[1:-1]
+            words = self.sum(args[0][0], list(args[0][1:]))[1:-1]
             carried = "carried" if args[0][0] == "ADC" else "did not borrow"
             other = "did not carry" if args[0][0] == "ADC" else "borrowed"
             return f"{words} {carried if held else other}?"
@@ -204,10 +185,10 @@ class Prose:
             while of[0] == "<<" and of[2] == ("const", 1) and bit:
                 bit, of = bit - 1, of[1]
             state = "set" if held else "clear"
-            return f"{self.text(of, pc)} had bit {bit} {state}?"
-        address = self.variable(left, pc)
+            return f"{self.text(of)} had bit {bit} {state}?"
+        address = self.variable(left)
         zero = self.enums.get(address, {}).get(0) if address is not None else None
-        words = f"{self.text(left, pc)} was"
+        words = f"{self.text(left)} was"
         if zero:
             return f"{words}{' not' if held else ''} {zero}?"
         return f"{words} {'non-zero' if held else 'zero'}?"
@@ -239,7 +220,7 @@ def cascades(
 
     for pc in sorted(pc for pc in image.instr_at if image.instr_at[pc][1] == "rel"):
         test = tested.get(pc)
-        known = prose.constant(test, pc) if test else None
+        known = prose.constant(test) if test else None
         if test is None or known is None or test.relation not in ("==", "!="):
             close()
             continue
