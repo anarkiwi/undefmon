@@ -5,37 +5,37 @@ from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
 from pathlib import Path
 
-import numpy as np
 import pytest
+from vagrant_moses import Machine
+from vagrant_moses.monitor import EmuMon
 
 from images import image_of
 from tools import emulator, sweep
-from tools.emulator import Recorder
 
 STATIC_BIN = Path(__file__).resolve().parent.parent / "artefacts" / "defmon-static.bin"
 SLIDE, PAGE_CROSSED = 0x1469, 0xBE6B
 NOP, JSR, JMP, STA = 0xEA, 0x20, 0x4C, 0x8D
 
-HISTORY = np.dtype([("pc", "<u2"), ("mapping", "u1"), ("bytes", "u1", 3)])
 
-
-def test_recorder_keeps_image_code_and_patched_targets():
-    """Fetches outside the image's RAM are dropped; a changed operand is a target."""
-    image = image_of({0x0900: bytes((JSR, 0x00, 0x10)), 0x0903: bytes((JMP, 0, 9))})
-    recorder = Recorder(image)
-    history = np.array(
-        [
-            (0x0900, 5, (JSR, 0x34, 0x12)),
-            (0x0903, 5, (JMP, 0x00, 0x09)),
-            (0xE000, 7, (NOP, 0, 0)),
-            (0x0400, 5, (NOP, 0, 0)),
-        ],
-        HISTORY,
-    )
-    recorder.add(history)
-    assert recorder.take().tolist() == [0x0900, 0x0903]
-    assert recorder.dispatch == {0x0900: {0x1234}}
-    assert recorder.take().size == 0
+def test_the_log_gives_image_code_and_patched_targets():
+    """What ran outside the image is dropped; a changed JSR or JMP operand is a target."""
+    code = {
+        0x0400: bytes((JMP, 0x00, 0x09)),
+        0x0900: bytes((JSR, 0x00, 0x10, JMP, 0x06, 0x09, STA, 0x00, 0x04)),
+        0x1234: bytes((0x60,)),
+    }
+    machine = Machine(backend="native")
+    machine.ram[:] = image_of(code)
+    machine.ram[0x0901:0x0903] = b"\x34\x12"
+    machine.ram[0x0907] = 1
+    monitor = EmuMon(machine)
+    log = monitor.record()
+    machine.resume(0x0400)
+    monitor.run_until_pc(0x0909, 1)
+    ran = emulator.executed(log).tolist()
+    assert ran == [0x0900, 0x0903, 0x0906, 0x1234]
+    assert emulator.dispatched(log, image_of(code)) == {0x0900: {0x1234}}
+    assert emulator.executed(log).size == 0
 
 
 def test_spans_join_adjacent_instructions():
@@ -79,9 +79,9 @@ def fixture_booted():
 
 def test_boot_runs_the_cold_start(booted):
     """The recorder sees the image's entry point and its main loop."""
-    driver, recorder = booted
+    driver, log = booted
     driver.clock.sleep(0.1)
-    executed = set(recorder.take().tolist())
+    executed = set(log.take().tolist())
     assert {0x0800, 0x092C} <= executed
     assert driver.screen().contains("VOC0")
 

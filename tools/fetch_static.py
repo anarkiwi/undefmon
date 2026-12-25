@@ -7,8 +7,9 @@ import hashlib
 import sys
 from pathlib import Path
 
-import pydexomizer
-from vagrant_moses import media
+from dejennings import load_bytes
+from jennings_handler.identify import recover
+from jennings_handler.load import load
 
 from tools.fixtures import ensure_disk
 
@@ -20,14 +21,9 @@ STATIC_SHA = "bc78644c5597a91b86df54aabcc6fbc76ccedf5bf0f3ddc63ac475dc6527b329"
 
 
 def unpack(disk: Path, program: str = PROGRAM) -> bytes:
-    """The 64K memory image of the Exomizer-packed ``program`` on ``disk``."""
-    (packed,) = (
-        file.data for file in media.read_disk(disk.read_bytes()) if file.name == program
-    )
-    sfx = pydexomizer.decrunch_sfx(packed)
-    image = bytearray(0x10000)
-    image[sfx.start : sfx.start + len(sfx.data)] = sfx.data
-    return bytes(image)
+    """The 64K memory image of the packed ``program`` on ``disk``."""
+    ((hit, data),) = recover(load(disk, file=program))
+    return load_bytes(data, base=hit["output_start"]).mem.tobytes()
 
 
 def main(argv: list[str] | None = None) -> int:

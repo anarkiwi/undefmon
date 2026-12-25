@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import sys
-import tempfile
 from pathlib import Path
 
 from defmon_driver.tune_manifest import TUNES
@@ -19,7 +18,7 @@ from defmon_driver.tune_navigation import cursor_load_tune
 from jennings_handler import debug, live
 from jennings_handler.session import Session
 
-from tools.emulator import DRIVE, END_ADDR_EXCL, LOAD_ADDR, session, wait_disk_idle
+from tools.emulator import DRIVE, END_ADDR_EXCL, LOAD_ADDR, session
 from tools.fixtures import ensure_disk
 from tools.re.decoder import project
 from tools.sweep import DEFAULT_BIN, DEFAULT_D64, SCREENS, editor_screens
@@ -58,19 +57,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if not args.d64.is_file():
         ensure_disk(args.d64, DEFAULT_D64.name)
-    with (
-        tempfile.TemporaryDirectory(prefix="defmon-") as workdir,
-        session(args.bin.read_bytes(), args.d64) as (driver, _),
-    ):
+    with session(args.bin.read_bytes(), args.d64) as (driver, _):
         if args.tune is not None:
             cursor_load_tune(driver, tunes[args.tune])
-            wait_disk_idle(driver)
+            driver.bm.wait_drive_idle(DRIVE)
         for command in editor_screens(driver)[args.screen]:
             command()
-        if not args.annotations:
-            args.annotations = Path(workdir) / "names.json"
-            names().save(args.annotations)
-        return debug.console(Session(driver.bm.m, drives=[(DRIVE, "1541")]), args)
+        machine = Session(driver.bm.m, drives=[(DRIVE, "1541")])
+        return debug.console(machine, args, notes=names())
 
 
 if __name__ == "__main__":

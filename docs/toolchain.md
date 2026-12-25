@@ -4,7 +4,7 @@
 
 | input | holds | comes from |
 | --- | --- | --- |
-| `artefacts/defmon-static.bin` | the unpacked 64K image, `$0800`-`$E786` (not committed) | `make fetch-static`: `vagrant-moses` reads the release disk, `pydexomizer` unpacks the program; the digest is pinned |
+| `artefacts/defmon-static.bin` | the unpacked 64K image, `$0800`-`$E786` (not committed) | `make fetch-static`: `jennings-handler` unpacks the program on the release disk; the digest is pinned |
 | `trace/entrypoints.json` | every address of the image defMON executes, and the targets of its patched calls and jumps | `make sweep` |
 | `tools/re/annotations.toml` | names, prose, values, text, patched instructions | written by hand, guarded by `make lint` |
 | `tools/re/memory.toml` | data segments, their record layouts, state variables | written by hand |
