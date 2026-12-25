@@ -31,7 +31,7 @@ from pathlib import Path
 from cloudchaymber.flow.interfaces import interfaces
 from vagrant_moses import kernal
 
-from tools.re.emit_defmon_source import load_annotations, load_image
+from tools.re.decoder import load_annotations, load_image
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 STATIC_BIN = REPO_ROOT / "artefacts" / "defmon-static.bin"

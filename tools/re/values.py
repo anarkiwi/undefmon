@@ -12,8 +12,7 @@ from typing import NamedTuple
 
 from cloudchaymber.flow.conditions import Definitions
 
-from tools.re.dasm6502 import fixed_operand, operand_bytes
-from tools.re.decoder import Image
+from tools.re.decoder import Image, fixed_operand, operand_bytes
 
 _COMPARES = {"CMP": "A", "CPX": "X", "CPY": "Y"}
 _STORES = {"STA": "A", "STX": "X", "STY": "Y"}

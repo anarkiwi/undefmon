@@ -7,17 +7,11 @@ KICKASS_JAR  ?= /usr/local/kickass/KickAss.jar
 OUT          := defmon.asm
 BUILD        := build
 STATIC_BIN   := artefacts/defmon-static.bin
-INPUTS       := $(STATIC_BIN) trace/entrypoints.json tools/re/annotations.toml \
-                tools/re/memory.toml $(wildcard tools/re/*.py)
-LINTS        := check_schema check_no_hex_in_prose \
-                check_no_asm_in_prose check_no_re_narrative check_enum_coverage \
-                substitute_hex_refs substitute_byte_refs data_region_coverage \
-                callgraph_check
-substitute_hex_refs_ARGS := --check
-substitute_byte_refs_ARGS := --check
+INPUTS       := $(STATIC_BIN) trace/entrypoints.json $(wildcard tools/re/*.toml) \
+                $(wildcard tools/re/*.py)
 
-.PHONY: all fetch-static roundtrip sweep lint $(LINTS:%=lint-%) callgraph \
-        reg-effects unreachable-triage verify clean distclean
+.PHONY: all fetch-static roundtrip sweep lint reg-effects unreachable-triage \
+        verify clean distclean
 
 all: $(OUT)
 
@@ -29,9 +23,8 @@ fetch-static: $(STATIC_BIN)
 $(OUT): $(INPUTS)
 	$(PYTHON) -m tools.re.emit_defmon_source
 
-$(BUILD)/callgraph.json $(BUILD)/reg_effects.json: \
-$(BUILD)/%.json: $(INPUTS) | $(BUILD)
-	$(PYTHON) -m tools.re.$* --out $@
+$(BUILD)/reg_effects.json: $(INPUTS) | $(BUILD)
+	$(PYTHON) -m tools.re.reg_effects --out $@
 
 $(BUILD):
 	mkdir -p $@
@@ -43,20 +36,14 @@ roundtrip: $(OUT) $(STATIC_BIN) | $(BUILD)
 sweep: $(STATIC_BIN)
 	$(PYTHON) -m tools.sweep
 
-callgraph: $(BUILD)/callgraph.json
-
 reg-effects: $(BUILD)/reg_effects.json
 	$(PYTHON) -m tools.re.reg_effects --report
 
-unreachable-triage: $(BUILD)/callgraph.json
+unreachable-triage: $(STATIC_BIN)
 	$(PYTHON) -m tools.re.unreachable_triage
 
-lint: $(LINTS:%=lint-%)
-
-lint-callgraph_check: $(BUILD)/callgraph.json
-
-$(LINTS:%=lint-%): lint-%: $(STATIC_BIN)
-	$(PYTHON) -m tools.re.$* $($*_ARGS)
+lint: $(STATIC_BIN)
+	$(PYTHON) -m tools.re.lint
 
 verify: $(STATIC_BIN) | $(BUILD)
 	git show HEAD:$(OUT) > $(BUILD)/committed.asm

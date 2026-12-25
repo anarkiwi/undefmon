@@ -248,7 +248,6 @@
 //    $6E00  ▒▒▒▒▒▒▒▒    256 B  arranger_v3_sid2 (~100% zero)
 //    $6F00  ▒▒▒▒▒▒▒▒    256 B  arranger_v4_sid2 (~100% zero)
 //    $7000  ▒▒▒▒▒▒▒▒    256 B  arranger_v5_sid2 (~100% zero)
-//    $7100              103 B  — unused —
 //    $7167  ████████    307 B  code (first: ui_mode)
 //    $729A  ▒▒▒▒▒▒▒▒     32 B  key_pitch_lut
 //    $72BA  ████████   23.3 K  code (first: raster_wait)
@@ -16252,7 +16251,7 @@ sidtab_dispatch_bare_return: {
 sidTAB_staging: {
 // ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
 //   Patched at: $BE04, $BE9E, $C0AF, $C28F, $C313
-//   BRK writer-source inconclusive (register-sourced or chained — curate me)
+//   BRK writer-source inconclusive (register-sourced or chained)
                            brk    // $BDA4
         .byte $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $80    // $BDA5
         .byte $FF, $01, $81, $FF, $02, $82, $03, $83, $04, $84, $05, $85, $06, $86, $07, $87    // $BDB5
@@ -17167,7 +17166,7 @@ l_5:                       cpx  #$FF    // $C279  ; ← (SMC operand at $C27A, n
                            bcc  l_7    // $C28B  sidTAB_staging was below seqlist_cursor_aux3?
 // ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
 //   Patched at: $BC32
-//   BEQ writer-source inconclusive (register-sourced or chained — curate me)
+//   BEQ writer-source inconclusive (register-sourced or chained)
 l_6:                       beq  l_7    // $C28D
                            inc  sidTAB_staging    // $C28F
 l_7:                       inx    // $C292
@@ -21370,7 +21369,7 @@ l_9:                       cmp  #$FF    // $E297  ; ← (SMC operand at $E298, n
                            bcc  l_15    // $E299  (arranger_v1_sid1,Y or arranger_v4_sid2,Y) was below writer_seqlist_supercmd_$5C?
 // ──── SMC-patched OPCODE — instruction TYPE changes at runtime ────
 //   Patched at: $E5D1
-//   BEQ writer-source inconclusive (register-sourced or chained — curate me)
+//   BEQ writer-source inconclusive (register-sourced or chained)
 l_10:                      beq  l_15    // $E29B
                            adc  #$00    // $E29D
                            jmp  l_15    // $E29F

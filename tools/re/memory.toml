@@ -1,5 +1,48 @@
-# Data segments, their record layouts and named state variables of the static
-# image. Loaded by tools/re/memory.py.
+# Data segments, record layouts and named state variables of the static image.
+
+[struct.PatternStep]
+size = 4
+fields = [
+    { offset = 0, name = "flag", comment = "bit 7=ALT, 6=GATE_A, 5=GATE_B, 4=GATE_N (must be set to play the note), 3..0=dur nibble fed to the row timer" },
+    { offset = 1, name = "slot_a", comment = "sidCALL1: row index into sidtab_data (env slot A)" },
+    { offset = 2, name = "slot_b", comment = "sidCALL2: row index into sidtab_data (env slot B)" },
+    { offset = 3, name = "note", comment = "note byte; pitch index into key_pitch_lut at $729A" },
+]
+
+[struct.SidtabRow]
+size = 15
+fields = [
+    { offset = 0, name = "low_bitmap", comment = "bit 7=WGl, 6=WGh, 5=AD, 4=SR, 3=TR, 2=AF, 1=PW — present-bitmap for low-half columns; subsequent bytes 1..N decode in column-bit order. high_bitmap lives at byte 1+N (variable position)." },
+]
+
+[struct.VoiceRecord]
+size = 49
+fields = [
+    { offset = 1, name = "slide_acc_lo", comment = "slide accumulator low byte (v0_slide_acc)" },
+    { offset = 2, name = "slide_mode", comment = "slide mode: neg=down, pos=up, 0=hold" },
+    { offset = 5, name = "ps_depth", comment = "pulse-sweep / vibrato depth; signed (bit7=direction)" },
+    { offset = 6, name = "pitch_base", comment = "per-voice detune ($00/$01/$02 for V0/V1/V2)" },
+    { offset = 7, name = "voice_bit_mask", comment = "voice select mask: $01/$02/$04 for V0/V1/V2" },
+    { offset = 8, name = "voice_bit_complement", comment = "complement of voice_bit_mask: $FE/$FD/$FB" },
+    { offset = 10, name = "pw_lo", comment = "PW lo immediate operand (also slide-acc transient lo)" },
+    { offset = 12, name = "pw_hi", comment = "PW hi immediate operand (also slide-acc transient hi)" },
+    { offset = 14, name = "freq_lo", comment = "FREQ lo immediate operand patched by pitch oscillator" },
+    { offset = 15, name = "freq_hi", comment = "FREQ hi immediate operand" },
+]
+
+[[segment]]
+start = "$1019"
+name = "voice_record_v0"
+comment = "Per-voice working record table (V0/V1/V2 strided $31)."
+struct = "VoiceRecord"
+instances = ["voice_record_v0", "voice_record_v1", "voice_record_v2"]
+
+[[segment]]
+start = "$C819"
+name = "sid2_voice_record_v0"
+comment = "SID#2 mirror of voice_record_v0 (same $31-byte layout; writes go to $D500+ via the SMC patch sites instead of $D400+)."
+struct = "VoiceRecord"
+instances = ["sid2_voice_record_v0", "sid2_voice_record_v1", "sid2_voice_record_v2"]
 
 [[segment]]
 start = "$1800"
@@ -56,40 +99,8 @@ end_excl = "$5F00"
 name = "pattern_bank"
 element_size = 4
 comment = "Pattern data bank: per-pattern $80-byte block, indexed via pat_base_{lo,hi}; within a pattern, 4-byte step row = (flag, slot_a, slot_b, note). flag bits: 7=ALT, 6=GATE_A, 5=GATE_B, 4=GATE_N (must be set to play note), 3-0=duration"
-
-[segment.struct.container]
-name = "Pattern"
-size = 128
-element_count = 128
-
-[segment.struct.element]
-name = "PatternStep"
-size = 4
-count_per_container = 32
-
-[[segment.struct.element.fields]]
-name = "flag"
-offset = 0
-size = 1
-comment = "bit 7=ALT, 6=GATE_A, 5=GATE_B, 4=GATE_N (must be set to play the note), 3..0=dur nibble fed to the row timer"
-
-[[segment.struct.element.fields]]
-name = "slot_a"
-offset = 1
-size = 1
-comment = "sidCALL1: row index into sidtab_data (env slot A)"
-
-[[segment.struct.element.fields]]
-name = "slot_b"
-offset = 2
-size = 1
-comment = "sidCALL2: row index into sidtab_data (env slot B)"
-
-[[segment.struct.element.fields]]
-name = "note"
-offset = 3
-size = 1
-comment = "note byte; pitch index into key_pitch_lut at $729A"
+struct = "PatternStep"
+container = { name = "Pattern", size = 128, element_count = 128 }
 
 [[segment]]
 start = "$5F00"
@@ -97,16 +108,7 @@ end_excl = "$7167"
 name = "sidtab_data"
 element_size = 1
 comment = "Real sidTAB row data: 15-byte rows ($0F stride) per sidcall index. Rows 0..255 occupy $5F00..$6DFF; rows 256..313 occupy $6E00..$7166 which also overlaps the SID#2 arrangers when stereo is enabled."
-
-[segment.struct.element]
-name = "SidtabRow"
-size = 15
-
-[[segment.struct.element.fields]]
-name = "low_bitmap"
-offset = 0
-size = 1
-comment = "bit 7=WGl, 6=WGh, 5=AD, 4=SR, 3=TR, 2=AF, 1=PW — present-bitmap for low-half columns; subsequent bytes 1..N decode in column-bit order. high_bitmap lives at byte 1+N (variable position)."
+struct = "SidtabRow"
 
 [[segment]]
 start = "$6E00"

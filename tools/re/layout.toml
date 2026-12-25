@@ -1,0 +1,344 @@
+# What frames the generated source: its title, overview, section headings, the
+# bands of the equates and the memory map, and the RAM the video hardware reads.
+
+[source]
+title = """
+defMON static image — annotated Kick Assembler source.
+
+Layout: $0800-$E786 (57223 bytes), byte-identical to the
+uncompressed PRG body.
+"""
+map = "MEMORY MAP — auto-generated from segments + HW anchors + annotations"
+instances = """
+VIRTUAL STRUCT INSTANCES — typed overlays for SMC-operand bands.
+  Per-instance `*=$addr virtual` + brace-scoped label blocks.
+  The virtual segment discards output so the bytes at these
+  addresses are NOT emitted here — the player-IRQ instruction
+  stream below produces them as the operand bytes of self-modifying
+  loads/stores.
+  The dotted field labels (e.g. `voice_record_v0.freq_lo`) resolve
+  at assemble time.
+"""
+records = """
+STRUCT EQUATES — element/container sizes + field offsets for
+  typed data segments (see tools/re/memory.toml). Used by the
+  operand resolver to render addresses inside these segments as
+  `<segment> + <container_idx>*<C>_size + <element_idx>*<E>_size
+  + <E>_<field>` expressions; the equates below close those.
+"""
+constants = """
+NAMED CONSTANTS — IMM operand values given symbolic names
+  via `[imm."$XXXX"]` entries in annotations.toml. The
+  instruction at the cited PC renders `#<NAME>` instead
+  of the bare hex; the equates below close those refs.
+"""
+equates = """
+EQUATES — non-code labels (state vars, data segments, etc.).
+  Labels at code-start addresses are emitted inline below.
+"""
+overview = '''
+
+──────────────────────────────────────────────────────────────────────
+ARCHITECTURE OVERVIEW — theory of operation
+──────────────────────────────────────────────────────────────────────
+
+defMON is a Commodore 64 music tracker. The static image at $0800-$E786
+is organised into six structural bands; each band is named and
+cross-referenced below. The bands are not page-aligned — they overlap
+freely and each section's exact start is documented at its [function]
+/ [region] entry. The map is structural intent, not literal RAM page
+boundaries.
+
+  $0800-$0FFF  boot + main loop + NMI player driver ($0AED)
+  $1000-$17FF  player IRQ body — sub-frame ($1006), main-tick ($1003),
+               pitch / PS oscillator ($1405), per-voice cascade arms,
+               sidTAB writer ($16B0), pitch LUT ($1583/$161F)
+  $1800-$71FF  song RAM — pitch LUT ($1800-$19FF, regenerated at LOAD),
+               arrangers $1B/$1C/$1D (V0/V1/V2), pattern bank ($1F00+),
+               sidTAB body ($5F00), SID#2 arrangers $6E/$6F/$70 (V3-V5),
+               ui-state cluster ($7167+ mode/cursor/super-cmd flags)
+  $7400-$87FF  disk menu paint+input ($7423/$75DB), KERNAL save setup
+               ($789C), player-band helpers + status-line painters
+               ($83B6/$83D5/$83E2), super-command parser ($8244/$8368/
+               $844C), self-modifying field-writer dispatch ($85xx)
+  $8800-$AAFF  unrolled paint pages — 35 near-identical templates that
+               draw the seqED/seqLIST/sidTAB UI cells
+  $AE00-$DFFF  editor handler bands — seqED ($AE78), seqLIST ($E550),
+               sidTAB ($BBB5), secondary-disk ($C491); per-field writer
+               endpoints ($B3xx); SID#2 player mirror ($C800-$CFFF);
+               LOAD decoder ($D6C9) + save encoder ($D2xx-$D5xx); both
+               live in RAM-under-I/O at $D000-$DFFF
+  $E000-$E786  seqLIST writer band, post-LOAD reconstruction tail
+
+── BOOT CHAIN ────────────────────────────────────────────────────────
+
+The disk-resident defMON ships as `defmon-packed.prg` (exomizer
+SYS-stub PRG). It self-decompresses to the static image and JMPs
+into the boot cold-start at $0826. Boot quiesces VIC + CIA at $0A3F,
+paints the 'defMON' splash via $0889 post_load_startup, installs the
+CIA-1 Timer-A IRQ vector → $0AED at $0A78, then falls into the
+main editor loop at $08AA. From there everything is event-driven:
+either a CIA IRQ fires the player, or the keyboard scanner ($0E47)
+produces a decoded key that the main loop's mode dispatcher ($0939)
+routes to the active mode handler.
+
+── MAIN LOOP & MODE DISPATCH ─────────────────────────────────────────
+
+$08AA main_loop is a busy-wait barrier: read $0E44 kbd_decoded_key,
+BEQ stay-idle, else fall into the $0939 mode_dispatch byte. The
+dispatch byte is a self-modifying LDA-imm whose immediate operand is
+$7167 ui_mode (NOT a CMP — the LDA loads the mode, then a small
+cascade of CMP+BEQ arms picks one of four handlers:
+
+  $7167 = $01 → seqED handler           $AE78
+  $7167 = $02 → seqLIST handler         $E550
+  $7167 = $04 → sidTAB handler          $BBB5
+  $7167 = $20 → secondary_disk_mode     $C491
+
+The visible disk-menu ($75DB) is NOT mode $20 — it is a nested
+synchronous input loop invoked from $8244 by SHIFT+X, which suspends
+the main loop's dispatch for the menu's lifetime and leaves $7167
+at its prior value (typically $01 seqED) throughout. Mode $20 is a
+separate state reachable only from sidTAB via CTRL+/ ($BD5D).
+
+── PLAYER IRQ ────────────────────────────────────────────────────────
+
+defMON installs a CIA-1 Timer-A IRQ at 23546 cycles (≈42 Hz), NOT
+the 50 Hz PAL VBL. The IRQ vector points at $0AED.
+
+$0AED is gated by a self-modifying byte at $0AF7 that doubles as the
+immediate operand of the LDA at $0AF6: stop_playback writes $00 there
+(BEQ short-circuits to exit), play_from_* writes non-zero (the body
+runs). The body splits into two cadences:
+
+  per-NMI    — every IRQ; runs $1006 sub_frame_player_update which
+               ticks the sidTAB cascade ($16B0 fan-out), runs the
+               pitch / PS oscillator ($1405), and emits SID writes
+               derived from the per-voice patch slots at $1023-$1087.
+
+  per-frame  — every N-th IRQ (N = $715C sub_frame_count, set per
+               tune to 1/2/4/8); runs $1003 player_play which walks
+               the arranger ($10EB row → $1B/$1C/$1D entry), reads
+               the pattern bank's 4-byte step record (flag, slot_a,
+               slot_b, note), and arms the per-voice cascade. GATE_N
+               (flag bit 4) must be set for a step to actually
+               produce sound — ungated steps are zeroed by the
+               player.
+
+The arranger has a JUMP-COMMAND escape: when an arranger entry's
+V0 column is $FF, that row is a jump marker; the V1[Y] column holds
+the JUMP TARGET song-position and the V2[Y] column holds the REPEAT
+COUNT (0 = infinite loop). The groove timer at $14EC/$14ED arms
+this on first visit and decrements per repeat.
+
+── PATTERN DATA FLOW ─────────────────────────────────────────────────
+
+  song_position ($10EB)
+      │
+      ▼
+  arranger_v{0,1,2}_sid1[Y]   ($1B00 / $1C00 / $1D00, +$100 stride)
+      │       → pat_num (or $FF jump marker)
+      ▼
+  pat_base_{lo,hi}[pat_num]   ($1A00 / $1A80, per-pattern address LUT)
+      │       → 16-bit absolute address of this pattern's 128 B
+      ▼
+  pattern_bank ($1F00+)       — 32 steps × 4 bytes per voice
+      │       step record = (flag, slot_a, slot_b, note)
+      │       flag bit 4 = GATE_N — must be set or the note is muted
+      ▼
+  sidTAB cascade row ($5F00+) — column-encoded via JP ($1900,Y == 0
+      │       redirects to $1800,Y target) + DL ($1E00,Y step count)
+      ▼
+  $16B0 sidtab_row_apply      — per-column writers: CTRL, PW (12-bit
+      │       via $1023/$1025), AD, SR, TR, AF (portamento), PS
+      │       (pulse sweep), RE, FV, CP, ACID (filter cutoff slide)
+      ▼
+  per-voice patch slots in $1023-$1087 (V0/V1/V2 stride $31)
+      │
+      ▼
+  $D400-$D418 SID#1 registers (and $D420+/etc. for SID#2 when stereo)
+
+── EDITOR BANDS ──────────────────────────────────────────────────────
+
+Each mode handler is a CMP+BNE cascade keyed on (modifier, decoded_key)
+pairs from $0E41/$0E44. Bare keys hit cascade arms in the handler's
+own band ($AE78-$B0xx for seqED, $E550-$E6xx for seqLIST, $BBB5-$BDA4
+for sidTAB); modifier-held chords route through a shared super-command
+parser ($8244 → $8368 arg prompt → $844C self-modifying field-writer
+dispatch). The field-writer dispatch lands at per-field endpoints in
+$B3xx (writer_note $B3DF, writer_clear_note $B3F6, writer_speed $B3FF,
+writer_sidcall $B396) for seqED and $E2xx for seqLIST.
+
+Pattern data ($1F00+) is the editor's direct write target. The
+cursor cluster at $71B8-$71D2 carries voice_selector ($71CD = voice
+× 9), step_cursor ($71D2), and writer_loop_count ($71CA) which the
+super-command parser uses for range-fill writes.
+
+── DISK MENU + LOAD/SAVE ─────────────────────────────────────────────
+
+SHIFT+X ($AE80 / $80E0 / $E5xx — same dispatch from any mode) fires
+$8244 shift_x_disk_menu_chord, which JSRs $7423 disk_menu_entry. The
+entry helper paints the directory listing ($7400-$77FF), then enters
+a nested input loop at $75DB (NOT the main loop's $0939 dispatch).
+Keys read inside $75DB drive cursor walk ($760B), LOAD ($76C9 by
+cursor / $77xx by name), SAVE ($76E4), and exit ($76B6 LEFTARROW).
+
+LOAD decode lives at $D6C9 in RAM-under-I/O. It is a backward-RLE
+codec that walks the PRG body from end to start and writes to RAM
+via STA ($FD),Y. Termination is self-modified: $D6D9/$D6E0 SBC
+operands are patched to point at the song-floor ($1800 by default)
+before $CEE1 JSR $D6C9. Two post-LOAD passes then reconstruct
+runtime state from on-disk markers: $CF42 walks $1900,X for
+sidtab-row JP markers and rewrites them into pointers; $D004 mirrors
+the same pass for an adjacent table.
+
+SAVE encode lives at $D2xx-$D5xx (mirror of the LOAD decoder's
+layout). The JP-chain transitive walker at $D4F6 follows $1800/$1900
+reference chains via a $04F0,X visited bitmap so JP-target rows
+serialise correctly. write_defmon (the Python codec at
+tools/songfmt/encode_load_format.py) is the reference inverse.
+
+── STEREO / SID#2 MIRROR ─────────────────────────────────────────────
+
+When $715D stereo_enable = $01, the player IRQ at $0AED conditionally
+fires SID#2 versions of the per-frame and sub-frame paths:
+
+  $1003 (SID#1 main_tick)  → also JSR $C803 (SID#2 main_tick)
+  $1006 (SID#1 sub_frame)  → also JSR $C806 (SID#2 sub_frame)
+
+The SID#2 mirror at $C800-$CFFF is a near-1:1 copy of $1000-$17FF
+with its arrangers at $6E00/$6F00/$7000 (V3/V4/V5) and pattern
+data shared with SID#1 (both chips read the same $1F00 pattern bank).
+SID#2 register fan-out targets the base address in $7164/$7165
+(cycles $D420/$D500/$DE00/$DF00 etc. via CTRL+SHIFT+UP).
+
+── KEY INVARIANTS (LOAD-BEARING) ─────────────────────────────────────
+
+  - $0AF7 IS BOTH the LDA-imm operand AND the play-state flag inside
+    $0AED. Patching it is how stop/start actually works.
+  - $10D8 IS BOTH an opcode byte AND a sentinel: per-NMI patch + restore.
+  - $1019 / $104A / $107B per-voice records are INTERLEAVED with
+    SID-write code at $1022+; do not reorder instructions inside this
+    band, the operand byte offsets are load-bearing.
+  - $1800-$19FF carries TWO unrelated payloads at different lifecycle
+    phases: the on-disk JP-marker tables (between KERNAL LOAD and
+    $D6C9 decode), and the runtime pitch LUT (after $D6C9 regenerates
+    it). They share the same address range.
+  - The visible disk menu suspends $0939 mode_dispatch but does NOT
+    change $7167 ui_mode. Use screen-diff (not current_mode()) to
+    detect the menu being visible.
+  - The super-command parser at $8244 expects CTRL held ACROSS the
+    prefix letter AND the typed-digit suffix. Releasing CTRL between
+    prefix and digit re-routes the digit through the mode handler.
+
+── BRANCH-CONDITION CONVENTIONS ──────────────────────────────────────
+
+Conditional branches render with two halves: the operand is the
+canonical target label (or the `<region> + $offset` fallback when
+the target lands mid-region) and the EOL comment is past-tense
+readable prose describing what condition brought control here. The
+prose comes from the data flow behind the flag each branch tests.
+Example shapes:
+
+    bne  main_loop_close    ; ui_mode was not UI_MODE_SEQED?
+    beq  l_2                ; kbd_decoded_key was $6F?
+    bpl  l_1                ; (X − 1) had bit 7 clear?
+    bcc  l_3                ; zp_ptr1_lo + $07 did not carry?
+
+A register letter stands for a value the loop around the branch steps,
+or one the caller passes in. "always taken" and "never taken" mark a
+test of constants no store changes.
+
+When the source variable has no symbolic name but falls inside a
+[function]-annotated block, it renders as
+`<block_name>_$<offset_hex>` instead of raw `$XXXX`, telling the
+reader WHERE in the program the SMC slot lives.
+
+──────────────────────────────────────────────────────────────────────
+'''
+
+[[band]]
+start = "$0000"
+heading = "ZERO PAGE ($0000-$00FF)"
+
+[[band]]
+start = "$0100"
+heading = "STACK + KERNAL VECTORS ($0100-$03FF)"
+
+[[band]]
+start = "$0400"
+heading = "SCREEN RAM ($0400-$07FF)"
+
+[[band]]
+start = "$0800"
+heading = "BOOT + MAIN LOOP + NMI PLAYER ($0800-$0FFF)"
+
+[[band]]
+start = "$1000"
+heading = "PLAYER IRQ — SUB-FRAME + MAIN-TICK + PITCH LUT ($1000-$17FF)"
+
+[[band]]
+start = "$1800"
+heading = "SONG RAM — ARRANGERS, PATTERN BANK, sidTAB ($1800-$71FF)"
+
+[[band]]
+start = "$7100"
+heading = "UI STATE CLUSTER ($7100-$73FF)"
+
+[[band]]
+start = "$7400"
+heading = "DISK MENU + SAVE PATH + STATUS PAINTERS ($7400-$87FF)"
+
+[[band]]
+start = "$8800"
+heading = "UNROLLED PAINT PAGES ($8800-$AAFF)"
+
+[[band]]
+start = "$AB00"
+heading = "EDITOR HANDLERS — seqED / seqLIST / sidTAB ($AB00-$CFFF)"
+
+[[band]]
+start = "$D000"
+heading = "C64 SFRs (VIC / SID / CIA) + RAM-UNDER-IO LOAD/SAVE CODEC ($D000-$DFFF)"
+
+[[band]]
+start = "$E000"
+heading = "seqLIST WRITER BAND + POST-LOAD TAIL ($E000-$E786)"
+
+[[band]]
+start = "$FF00"
+heading = "KERNAL JUMPTABLE ($FF00-$FFFF)"
+
+[[area]]
+start = "$0400"
+end_excl = "$0800"
+
+[[area]]
+start = "$D800"
+end_excl = "$DC00"
+io = true
+
+[[map]]
+image = true
+bands = [
+    { start = "$0000", end_excl = "$0002", kind = "sys", text = "CPU on-chip I/O (CPU_DDR, CPU_PORT)" },
+    { start = "$0002", end_excl = "$0100", kind = "sys", text = "zero page (system + defMON state vars)" },
+    { start = "$0100", end_excl = "$0200", kind = "sys", text = "6502 stack (page 1)" },
+    { start = "$0200", end_excl = "$0400", kind = "sys", text = "KERNAL workspace (TEXT_COLOR at $0286, ...)" },
+    { start = "$0400", end_excl = "$0800", kind = "sys", text = "SCREEN_RAM (default video matrix, 4 pages)" },
+    { start = "$FF00", end_excl = "$FF01", kind = "sys", text = "high_mem_scratch_ff00 (LOAD dead-store)" },
+    { start = "$FF81", end_excl = "$FFFA", kind = "sys", text = "KERNAL jumptable (KERNAL_CINT ... KERNAL_IOBASE)" },
+    { start = "$FFFA", end_excl = "$0000", kind = "sys", text = "hardware vectors (VEC_NMI/RESET/IRQ)" },
+]
+
+[[map]]
+text = "  I/O overlay at $D000-$DFFF (visible when CHAREN/HIRAM bank the chips in):"
+end_excl = "$E000"
+bands = [
+    { start = "$D000", end_excl = "$D400", kind = "hw", text = "VIC-II ($D000 sprites/raster/IRQ/colours)" },
+    { start = "$D400", end_excl = "$D800", kind = "hw", text = "SID (#1 at $D400, #2 at $D500 in stereo mode)" },
+    { start = "$D800", end_excl = "$DC00", kind = "hw", text = "COLOR_RAM (1000 visible nibbles + pad)" },
+    { start = "$DC00", end_excl = "$DD00", kind = "hw", text = "CIA1 (keyboard / joystick / Timer A → IRQ)" },
+    { start = "$DD00", end_excl = "$DE00", kind = "hw", text = "CIA2 (VIC bank / serial / Timer A → NMI)" },
+    { start = "$DE00", end_excl = "$E000", kind = "hw", text = "expansion port" },
+]

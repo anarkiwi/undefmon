@@ -1,9 +1,11 @@
 """The constants that meet variables, and the names and lint made from them."""
 
 import pytest
+from dejennings.project import Project
 
 from images import program
-from tools.re import check_enum_coverage, smc, values
+from tools.re import lint, smc, values
+from tools.re.emit_defmon_source import Analysis
 from tools.re.values import Constant
 
 ORG = 0x1000
@@ -69,18 +71,21 @@ def test_names_need_one_meaning():
     "kind, code, wrong",
     [
         ("exhaustive", "ad0020 c902", ""),
-        ("exhaustive", "ad0020 c903", "cmp mode, #$03 unreachable"),
-        ("exhaustive", "ad0020 2901 c901", "cmp mode & $01, #$01 unreachable"),
-        ("exhaustive", "a905 8d0020", "sta mode, #$05 unreachable"),
+        ("exhaustive", "ad0020 c903", "cmp mode, #$03 is not"),
+        ("exhaustive", "ad0020 2901 c901", "cmp mode & $01, #$01 is not"),
+        ("exhaustive", "a905 8d0020", "sta mode, #$05 is not"),
         ("flagset", "ad0020 c906", ""),
-        ("flagset", "ad0020 c908", "cmp mode, #$08 unreachable"),
+        ("flagset", "ad0020 c908", "cmp mode, #$08 is not"),
         ("open", "ad0020 c909", ""),
-        ("open", "ad0020 2901 c902", "cmp mode & $01, #$02 unreachable"),
+        ("open", "ad0020 2901 c902", "cmp mode & $01, #$02 is not"),
     ],
 )
 def test_enum_lint(kind, code, wrong):
     """The lint reports the values a variable of each kind cannot hold."""
-    enum = {"mode": {"addr": MODE, "kind": kind, "values": {"$02": "A", "$04": "B"}}}
-    found = check_enum_coverage.find_code_violations(*analysed(code), enum)
+    entry = {"name": "mode", "values_kind": kind, "values": {"$02": "A", "$04": "B"}}
+    notes = Project({"region": {f"${MODE:04X}": entry}})
+    given, image = analysed(code)
+    empty = smc.Catalogue({}, {}, {})
+    found = list(lint.impossible(Analysis(image, empty, given), notes))
     assert len(found) == bool(wrong)
     assert all(wrong in line for line in found)

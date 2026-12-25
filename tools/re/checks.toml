@@ -1,0 +1,444 @@
+# What the annotations' fields and prose must look like. A name is lower case but for
+# the abbreviations listed; a role is one sentence, or several short ones.
+
+[check]
+private = ["evidence", "internal_notes", "kbd_probe_excluded", "signature"]
+
+[check.fields]
+name = '''(?!REFUTED_|loc_|probe_|unused_)(?=[A-Za-z]\w{0,63}$)(?:(?:KERNAL|COLOR|CIA1|CIA2|SID2|CPU|SID|VEC|VIC)(?:_(?:[A-Z0-9]+|[a-z0-9]*))+|(?:seqLIST|CRSRLR|CRSRUD|KERNAL|sidTAB|COLOR|seqED|CIA1|CIA2|GATE|NOTE|SID2|CBM|CPU|IRQ|LAX|NMI|RAM|ROM|SAX|SID|VEC|VIC|DL|JP|PS|SC|V0|V1|V2|[A-Z]|[a-z0-9]*)(?:_(?:seqLIST|CRSRLR|CRSRUD|KERNAL|sidTAB|COLOR|seqED|CIA1|CIA2|GATE|NOTE|SID2|CBM|CPU|IRQ|LAX|NMI|RAM|ROM|SAX|SID|VEC|VIC|DL|JP|PS|SC|V0|V1|V2|[A-Z]|[a-z0-9]*))*)'''
+role = '''(?:(?!.{201})[^\n]*|(?!.{401})(?!.*\.\s+\S)[^\n]*)\.\s*'''
+
+[[ban]]
+why = "address without a name"
+pattern = '\$[0-9A-Fa-f]{4}(?![0-9A-Fa-f])'
+
+[[ban]]
+why = "6502 mnemonic in a role"
+fields = ["role"]
+pattern = '\b(?:ADC|ALR|ANC|AND|ANE|ARR|ASL|AXS|BCC|BCS|BEQ|BIT|BMI|BNE|BPL|BRK|BVC|BVS|CLC|CLD|CLI|CLV|CMP|CPX|CPY|DCP|DEC|DEX|DEY|EOR|INC|INX|INY|ISC|JMP|JSR|LAS|LAX|LDA|LDX|LDY|LSR|NOP|ORA|PHA|PHP|PLA|PLP|RLA|ROL|ROR|RRA|RTI|RTS|SAX|SBC|SEC|SED|SEI|SHA|SHX|SHY|SLO|SRE|STA|STX|STY|TAS|TAX|TAY|TSX|TXA|TXS|TYA)\b'
+
+[[ban]]
+why = "RE-tool ref (dasm6502)"
+pattern = '''(?x)
+    \bdasm6502\b
+'''
+
+[[ban]]
+why = "tool-internals ref"
+pattern = '''(?x)
+    \blinear\ scanner\b
+  | \btrace_runner\b
+  | \bas\ instruction\ starts?\b
+'''
+
+[[ban]]
+why = "probe narrative"
+pattern = '''(?xi)
+    \bharness/probe
+  | \bnever\ observed\ executing\b
+  | \bnever[_-]hits?\b
+'''
+
+[[ban]]
+why = "probe narrative"
+pattern = '''(?x)
+    \bProbe\ captured\b
+  | \bbyte-coverage\b
+'''
+
+[[ban]]
+why = "probe filename"
+pattern = '''(?x)
+    \bprobe_[a-z0-9_]+\.py
+'''
+
+[[ban]]
+why = "probe ref"
+pattern = '''(?x)
+    \bprobe_[a-z][a-z0-9_]+\b
+'''
+
+[[ban]]
+why = "RE xref jargon"
+pattern = '''(?x)
+    \bxrefs?\b
+'''
+
+[[ban]]
+why = "xref forensics"
+pattern = '''(?xi)
+    \bnot\ an\ executable\ jsr\b
+  | \bapparent\ (callers|references)\b
+  | \b(matched|matching|spurious|coincidental)\ references\b
+  | \breferences?\ lie\ in\b
+  | \bnot\ real\ code\b
+'''
+
+[[ban]]
+why = "xref forensics"
+pattern = '''(?x)
+    \bnot\ real\ call\ sites?\b
+  | \bscreen-text\ data\ byte
+  | \bspurious\ '?(?:jsr|call)\ 
+'''
+
+[[ban]]
+why = "RE jargon"
+pattern = '''(?x)
+    \bstatic-vs-live\b
+'''
+
+[[ban]]
+why = "self-reference"
+pattern = '''(?x)
+    \bis\ mentioned\ by\ name\b
+'''
+
+[[ban]]
+why = "AGENTS doc cross-ref"
+pattern = '''(?x)
+    \bAGENTS(\+\+|\.md)?\b
+'''
+
+[[ban]]
+why = "doc cross-ref"
+pattern = '''(?x)
+    \bper\ AGENTS\b
+'''
+
+[[ban]]
+why = "spec cross-ref"
+pattern = '''(?x)
+    \bSPEC\b
+'''
+
+[[ban]]
+why = "section cross-ref"
+pattern = '''(?x)
+    §\d+
+'''
+
+[[ban]]
+why = "phase cross-ref"
+pattern = '''(?x)
+    \bPhase\ \d+[a-z]?\b
+'''
+
+[[ban]]
+why = "Ghidra cross-ref"
+pattern = '''(?x)
+    \bGhidra\b
+'''
+
+[[ban]]
+why = "wiki cross-ref"
+pattern = '''(?xi)
+    \bthe\ wiki\b
+'''
+
+[[ban]]
+why = "prior-annotation narrative"
+pattern = '''(?xi)
+    \bprior\ annotation\b
+  | \bprevious\ annotation\b
+  | \bthe\ earlier\ ['\"]\w[\w_]*['\"]\ name\b
+  | \bname\ was\ too\ (narrow|broad|vague|imprecise)\b
+'''
+
+[[ban]]
+why = "prior-claim narrative"
+pattern = '''(?xi)
+    \b(as|like)\ [^.]{0,40}\b(previously|originally|earlier)\s+(claim|said|labe|wrote|name|annotated|thought)
+  | \bwas\ a\ misread\b
+  | \bwas\ wrong\b
+  | \bwas\ incomplete\b
+'''
+
+[[ban]]
+why = "prior-doc narrative"
+pattern = '''(?xi)
+    \boriginal\ AGENTS\b
+'''
+
+[[ban]]
+why = "annotation-meta porting note"
+pattern = '''(?xi)
+    \bRemoving\ or\ rewriting\ these\b
+  | \bwill\ assemble\ to\ wrong\ bytes\b
+  | \bdocumented-only\ opcode\ list\b
+'''
+
+[[ban]]
+why = "RE-roadmap narrative"
+pattern = '''(?xi)
+    \bRemaining\ (work\ )?item\b
+'''
+
+[[ban]]
+why = "date stamp"
+pattern = '''(?x)
+    \b20\d{2}-\d{2}-\d{2}\b
+'''
+
+[[ban]]
+why = "verification narrative"
+pattern = '''(?xi)
+    \bverified\ \d
+'''
+
+[[ban]]
+why = "speculation"
+pattern = '''(?xi)
+    \blikely\b
+  | \bmay\ be\b
+  | \bmight\ be\b
+  | \bperhaps\b
+  | \bpossibly\b
+  | \bprobably\ chosen\b
+  | \bprobably\ reached\b
+  | \bconsider\ removal\ in\ a\ future\b
+  | \bbody\ shape\ suggests\b
+  | \bsuggests?\b
+'''
+
+[[ban]]
+why = "RE-status speculation"
+pattern = '''(?xi)
+    \bnot\ yet\ identified\b
+  | \bnot\ yet\ located\b
+  | \bnot\ yet\ known\b
+  | \byet\ to\ be\ (identified|located|mapped|named)\b
+'''
+
+[[ban]]
+why = "author-intent narrative"
+pattern = '''(?xi)
+    \b(the|defMON's|original)\s+author\b
+  | \bauthor's\b
+'''
+
+[[ban]]
+why = "cross-project leakage"
+pattern = '''(?xi)
+    \bplayer\ port\b
+  | \bPython\ player\b
+  | \bImplications?\ for\b.{0,30}\bport\b
+'''
+
+[[ban]]
+why = "coverage narrative"
+pattern = '''(?xi)
+    \bobserved\ runtime\b
+  | \bhits\ during\b
+  | \bnever\ executed\b
+  | \bnever\ fires\b
+  | \bnever\ observed\b
+  | \bnot\ reached\ at\ runtime\b
+'''
+
+[[ban]]
+why = "coverage narrative"
+pattern = '''(?x)
+    \bcoverage\ trace\b
+'''
+
+[[ban]]
+why = "PC-coverage stat"
+pattern = '''(?xi)
+    \bPCs\ (the\ )?probe\b
+  | \bthe\ probe\ hit\b
+'''
+
+[[ban]]
+why = "PC-coverage stat"
+pattern = '''(?x)
+    \bHit\ \d+/\d+\ PCs\b
+  | \b\d+\ distinct\ PCs\b
+  | \b\d+\ PCs\b
+'''
+
+[[ban]]
+why = "RE-tool narrative"
+pattern = '''(?xi)
+    \bdasm\ (misread|reads\ as|treats|flags)
+  | \bdisassembler\ (misread|reads\ as|treats|flags|shows)
+  | \bthe\ disassembler\ shows\b
+  | \bopcode\ dasm\b
+  | \bthe\ static\ dis(asm|assembly)\b
+  | \bstatic\ disasm\ of\b
+  | \bdecoded\ as\ opcode\b
+  | \bstatic\ byte[-\ ]scanner\b
+'''
+
+[[ban]]
+why = "corpus-tune leak"
+pattern = '''(?x)
+    \bT\d{2}(?:/T\d{2})+\s+(?:corpus\s+)?tunes?\b
+'''
+
+[[ban]]
+why = "corpus-tune title"
+pattern = '''(?x)
+    \.(?:AUTOMATAS|GLOW\s*WORM|HIVE|MATSAM|MONDAYNIGHT|RAGNAROK|GLOW)\b
+'''
+
+[[ban]]
+why = "RE-history narrative"
+pattern = '''(?xi)
+    \bOriginally\s+(?:flagged|classified|interpreted|thought|believed|read)
+  | \bEarlier\s+(?:interpretation|interpretation\s+of|name|annotation|version)
+  | \bInitially\s+(?:flagged|classified|thought|read)
+  | \bPreviously\s+(?:flagged|classified|thought|read|named)
+'''
+
+[[ban]]
+why = "cross-tune / preframr reference"
+pattern = '''(?xi)
+    \bcross[-\ ]tune\s+(?:player\s+)?parity\b
+'''
+
+[[ban]]
+why = "preframr reference"
+pattern = '''(?x)
+    \bpreframr\b
+'''
+
+[[ban]]
+why = "cross-annotation narrative"
+pattern = '''(?xi)
+    \bis\ referenced\ in\b.{0,40}\bannotation\b
+  | \bin\ .{0,30}'s\ annotation\b
+'''
+
+[[ban]]
+why = "xref narrative"
+pattern = '''(?xi)
+    \bthe\ (single|one|two|three|\d+)\ references?\ at\b
+  | \binbound\ reference\b
+  | \binbound\ xref\b
+'''
+
+[[ban]]
+why = "xref-tautology variant"
+pattern = '''(?xi)
+    \bare\ screen[-\ ]text\b
+  | \bis\ screen[-\ ]text\b
+'''
+
+[[ban]]
+why = "RE-forensics jargon"
+pattern = '''(?xi)
+    \bbyte-coincidence\b
+'''
+
+[[ban]]
+why = "xref narrative (graph-derived)"
+pattern = '''(?xi)
+    \bno\ (real|static)\ callers?\b
+'''
+
+[[ban]]
+why = "harness narrative"
+pattern = '''(?xi)
+    \bunder\ harness\ phases\b
+'''
+
+[[ban]]
+why = "annotation-meta apology"
+pattern = '''(?xi)
+    \(documentary\)
+  | explicit\ \[region\]\ for\ orphan-scan
+  | \balready\ covered\ by\ .{0,80}—\ explicit\ \[region\]
+  | \balready\ documented\ in\ .{0,80}internal-label\ map
+  | this\ is\ its\ own\ \[region\]\ entry\ so\ the\ probe
+  | annotation\ retained\ for\ (narrative|orphan)
+'''
+
+[[ban]]
+why = "annotation-meta TBD"
+pattern = '''(?x)
+    \bTBD\b
+'''
+
+[[ban]]
+why = "annotation-meta TODO"
+pattern = '''(?x)
+    \bTODO\b
+'''
+
+[[ban]]
+why = "annotation-meta FIXME"
+pattern = '''(?x)
+    \bFIXME\b
+'''
+
+[[ban]]
+why = "recursive phrasing"
+pattern = '''(?xi)
+    reached\ only\ as\ a\ reachable\ only
+'''
+
+[[ban]]
+why = "screen-text-caller tautology"
+pattern = '''(?xi)
+    but\ [a-z_]+\ is\ (a\ )?(screen[-\ ]text|disk-menu\ paint)
+  | \bscreen[-\ ]?RAM\ data\b
+  | \bscreen[-\ ]text\ byte\b
+  | \bno\ executable\ callers?\b
+  | \bsingle\ reference\ at\ .{1,80}?\ is\ (a\ )?screen
+'''
+
+[[ban]]
+why = "RE-narrative marker"
+pattern = '''(?x)
+    \bCRITICAL\ FINDING\b
+'''
+
+[[ban]]
+why = "wrong-slot description"
+pattern = '''(?xi)
+    \bholds\ an\ unrelated\b
+'''
+
+[[ban]]
+why = "constraint in prose (needs structured field)"
+pattern = '''(?xi)
+    \bload[-\ ]bearing\b
+  | \bdo\ not\ reorder\b
+'''
+
+[[ban]]
+why = "pseudo-hex range"
+pattern = '''(?x)
+    \$[0-9A-Fa-f]{1,3}[xX]+
+'''
+
+[[ban]]
+why = "enum-binding spacing (use `$XX = label`)"
+pattern = '''(?x)
+    \$[0-9A-Fa-f]{1,4}=[A-Za-z0-9_$]
+'''
+
+[[ban]]
+why = "arrow spacing (use `$XX → ...`)"
+pattern = '''(?x)
+    \$[0-9A-Fa-f]{1,4}→(?!\s)
+'''
+
+[[ban]]
+why = "arrow spacing (use `label → $XX`)"
+pattern = '''(?x)
+    [A-Za-z_]{2,}→\$[0-9A-Fa-f]
+'''
+
+[[ban]]
+why = "refuted-name leak"
+pattern = '''(?x)
+    \bREFUTED_[a-z_]+
+'''
+
+[[ban]]
+why = "refuted-class jargon"
+pattern = '''(?x)
+    \bREFUTED\b
+'''
