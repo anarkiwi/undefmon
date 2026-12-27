@@ -31,3 +31,10 @@ sigterm = true
 
 [tool.coverage.report]
 fail_under = 85
+
+[tool.pysayme]
+roots = ["tools", "tests"]
+requirements = "requirements.txt"
+strict-roots = true
+strict-reasons = true
+vectorize = true
