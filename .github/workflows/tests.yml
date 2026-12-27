@@ -49,3 +49,12 @@ jobs:
         run: pytest -n auto --dist=worksteal --cov --cov-report=term
       - name: Rebuild, assemble and lint the committed source
         run: make -B -j2 defmon.asm && make verify
+  ci:
+    if: always()
+    needs: [tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
