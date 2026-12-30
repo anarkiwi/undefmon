@@ -1,10 +1,11 @@
-cloudchaymber==0.21.0
+deity-informant-6502==0.2.0
+deity-informant-analysis[nmos]==0.2.0
 defmon-driver==0.8.0
-dejennings==0.13.1
-jennings==0.58.0
-jennings-handler==0.48.0
+dejennings==0.15.0
+jennings==0.59.0
+jennings-handler==0.52.0
 numpy==2.5.5
 pyfixturecache==0.1.0
 tqdm==4.70.2
-vagrant-moses[images]==0.64.0
+vagrant-moses[images]==0.70.0
 vice-driver==0.15.0

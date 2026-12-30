@@ -43,7 +43,7 @@ each documented command executed.
 3. The annotations, those facts and the listing go to `dejennings.source`, which writes
    `defmon.asm`.
 
-Control flow, value flow and self-modification are `cloudchaymber`'s analyses. The
+Control flow, value flow and self-modification are `deity-informant-analysis`'s analyses. The
 effects of KERNAL calls and the meaning of chip register values are `vagrant-moses`'.
 
 ## Debugging
