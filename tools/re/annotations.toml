@@ -987,6 +987,7 @@ role     = "IEC fast-save TX-byte primitive (custom bit-bang, not KERNAL)."
 callers  = "supercmd_cbm_shift_fallthrough (CTRL+F1 / CTRL+F3 stop-playback super-cmd arms in the CBM+F-key parser)."
 inputs   = "encoder_state_flag — must be non-zero (the BEQ at iec_tx_byte abandons the TX otherwise, jumping to the iec_tx_byte abort/cleanup tail with SEC)."
 outputs  = "CIA2 PA (CIA2_PRA) driven through ATN+CLK toggles to clock one byte out to the drive. Border (VIC_EXTCOL) flashed CYAN ($03) during the TX as a visual debug indicator. Returns CLC on success, SEC on abort."
+registers_clobbered = "A"
 notes    = """
 Sends one byte to the 1541 via the serial bus's ATN/CLK/DATA handshake
 protocol. Asserts ATN (CIA2_PRA bit 5), flashes the border CYAN as a

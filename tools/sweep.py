@@ -26,8 +26,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
-from cloudchaymber import masks
-from cloudchaymber.flow.graph import instruction_bytes
+from deity_informant_analysis import masks
+from deity_informant_analysis.flow.graph import instruction_bytes
 from tqdm import tqdm
 from vice_driver.binmon import REGISTER_IDS
 
@@ -309,7 +309,7 @@ def scan_keys(
 def spans(image: bytes, pcs: Iterable[int]) -> list[str]:
     """``pcs`` as ``"first-last"`` runs of adjacent instructions of ``image``."""
     starts = np.array(sorted(pcs), np.int64)
-    runs = masks.runs(instruction_bytes(image, masks.mask(at=starts)))
+    runs = masks.runs(instruction_bytes(image, masks.mask(at=starts, size=65536)))
     lasts = starts[np.searchsorted(starts, [lo + size for lo, size in runs]) - 1]
     return [f"{lo:04x}-{last:04x}" for (lo, _), last in zip(runs, lasts.tolist())]
 

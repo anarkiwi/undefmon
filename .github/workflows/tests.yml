@@ -20,6 +20,7 @@ jobs:
     timeout-minutes: 20
     env:
       FIXTURECACHE_DIR: ${{ github.workspace }}/.fixturecache
+      FIXTURECACHE_OFFLINE: "1"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
